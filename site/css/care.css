@@ -33,7 +33,6 @@
 .care-medicine-actions { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 .care-medicine-actions .btn { padding-inline: 4px; font-size: clamp(13px, 4vw, 16px); white-space: nowrap; }
 .care-sleep-actions button:disabled { opacity: .5; cursor: default; }
-.care-sleep-average { color: #694a3f; }
 .care-link { display: inline-flex; align-items: center; background: transparent; padding-left: 0; color: #85503e; font-weight: 700; }
 .care-quick-grid, .care-tiles { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
 .care-quick-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: clamp(4px, 1.4vw, 8px); }

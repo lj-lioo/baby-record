@@ -9,7 +9,7 @@ import { openCareImport } from './care-import.js';
 import { careTrend } from './care-trend.js';
 
 const DOSE_SUGGESTIONS = ['维生素AD', '维生素K1', '益生菌'];
-const TREND = { bottleMl: '瓶喂奶量', nursing: '母乳次数', stool: '大便次数', urine: '小便次数', dose: '用药次数', sleepMinutes: '睡眠时长' };
+const STAT_LABELS = { nursing: '母乳', bottleMl: '奶粉', stool: '大便', urine: '小便', sleepMinutes: '睡眠', dose: '用药' };
 const DAILY_COUNT = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 2 });
 const DAILY_VOLUME = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 1 });
 const FEED_CHOICES = { nursing: '母乳', bottle: '瓶喂' };
@@ -37,29 +37,19 @@ function oldDoseEntries() {
   return [...entries.values()];
 }
 
-function summaryTiles(day, daysWithValues) {
-  const averaging = !!daysWithValues;
-  const display = (key, formatter = DAILY_COUNT) => {
-    if (!averaging) return day[key];
-    const days = daysWithValues[key];
-    return days ? formatter.format(day[key] / days) : '—';
-  };
-  const withUnit = (value, unit) => value === '—' ? value : `${value} ${unit}`;
-  const unit = averaging ? '次/天' : '次';
-  const stool = display('stool'), urine = display('urine');
-  const stoolUrine = stool === '—' && urine === '—' ? '—' : `${stool} / ${urine} ${unit}`;
-  const doseNote = day.legacyDose
-    ? (averaging ? `原用药记录 ${display('legacyDose')} 次/天` : `另有 ${day.legacyDose} 条旧记录`) : '已记录';
-  const tiles = [
-    [averaging ? '日均母乳次数' : '母乳', withUnit(display('nursing'), unit), averaging ? `母乳亲喂 · ${daysWithValues.nursing} 天` : '母乳亲喂次数'],
-    [averaging ? '日均瓶喂奶量' : '瓶喂奶量', withUnit(display('bottleMl', DAILY_VOLUME), averaging ? 'mL/天' : 'mL'),
-      averaging ? `有奶量记录 · ${daysWithValues.bottleMl} 天` : '已记录的实际奶量'],
-    [averaging ? '日均大小便次数' : '大小便', stoolUrine, averaging ? `大便 ${daysWithValues.stool} 天 / 小便 ${daysWithValues.urine} 天` : '大便 / 小便'],
-    [averaging ? '日均实际用药次数' : '实际用药', withUnit(display('dose'), unit), averaging ? `${daysWithValues.dose} 天有记录${day.legacyDose ? ' · ' + doseNote : ''}` : doseNote],
-  ];
+function summaryTiles(tiles) {
   return `<div class="care-tiles">${tiles.map(([label, value, sub]) => `<div>
-    <span>${label}</span><strong>${value}</strong><small>${sub}</small>
+    <span>${label}</span><strong>${value}</strong>${sub ? `<small>${sub}</small>` : ''}
   </div>`).join('')}</div>`;
+}
+
+function dailySummaryTiles(day) {
+  return summaryTiles([
+    ['母乳', `${day.nursing} 次`, '母乳亲喂次数'],
+    ['瓶喂奶量', `${day.bottleMl} mL`, '已记录的实际奶量'],
+    ['大小便', `${day.stool} / ${day.urine} 次`, '大便 / 小便'],
+    ['实际用药', `${day.dose} 次`, day.legacyDose ? `另有 ${day.legacyDose} 条旧记录` : '已记录'],
+  ]);
 }
 
 function recentCareTimes(records, now) {
@@ -162,31 +152,42 @@ function renderStats({ daily, totals, daysWithValues, recordedDays, dosesByName,
     `<button type="button" ${attr}="${id}" aria-pressed="${id === active}">${label}</button>`).join('');
   const dailyVolume = (ml, days) => DAILY_VOLUME.format(ml / days);
   const dailyCount = (count, days) => DAILY_COUNT.format(count / days);
+  const metrics = Object.entries(STAT_LABELS);
+  const average = (key) => {
+    const days = daysWithValues[key];
+    if (!days) return '—';
+    const total = totals[key];
+    if (key === 'sleepMinutes') return formatSleepMinutes(total / days);
+    if (key === 'bottleMl') return `${dailyVolume(total, days)} mL/天`;
+    return `${dailyCount(total, days)} 次/天`;
+  };
+  const dailyValue = (day, key) => {
+    const value = day[key];
+    if (key === 'sleepMinutes') return value ? formatSleepMinutes(value) : '—';
+    return key === 'bottleMl' ? `${value} mL` : value;
+  };
   return `
     <section class="card care-stats">
       <div class="care-pills" aria-label="统计区间">${buttons([7, 30, 90].map((n) => [n, `近 ${n} 天`]), 'data-care-period', period)}</div>
       <h2 class="care-average-heading">近 ${period} 天日均汇总</h2>
       <p class="small muted">${cnDate(daily[0].date, true)} — ${cnDate(daily.at(-1).date, true)} · ${recordedDays
         ? '各项日均只计该项大于 0 的日期' : '这段时间还没有记录'}</p>
-      ${summaryTiles(totals, daysWithValues)}
-      <p class="small care-sleep-average"><strong>日均睡眠</strong> · ${daysWithValues.sleepMinutes
-        ? formatSleepMinutes(totals.sleepMinutes / daysWithValues.sleepMinutes) + ' · ' + daysWithValues.sleepMinutes + ' 天有记录'
-        : '暂无时长'}</p>
-      ${milkByType.length ? `<p class="small muted care-average">各奶类日均 · ${milkByType.map(([label, ml, days]) => `${label} ${dailyVolume(ml, days)} mL/天`).join(' · ')}</p>` : ''}
-      ${daysWithValues.nursingMl ? `<p class="small muted care-average">亲喂实测日均 ${dailyVolume(totals.nursingMl, daysWithValues.nursingMl)} mL/天 · ${dailyCount(totals.nursingMeasured, daysWithValues.nursingMeasured)} 次测量/天</p>` : ''}
-      ${dosesByName.length ? `<ul class="care-dose-totals" aria-label="按药品统计">${dosesByName.map(([name, n, days]) =>
-        `<li><span>${esc(name)}</span><b>${dailyCount(n, days)} 次/天</b></li>`).join('')}</ul>` : ''}
+      ${summaryTiles(metrics.map(([key, label]) => [label, average(key)]))}
     </section>
     <section class="card care-stats">
       <h2>每日趋势</h2>
-      <div class="care-pills care-trend-pills" aria-label="趋势指标">${buttons(Object.entries(TREND), 'data-care-metric', metric)}</div>
+      <div class="care-pills care-trend-pills" aria-label="趋势指标">${buttons(metrics, 'data-care-metric', metric)}</div>
       ${chart}
       <details class="care-breakdown">
         <summary>查看每日明细</summary>
+        ${milkByType.length ? `<p class="small muted care-average">各奶类日均 · ${milkByType.map(([label, ml, days]) => `${label} ${dailyVolume(ml, days)} mL/天`).join(' · ')}</p>` : ''}
+        ${daysWithValues.nursingMl ? `<p class="small muted care-average">亲喂实测日均 ${dailyVolume(totals.nursingMl, daysWithValues.nursingMl)} mL/天 · ${dailyCount(totals.nursingMeasured, daysWithValues.nursingMeasured)} 次测量/天</p>` : ''}
+        ${dosesByName.length ? `<ul class="care-dose-totals" aria-label="按药品统计">${dosesByName.map(([name, n, days]) =>
+          `<li><span>${esc(name)}</span><b>${dailyCount(n, days)} 次/天</b></li>`).join('')}</ul>` : ''}
         <table>
-          <thead><tr><th>日期</th><th>母乳次数</th><th>瓶喂 mL</th><th>大便</th><th>小便</th><th>用药</th><th>睡眠</th></tr></thead>
+          <thead><tr><th>日期</th>${metrics.map(([, label]) => `<th>${label}</th>`).join('')}</tr></thead>
           <tbody>${[...daily].reverse().map((d) => `<tr><th scope="row">${cnDate(d.date)}</th>
-            <td>${d.nursing}</td><td>${d.bottleMl}</td><td>${d.stool}</td><td>${d.urine}</td><td>${d.dose}</td><td>${d.sleepMinutes ? formatSleepMinutes(d.sleepMinutes) : '—'}</td></tr>`).join('')}</tbody>
+            ${metrics.map(([key]) => `<td>${dailyValue(d, key)}</td>`).join('')}</tr>`).join('')}</tbody>
         </table>
       </details>
       <p class="small muted care-caption">按实际录入汇总。无记录的日期不代表未喂养或未用药。</p>
@@ -211,7 +212,7 @@ export function renderCare(root) {
   const canUndo = () => undoRecords.length > 0 &&
     undoRecords.every((record) => careDay(record) === date && store.getCare(record.id)?.updatedAt === record.updatedAt);
   const report = summarizeCare(records, historical, date, isStats ? period : 1);
-  const trend = isStats ? careTrend(report.daily, metric, TREND[metric]) : null;
+  const trend = isStats ? careTrend(report.daily, metric, STAT_LABELS[metric]) : null;
   clearTimeout(cycleRefresh);
   cycleRefresh = setTimeout(() => {
     if (root.querySelector('.care-page')) renderCare(root);
@@ -232,7 +233,7 @@ export function renderCare(root) {
     ${section === 'log' ? `${editable ? quickActions(onCurrentCycle, canUndo(), recent) : ''}
       ${sleepCard(report.totals.sleepMinutes, sleepingNow, recent.wake, editable, onCurrentCycle)}
       ${editable ? medicineCard() : ''}
-      <section class="card"><h2>${date === today ? '今天' : cnDate(date)}汇总</h2>${summaryTiles(report.totals)}</section>
+      <section class="card"><h2>${date === today ? '今天' : cnDate(date)}汇总</h2>${dailySummaryTiles(report.totals)}</section>
       ${dailyLog(date, records, historical, editable)}` : renderStats(report, trend.html)}
   </div>`;
   trend?.bind(root);
