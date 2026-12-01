@@ -76,8 +76,8 @@ function recentCareTimes(records, now) {
   return latest;
 }
 
-function elapsedTime(since) {
-  return since == null ? '—' : `<time data-care-since="${since}"></time>`;
+function elapsedTime(since, compact = false) {
+  return since == null ? '—' : `<time data-care-since="${since}"${compact ? ' data-compact' : ''}></time>`;
 }
 
 function refreshCareElapsed(root) {
@@ -88,7 +88,10 @@ function refreshCareElapsed(root) {
     const now = Date.now();
     for (const clock of clocks) {
       const minutes = Math.max(0, Math.floor((now - Number(clock.dataset.careSince)) / 60000));
-      clock.textContent = humanDuration(minutes * 60000);
+      const duration = humanDuration(minutes * 60000);
+      clock.textContent = clock.hasAttribute('data-compact')
+        ? duration.replace('小时', '时').replace('分钟', '分')
+        : duration;
     }
     elapsedRefresh = setTimeout(tick, 60000 - now % 60000);
   };
@@ -101,8 +104,8 @@ function quickActions(today, canUndo, recent) {
       ${canUndo ? '<button type="button" class="care-link" id="care-undo">撤销刚才记录</button>' : ''}</div>
     <button type="button" class="btn block care-voice-button" id="care-voice">🎙️ 语音听写</button>
     <div class="care-quick-grid">
-      <button type="button" data-care-kind="feed">喂奶${today ? `<small class="care-quick-elapsed">距上次 ${elapsedTime(recent.feed)}</small>` : ''}</button>
-      <button type="button" data-care-kind="toilet">大小便${today ? `<small class="care-quick-elapsed">距上次 ${elapsedTime(recent.toilet)}</small>` : ''}</button>
+      <button type="button" data-care-kind="feed">喂奶${today ? `<small class="care-quick-elapsed">距上次 ${elapsedTime(recent.feed, true)}</small>` : ''}</button>
+      <button type="button" data-care-kind="toilet">大小便${today ? `<small class="care-quick-elapsed">距上次 ${elapsedTime(recent.toilet, true)}</small>` : ''}</button>
       <button type="button" data-care-kind="dose">用药</button>
     </div>
     <button type="button" class="care-link care-import-link" id="care-import">批量补录</button>
@@ -113,7 +116,7 @@ function sleepCard(minutes, active, lastWake, editable, onCurrentCycle) {
   const title = active || !onCurrentCycle ? '睡眠' : '清醒';
   const since = active ? atLocal(active.date, active.time).getTime() : lastWake;
   return `<section class="card care-sleep">
-    <div class="care-heading"><h2>${title}</h2><strong>总计：${minutes ? formatSleepMinutes(minutes) : '暂无时长'}</strong></div>
+    <div class="care-heading"><h2>${title}</h2><strong>总计睡眠时长：${minutes ? formatSleepMinutes(minutes) : '暂无时长'}</strong></div>
     ${onCurrentCycle ? `<p class="small muted care-sleep-elapsed" title="${active ? '距上次入睡' : '距上次醒来'}">${elapsedTime(since)}</p>` : ''}
     ${editable && onCurrentCycle ? `<div class="care-sleep-actions">
       <button type="button" class="btn" id="care-sleep-start" ${active ? 'disabled' : ''}>睡觉</button>

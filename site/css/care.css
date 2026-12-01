@@ -21,14 +21,20 @@
 .care-heading { display: flex; align-items: center; justify-content: space-between; gap: 6px; margin-bottom: 10px; }
 .care-heading h2 { margin: 0; }
 .care-sleep .care-heading { margin-bottom: 0; }
-.care-sleep .care-heading strong { color: #4e382f; font-variant-numeric: tabular-nums; }
+.care-sleep .care-heading strong {
+  color: #4e382f;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+  white-space: nowrap;
+}
 .care-sleep-elapsed { margin: 5px 0 0; font-variant-numeric: tabular-nums; }
 .care-sleep-actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin-top: 10px; }
 .care-sleep-actions button:disabled { opacity: .5; cursor: default; }
 .care-sleep-average { color: #694a3f; }
 .care-link { display: inline-flex; align-items: center; background: transparent; padding-left: 0; color: #85503e; font-weight: 700; }
 .care-quick-grid, .care-tiles { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
-.care-quick-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.care-quick-grid { grid-template-columns: repeat(2, minmax(0, 1fr)) minmax(44px, .6fr); }
 .care-quick-grid button {
   border: 1px solid #ebd8cc;
   background: #f8e7da;
@@ -37,12 +43,19 @@
   text-align: center;
   font: inherit;
   font-weight: 700;
-  padding: 10px 6px;
+  padding: 10px 4px;
   min-height: 48px;
   cursor: pointer;
 }
-.care-quick-elapsed { display: block; margin-top: 4px; color: #754635; font-size: 12px; line-height: 1.3; }
-.care-quick-elapsed time { font-size: 14px; font-variant-numeric: tabular-nums; }
+.care-quick-elapsed {
+  display: block;
+  margin-top: 4px;
+  color: #754635;
+  font-size: clamp(10px, 2.8vw, 11px);
+  line-height: 1.3;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
 .care-quick-grid button:nth-child(n+3) { background: #fcf6f0; }
 .care-tiles strong, .care-tiles small { display: block; }
 .care-tiles div { background: #faf5f0; border-radius: 12px; padding: 9px 10px; min-width: 0; }
