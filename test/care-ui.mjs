@@ -66,14 +66,14 @@ test('手机喂养页支持喂奶切换、分别补记大小便、快捷用药�
   const confirmToilet = () => page.getByRole('button', { name: '确认记录' }).click();
   const feed = (label) => page.getByRole('group', { name: '喂奶方式' }).getByLabel(label, { exact: true });
   const elapsed = (kind) => quick(kind).locator('.care-quick-elapsed');
-  const medicines = page.locator('.care-sleep + .care-medicine');
+  const medicines = page.locator('.care-medicine');
 
-  assert.deepEqual(await page.locator('#care-voice + .care-quick-grid button').evaluateAll((buttons) =>
-    buttons.map((button) => [button.dataset.careKind, button.firstChild.textContent.trim()])),
+  assert.deepEqual(await page.locator('#care-voice + .care-quick-grid [data-care-kind]').evaluateAll((buttons) =>
+    buttons.map((button) => [button.dataset.careKind, button.getAttribute('aria-label')])),
   [['feed', '喂奶'], ['stool', '大便'], ['urine', '小便']]);
-  assert.equal(await quick('feed').locator('.care-quick-elapsed').innerText(), '距上次 1天');
-  assert.equal(await elapsed('stool').innerText(), '距上次 —');
-  assert.equal(await elapsed('urine').innerText(), '距上次 —');
+  assert.equal(await quick('feed').locator('.care-quick-elapsed').innerText(), '1 天');
+  assert.equal(await elapsed('stool').innerText(), '—');
+  assert.equal(await elapsed('urine').innerText(), '—');
   await quick('feed').click();
   assert.equal(await page.locator('#care-date').inputValue(), '2024-03-01');
   assert.equal(await page.locator('#care-time').inputValue(), '09:10');
@@ -94,7 +94,7 @@ test('手机喂养页支持喂奶切换、分别补记大小便、快捷用药�
   await page.locator('#care-minutes').fill('13');
   await save();
   assert.match(await timeline.innerText(), /13 分钟/);
-  assert.equal(await quick('feed').locator('.care-quick-elapsed').innerText(), '距上次 0分');
+  assert.equal(await quick('feed').locator('.care-quick-elapsed').innerText(), '0 分');
   assert.doesNotMatch(await timeline.innerText(), /200 mL/);
 
   await quick('feed').click();
@@ -129,8 +129,8 @@ test('手机喂养页支持喂奶切换、分别补记大小便、快捷用药�
   await confirmToilet();
   assert.equal(await timeline.getByRole('button', { name: /09:00.*大便/ }).count(), 1);
   assert.match(await timeline.innerText(), /软便/);
-  assert.equal(await elapsed('stool').innerText(), '距上次 10分');
-  assert.equal(await elapsed('urine').innerText(), '距上次 —');
+  assert.equal(await elapsed('stool').innerText(), '10 分');
+  assert.equal(await elapsed('urine').innerText(), '—');
 
   await quick('urine').click();
   await page.getByRole('heading', { name: '记录小便', exact: true }).waitFor();
@@ -138,12 +138,12 @@ test('手机喂养页支持喂奶切换、分别补记大小便、快捷用药�
   assert.equal(await page.locator('#care-stool').count(), 0);
   await confirmToilet();
   assert.equal(await timeline.getByRole('button', { name: /09:10.*小便/ }).count(), 1);
-  assert.equal(await elapsed('stool').innerText(), '距上次 10分');
-  assert.equal(await elapsed('urine').innerText(), '距上次 0分');
+  assert.equal(await elapsed('stool').innerText(), '10 分');
+  assert.equal(await elapsed('urine').innerText(), '0 分');
   await page.getByRole('button', { name: '撤销刚才记录' }).click();
   assert.equal(await timeline.getByRole('button', { name: /大便/ }).count(), 1);
   assert.equal(await timeline.getByRole('button', { name: /小便/ }).count(), 0);
-  assert.equal(await elapsed('urine').innerText(), '距上次 —');
+  assert.equal(await elapsed('urine').innerText(), '—');
 
   await quick('urine').click();
   await page.locator('#care-date').fill('2024-02-29');
@@ -156,7 +156,7 @@ test('手机喂养页支持喂奶切换、分别补记大小便、快捷用药�
 
   const readStore = () => page.evaluate(() => JSON.parse(localStorage.getItem('babyrecord.v1')));
   const medicineNames = ['维生素AD', '维生素K1', '益生菌'];
-  assert.deepEqual(await medicines.getByRole('button').allTextContents(), medicineNames);
+  assert.deepEqual(await medicines.getByRole('button').evaluateAll((list) => list.map((button) => button.getAttribute('aria-label'))), medicineNames);
   for (const name of medicineNames) {
     await medicines.getByRole('button', { name, exact: true }).click();
     await page.getByRole('heading', { name: '记录' + name, exact: true }).waitFor();
@@ -184,7 +184,7 @@ test('手机喂养页支持喂奶切换、分别补记大小便、快捷用药�
   assert.equal(await feed('瓶喂').isChecked(), true);
   assert.equal(await page.locator('#care-ml').inputValue(), '65');
   await save();
-  assert.match(await timeline.innerText(), /65 mL · 母乳/);
+  assert.match(await timeline.innerText(), /65 mL\s+母乳/);
   assert.equal(await timeline.getByRole('button', { name: /07:30.*母乳亲喂/ }).count(), 0);
   await page.getByRole('button', { name: '前一天' }).click();
   await timeline.getByRole('button', { name: /次日.*07:30.*母乳亲喂/ }).click();
@@ -211,21 +211,21 @@ test('手机喂养页支持喂奶切换、分别补记大小便、快捷用药�
   assert.equal(await page.locator('#care-day').inputValue(), '2024-02-29');
   assert.equal(await page.getByRole('button', { name: '后一天' }).isDisabled(), true);
   for (const days of [7, 30, 90]) {
-    await page.getByRole('button', { name: `近 ${days} 天` }).click();
+    await page.getByRole('button', { name: `${days}天` }).click();
     assert.match(await stats.innerText(), /各项日均只计该项大于 0 的日期/);
-    assert.equal(await stats.getByRole('heading', { name: `近 ${days} 天日均汇总`, exact: true }).isVisible(), true);
-    assert.deepEqual(await stats.locator('.care-tiles > div > span').allTextContents(), metricNames);
+    assert.equal(await stats.getByRole('heading', { name: new RegExp(`近 ${days} 天日均`) }).isVisible(), true);
+    assert.deepEqual(await stats.locator('.care-stat-tile .care-tile-label').allTextContents(), metricNames);
     assert.deepEqual(await stats.locator('.care-tiles strong').allTextContents(),
       ['1 次/天', '105 mL/天', '—', '1 次/天', '—', '—']);
     assert.equal(await stats.locator('.care-tiles small, .care-average').count(), 0);
     assert.equal(await slider.getAttribute('max'), String(days - 1));
   }
   await page.getByRole('button', { name: '母乳', exact: true }).click();
-  assert.match(await chart.locator('.care-chart-line').getAttribute('d'), /M[^L]*L/);
+  assert.match(await chart.locator('.care-chart-line').getAttribute('d'), /M[^C]*C/);
   assert.equal(await readout.innerText(), '2月29日 · 0 次');
   await slider.press('ArrowLeft');
   assert.equal(await slider.getAttribute('aria-valuetext'), '2月28日 · 1 次');
-  await chart.scrollIntoViewIfNeeded();
+  await chart.evaluate((element) => element.scrollIntoView({ block: 'center' }));
   const bounds = await chart.boundingBox();
   const at = (index) => ({
     x: Math.round(bounds.x + bounds.width * (0.02 + index / 89 * 0.96)),
@@ -367,7 +367,9 @@ test('手机喂养页支持喂奶切换、分别补记大小便、快捷用药�
     Object.defineProperty(navigator, 'maxTouchPoints', { value: 5 });
     window.previousCareRecognizer = window.careRecognizer;
   });
+  await voice.evaluate((element) => element.scrollIntoView({ block: 'center' }));
   await voice.tap();
+  await page.getByRole('heading', { name: '喂养语音记录' }).waitFor({ timeout: 4000 });
   assert.equal(await page.evaluate(() => window.careRecognizer === window.previousCareRecognizer), true);
   assert.equal(await mic.isVisible(), false);
   assert.equal(await dictation.evaluate((input) => input === document.activeElement), true);
@@ -478,24 +480,24 @@ test('手机喂养页支持喂奶切换、分别补记大小便、快捷用药�
       const start = sleepPage.getByRole('button', { name: '睡觉', exact: true });
       const end = sleepPage.getByRole('button', { name: '醒来', exact: true });
       const sleepCard = sleepPage.locator('.care-sleep');
-      assert.deepEqual(await sleepCard.getByRole('button').allTextContents(), ['睡觉', '醒来']);
+      assert.deepEqual(await sleepCard.getByRole('button').allTextContents(), ['睡觉']);
       assert.equal(await sleepCard.getByRole('heading').innerText(), '清醒');
       assert.equal(await sleepCard.locator('.care-sleep-elapsed').innerText(), '—');
       const saveSleep = () => sleepPage.locator('#care-form').getByRole('button', { name: '保存' }).click();
       assert.equal(await start.isEnabled(), true);
-      assert.equal(await end.isDisabled(), true);
+      assert.equal(await end.count(), 0);
       await start.click();
       assert.equal(await sleepPage.locator('#care-form input').count(), 2);
       assert.equal(await sleepPage.locator('#care-date').inputValue(), '2026-02-01');
       assert.equal(await sleepPage.locator('#care-time').inputValue(), '07:30');
       await sleepPage.locator('#care-time').fill('07:25');
       await saveSleep();
-      assert.equal(await start.isDisabled(), true);
-      assert.equal(await sleepCard.getByRole('heading').innerText(), '睡眠');
-      assert.equal(await sleepCard.locator('.care-sleep-elapsed').innerText(), '5分钟');
-      assert.match(await sleepCard.innerText(), /总计睡眠时长：暂无时长/);
+      assert.equal(await start.count(), 0);
+      assert.equal(await sleepCard.getByRole('heading').innerText(), '睡眠中');
+      assert.equal(await sleepCard.locator('.care-sleep-elapsed').innerText(), '5 分');
+      assert.match(await sleepCard.innerText(), /暂无睡眠时长/);
       await sleepPage.clock.fastForward(60_000);
-      assert.equal(await sleepCard.locator('.care-sleep-elapsed').innerText(), '6分钟');
+      assert.equal(await sleepCard.locator('.care-sleep-elapsed').innerText(), '6 分');
       await sleepPage.clock.fastForward(59 * 60 * 1000);
       await sleepPage.reload();
       await end.click();
@@ -509,10 +511,10 @@ test('手机喂养页支持喂奶切换、分别补记大小便、快捷用药�
       await sleepPage.locator('#care-endTime').fill('08:25');
       await saveSleep();
       assert.equal(await start.isEnabled(), true);
-      assert.equal(await end.isDisabled(), true);
+      assert.equal(await end.count(), 0);
       assert.equal(await sleepCard.getByRole('heading').innerText(), '清醒');
-      assert.equal(await sleepCard.locator('.care-sleep-elapsed').innerText(), '5分钟');
-      assert.match(await sleepCard.innerText(), /总计睡眠时长：25 分钟/);
+      assert.equal(await sleepCard.locator('.care-sleep-elapsed').innerText(), '5 分');
+      assert.match(await sleepCard.innerText(), /已睡 25 分钟/);
 
       const row = sleepPage.locator('.care-timeline').getByRole('button', { name: /续睡.*睡眠.*08:25/ });
       await row.click();
@@ -526,8 +528,8 @@ test('手机喂养页支持喂奶切换、分别补记大小便、快捷用药�
       assert.equal(await sleepCard.locator('.care-sleep-elapsed').count(), 0);
       assert.equal(await sleepPage.getByRole('button', { name: '补记睡眠', exact: true }).count(), 0);
       await sleepPage.getByRole('button', { name: '后一天' }).click();
-      assert.match(await sleepCard.innerText(), /总计睡眠时长：20 分钟/);
-      assert.equal(await sleepCard.locator('.care-sleep-elapsed').innerText(), '10分钟');
+      assert.match(await sleepCard.innerText(), /已睡 20 分钟/);
+      assert.equal(await sleepCard.locator('.care-sleep-elapsed').innerText(), '10 分');
       await start.click();
       assert.equal(await sleepPage.locator('#care-time').inputValue(), '08:30');
       await sleepPage.locator('#care-time').fill('08:26');
@@ -536,7 +538,7 @@ test('手机喂养页支持喂奶切换、分别补记大小便、快捷用药�
       assert.equal(await sleepPage.locator('#care-time').count(), 0);
       assert.equal(await sleepPage.locator('#care-endTime').inputValue(), '08:30');
       await saveSleep();
-      assert.match(await sleepCard.innerText(), /总计睡眠时长：24 分钟/);
+      assert.match(await sleepCard.innerText(), /已睡 24 分钟/);
 
       await sleepPage.setViewportSize({ width: 320, height: 700 });
       await sleepPage.evaluate(async () => {
@@ -544,7 +546,7 @@ test('手机喂养页支持喂奶切换、分别补记大小便、快捷用药�
         store.addCare(['nursing', 'stool', 'urine'].map((kind) => ({ kind, date: '2026-01-31', time: '08:31' })));
       });
       const labels = sleepPage.locator('.care-quick-elapsed');
-      assert.deepEqual(await labels.allTextContents(), ['距上次 23时59分', '距上次 23时59分', '距上次 23时59分']);
+      assert.deepEqual(await labels.allTextContents(), ['23 小时 59 分', '23 小时 59 分', '23 小时 59 分']);
       assert.ok(await labels.evaluateAll((nodes) => nodes.every((node) =>
         getComputedStyle(node).whiteSpace === 'nowrap' && node.scrollWidth <= node.clientWidth)));
       const medicineButtons = sleepPage.locator('.care-medicine-actions button');
@@ -556,8 +558,8 @@ test('手机喂养页支持喂奶切换、分别补记大小便、快捷用药�
       assert.equal(await sleepPage.evaluate(() => document.documentElement.scrollWidth), 320);
 
       await sleepPage.getByRole('button', { name: '统计', exact: true }).click();
-      const averageCards = sleepPage.locator('.care-stats .care-tiles > div');
-      assert.equal(await averageCards.filter({ hasText: '睡眠' }).locator('strong').innerText(), '40 分钟');
+      const averageCards = sleepPage.locator('.care-stat-tile');
+      assert.equal(await averageCards.filter({ hasText: '睡眠' }).locator('strong').innerText(), '40 分');
       const gridPositions = await averageCards.evaluateAll((cards) =>
         cards.map((card) => ({ x: card.offsetLeft, y: card.offsetTop })));
       for (let i = 0; i < 6; i += 2) {
@@ -598,7 +600,7 @@ test('手机喂养页支持喂奶切换、分别补记大小便、快捷用药�
       assert.equal(await nightDay.inputValue(), '2026-01-31');
       assert.equal(await nightDay.getAttribute('max'), '2026-01-31');
       assert.equal(await night.getByRole('button', { name: '后一天' }).isDisabled(), true);
-      assert.match(await night.locator('.care-tiles').innerText(), /母乳\s+3 次.*110 mL/s);
+      assert.match(await night.locator('.care-tiles').innerText(), /3 次\s+母乳.*110 mL/s);
       assert.doesNotMatch(await night.locator('.care-tiles').innerText(), /瓶喂\s+2 次/);
       assert.equal(await nightLog.getByRole('button', { name: /次日/ }).count(), 8);
       for (const label of ['大便', '小便', '示例补充剂']) {

@@ -3,7 +3,7 @@ import { addDays, atLocal, cnDate, humanDuration, toLocalInput } from '../dates.
 import { medDoses } from '../growth.js';
 import { canEditGrowth, requireEditEvents } from '../roles.js';
 import { store } from '../store.js';
-import { closeSheet, confirmSheet, esc, openSheet, toast } from '../ui.js';
+import { closeSheet, confirmSheet, esc, lineIcon, openSheet, toast } from '../ui.js';
 import { openCareVoice } from './care-voice.js';
 import { openCareImport } from './care-import.js';
 import { careTrend } from './care-trend.js';
@@ -13,7 +13,20 @@ const STAT_LABELS = { nursing: '母乳', bottleMl: '奶粉', stool: '大便', ur
 const DAILY_COUNT = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 2 });
 const DAILY_VOLUME = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 1 });
 const FEED_CHOICES = { nursing: '母乳', bottle: '瓶喂' };
-const QUICK_ACTIONS = { feed: '喂奶', stool: LABEL.stool, urine: LABEL.urine };
+const CARE_ICONS = { feed: 'bottle', nursing: 'drop', bottle: 'bottle', bottleMl: 'bottle', stool: 'poop', urine: 'drop', sleep: 'moon', sleepMinutes: 'moon', dose: 'pill' };
+const CARE_TONES = { feed: 'milk', nursing: 'milk', bottle: 'formula', bottleMl: 'formula', stool: 'poop', urine: 'pee', sleep: 'sleep', sleepMinutes: 'sleep', dose: 'med' };
+
+function careIcon(kind) {
+  return `<span class="care-icon" data-tone="${CARE_TONES[kind] || 'med'}">${lineIcon(CARE_ICONS[kind] || 'pill')}</span>`;
+}
+
+function measure(value, unit) {
+  return `<span class="care-average-measure">${value} <span class="care-average-unit">${unit}</span></span>`;
+}
+
+function durationMarkup(duration) {
+  return duration.replace(/(\d+)\s*(天|小时|分钟)\s*/g, (_, value, unit) => measure(unit === '分钟' && duration.includes('小时') ? value.padStart(2, '0') : value, unit === '分钟' ? '分' : unit) + ' ').trim();
+}
 let selectedDate = '';
 let statsEndDate = '';
 let section = 'log';
@@ -37,19 +50,15 @@ function oldDoseEntries() {
   return [...entries.values()];
 }
 
-function summaryTiles(tiles, averaging = false) {
-  return `<div class="care-tiles${averaging ? ' care-average-tiles' : ''}">${tiles.map(([label, value, sub]) => `<div>
-    <span>${label}</span><strong>${value}</strong>${sub ? `<small>${sub}</small>` : ''}
-  </div>`).join('')}</div>`;
-}
-
 function dailySummaryTiles(day) {
-  return summaryTiles([
-    ['母乳', `${day.nursing} 次`, '母乳亲喂次数'],
-    ['瓶喂奶量', `${day.bottleMl} mL`, '已记录的实际奶量'],
-    ['大小便', `${day.stool} / ${day.urine} 次`, '大便 / 小便'],
-    ['实际用药', `${day.dose} 次`, day.legacyDose ? `另有 ${day.legacyDose} 条旧记录` : '已记录'],
-  ]);
+  const entries = [
+    ['nursing', '母乳', measure(day.nursing, '次')],
+    ['bottleMl', '瓶喂', measure(day.bottleMl, 'mL')],
+    ['stool', '便/尿', `${day.stool}/${day.urine}`],
+    ['dose', '用药', measure(day.dose, '次')],
+  ];
+  return `<div class="care-tiles care-day-totals">${entries.map(([key, label, value]) =>
+    `<div data-tone="${CARE_TONES[key]}"><strong>${value}</strong><span>${label}</span></div>`).join('')}</div>`;
 }
 
 function recentCareTimes(records, now) {
@@ -61,13 +70,13 @@ function recentCareTimes(records, now) {
     if (!key) continue;
     const time = key === 'wake' ? atLocal(record.endDate, record.endTime) : atLocal(record.date, record.time);
     const timestamp = time.getTime();
-    if (timestamp <= now && timestamp > (latest[key] ?? -Infinity)) latest[key] = timestamp;
+    if (timestamp <= now && timestamp > (latest[key]?.timestamp ?? -Infinity)) latest[key] = { timestamp, record };
   }
   return latest;
 }
 
-function elapsedTime(since, compact = false) {
-  return since == null ? '—' : `<time data-care-since="${since}"${compact ? ' data-compact' : ''}></time>`;
+function elapsedTime(since) {
+  return since == null ? '—' : `<time data-care-since="${since}"></time>`;
 }
 
 function refreshCareElapsed(root) {
@@ -79,47 +88,65 @@ function refreshCareElapsed(root) {
     for (const clock of clocks) {
       const minutes = Math.max(0, Math.floor((now - Number(clock.dataset.careSince)) / 60000));
       const duration = humanDuration(minutes * 60000);
-      clock.textContent = clock.hasAttribute('data-compact')
-        ? duration.replace('小时', '时').replace('分钟', '分')
-        : duration;
+      clock.innerHTML = durationMarkup(duration);
     }
     elapsedRefresh = setTimeout(tick, 60000 - now % 60000);
   };
   tick();
 }
 
-function quickActions(today, canUndo, recent) {
+function quickTile(kind, label, recent, onCurrentCycle) {
+  const record = recent?.record;
+  const method = kind === 'feed' && record ? (record.kind === 'nursing' ? ' 亲喂' : ' 瓶喂') : '';
+  return `<button type="button" class="care-state-tile" data-care-kind="${kind}" data-tone="${CARE_TONES[kind]}" aria-label="${label}">
+    <span class="care-tile-top">${careIcon(kind)}<span class="care-tile-label">${label}</span><span class="care-add-dot">${lineIcon('plus')}</span></span>
+    ${onCurrentCycle ? `<strong class="care-tile-value care-quick-elapsed">${elapsedTime(recent?.timestamp)}</strong>
+      <small class="care-tile-meta">${record ? `距上次 · ${esc(record.time)}${method}` : '暂无记录'}</small>` : ''}
+  </button>`;
+}
+
+function quickActions(today, canUndo, recent, sleep) {
   return `<section class="card care-quick">
     <div class="care-heading"><h2>${today ? '快捷记录' : '补记当天'}</h2>
-      ${canUndo ? '<button type="button" class="care-link" id="care-undo">撤销刚才记录</button>' : ''}</div>
-    <button type="button" class="btn block care-voice-button" id="care-voice">🎙️ 语音听写</button>
+      <button type="button" class="care-link care-import-link" id="care-import">批量补录 ${lineIcon('r')}</button></div>
+    <button type="button" class="btn block care-voice-button" id="care-voice" aria-label="语音听写">
+      <span class="care-mic">${lineIcon('mic')}</span><span>语音听写，快速记录</span><small>“刚喂了60毫升”</small>
+    </button>
     <div class="care-quick-grid">
-      ${Object.entries(QUICK_ACTIONS).map(([kind, label]) => `<button type="button" data-care-kind="${kind}">${label}
-        ${today ? `<small class="care-quick-elapsed">距上次 ${elapsedTime(recent[kind], true)}</small>` : ''}</button>`).join('')}
+      ${quickTile('feed', '喂奶', recent.feed, today)}
+      ${sleep}
+      ${quickTile('stool', '大便', recent.stool, today)}
+      ${quickTile('urine', '小便', recent.urine, today)}
     </div>
-    <button type="button" class="care-link care-import-link" id="care-import">批量补录</button>
+    ${canUndo ? '<button type="button" class="care-link" id="care-undo">撤销刚才记录</button>' : ''}
   </section>`;
 }
 
 function sleepCard(minutes, active, lastWake, editable, onCurrentCycle) {
-  const title = active || !onCurrentCycle ? '睡眠' : '清醒';
-  const since = active ? atLocal(active.date, active.time).getTime() : lastWake;
-  return `<section class="card care-sleep">
-    <div class="care-heading"><h2>${title}</h2><strong>总计睡眠时长：${minutes ? formatSleepMinutes(minutes) : '暂无时长'}</strong></div>
-    ${onCurrentCycle ? `<p class="small muted care-sleep-elapsed" title="${active ? '距上次入睡' : '距上次醒来'}">${elapsedTime(since)}</p>` : ''}
-    ${editable && onCurrentCycle ? `<div class="care-sleep-actions">
-      <button type="button" class="btn" id="care-sleep-start" ${active ? 'disabled' : ''}>睡觉</button>
-      <button type="button" class="btn" id="care-sleep-end" ${active ? '' : 'disabled'}>醒来</button>
-    </div>` : ''}
+  const title = active ? '睡眠中' : onCurrentCycle ? '清醒' : '睡眠';
+  const since = active ? atLocal(active.date, active.time).getTime() : lastWake?.timestamp;
+  const showAction = editable && onCurrentCycle;
+  return `<section class="care-sleep care-state-tile${onCurrentCycle ? ' care-state-active' : ''}" data-tone="sleep">
+    <div class="care-tile-top">${careIcon('sleep')}<h2 class="care-tile-label">${title}</h2>
+      ${showAction ? `<button type="button" class="care-sleep-action" id="care-sleep-${active ? 'end' : 'start'}">${active ? '醒来' : '睡觉'}</button>` : ''}</div>
+    ${onCurrentCycle ? `<strong class="care-tile-value care-sleep-elapsed" title="${active ? '距上次入睡' : '距上次醒来'}">${elapsedTime(since)}</strong>` : ''}
+    <small class="care-tile-meta">${minutes ? '已睡 ' + formatSleepMinutes(minutes) : '暂无睡眠时长'}</small>
   </section>`;
 }
 
-function medicineCard() {
+function medicineCard(records, date, current) {
+  const doses = records.filter((record) => record.kind === 'dose' && careDay(record) === date).sort(careNewest);
+  const latest = DOSE_SUGGESTIONS.map((name) => doses.find((record) => record.name === name));
   return `<section class="card care-medicine">
-    <div class="care-heading"><h2>用药</h2></div>
+    <div class="care-heading"><h2>${current ? '今日用药' : '当日用药'}</h2>
+      <span class="care-meta">已服 ${latest.filter(Boolean).length} / ${DOSE_SUGGESTIONS.length}</span></div>
     <div class="care-medicine-actions">
-      ${DOSE_SUGGESTIONS.map((name) =>
-        `<button type="button" class="btn" data-care-kind="dose" data-care-medicine="${esc(name)}">${esc(name)}</button>`).join('')}
+      ${DOSE_SUGGESTIONS.map((name, index) => {
+        const entry = latest[index];
+        return `<button type="button" class="care-med-tile${entry ? ' is-taken' : ''}" data-care-kind="dose" data-care-medicine="${esc(name)}" aria-label="${esc(name)}">
+          <span class="care-med-check">${entry ? lineIcon('check') : ''}</span>
+          <strong>${esc(name)}</strong><small>${entry ? `${esc(entry.time)} 已服`.trim() : '未记录'}</small></button>`;
+      }).join('')}
     </div>
   </section>`;
 }
@@ -130,14 +157,19 @@ function dailyLog(date, records, historical, editable) {
   const renderRow = (record) => {
     const continued = record.kind === 'sleep' && careDay(record) !== date;
     const time = continued ? '续睡' : record.time || (record.kind === 'dose' ? '时间未记' : '—');
-    const content = `<span class="care-time">${record.date > date ? '次日<br>' : ''}${esc(time)}</span><span class="care-row-content">
-      <strong>${esc(record.title || (record.kind === 'dose' ? record.name : LABEL[record.kind]))}</strong>
-      <small>${[record.legacy, record.legacy ? record.detail : careDetail(record), record.note].filter(Boolean).map(esc).join(' · ')}</small></span>`;
+    const details = record.legacy ? record.detail : careDetail(record);
+    const parts = details ? details.split(' · ') : [];
+    let inline = '';
+    if (record.kind === 'bottle') inline = parts.shift();
+    if (record.kind === 'sleep' && record.endDate) inline = parts.pop();
+    const content = `<span class="care-time">${record.date > date ? '次日<br>' : ''}${esc(time)}</span>${careIcon(record.kind || 'dose')}<span class="care-row-content">
+      <span class="care-row-main"><strong>${esc(record.title || (record.kind === 'dose' ? record.name : LABEL[record.kind]))}</strong>${inline ? ` <span class="care-inline-detail">${esc(inline)}</span>` : ''}</span>
+      <small>${[record.legacy, ...parts, record.note].filter(Boolean).map(esc).join(' · ')}</small></span>`;
     return `<li>${editable && !record.legacy
-      ? `<button type="button" class="care-row" data-care-id="${esc(record.id)}">${content}<span class="care-edit">编辑</span></button>`
+      ? `<button type="button" class="care-row" data-care-id="${esc(record.id)}">${content}<span class="care-edit"><span class="agy-sr">编辑</span>${lineIcon('more')}</span></button>`
       : `<div class="care-row">${content}</div>`}</li>`;
   };
-  return `<section class="card care-timeline"><h2>当天记录</h2>
+  return `<section class="card care-timeline"><div class="care-heading"><h2>当天记录</h2><span class="care-meta">共 ${rows.length} 条</span></div>
     ${rows.length ? `<ul>${rows.filter((record) => !record.paper).map(renderRow).join('')}
       ${paper.length ? `<li><details class="care-paper-page">
         <summary>纸本记录 <span class="small muted">08:00 至次日 08:00 · ${paper.length} 项</span></summary>
@@ -149,20 +181,16 @@ function dailyLog(date, records, historical, editable) {
 
 function renderStats({ daily, totals, daysWithValues, recordedDays, dosesByName, milkByType }, chart) {
   const buttons = (list, attr, active) => list.map(([id, label]) =>
-    `<button type="button" ${attr}="${id}" aria-pressed="${id === active}">${label}</button>`).join('');
+    `<button type="button" ${attr}="${id}" ${CARE_TONES[id] ? `data-tone="${CARE_TONES[id]}"` : ''} aria-pressed="${id === active}">${label}</button>`).join('');
   const dailyVolume = (ml, days) => DAILY_VOLUME.format(ml / days);
   const dailyCount = (count, days) => DAILY_COUNT.format(count / days);
   const metrics = Object.entries(STAT_LABELS);
-  const measure = (value, unit) =>
-    `<span class="care-average-measure">${value} <span class="care-average-unit">${unit}</span></span>`;
   const average = (key) => {
     const days = daysWithValues[key];
     if (!days) return '<span class="care-average-empty">—</span>';
     const total = totals[key];
     if (key === 'sleepMinutes') {
-      const duration = formatSleepMinutes(total / days)
-        .replace(/(\d+) (小时|分钟)/g, (_, value, unit) => measure(value, unit));
-      return `<span class="care-average-duration">${duration}</span>`;
+      return `<span class="care-average-duration">${durationMarkup(formatSleepMinutes(total / days))}</span>`;
     }
     if (key === 'bottleMl') return measure(dailyVolume(total, days), 'mL/天');
     return measure(dailyCount(total, days), '次/天');
@@ -174,18 +202,22 @@ function renderStats({ daily, totals, daysWithValues, recordedDays, dosesByName,
   };
   return `
     <section class="card care-stats">
-      <div class="care-pills" aria-label="统计区间">${buttons([7, 30, 90].map((n) => [n, `近 ${n} 天`]), 'data-care-period', period)}</div>
-      <h2 class="care-average-heading">近 ${period} 天日均汇总</h2>
+      <div class="care-heading care-stats-heading"><h2 class="care-average-heading">近 ${period} 天日均<span class="agy-sr">汇总</span></h2>
+        <div class="care-pills care-stat-period" aria-label="统计区间">${buttons([7, 30, 90].map((n) => [n, `${n}天`]), 'data-care-period', period)}</div></div>
       <p class="small muted">${cnDate(daily[0].date, true)} — ${cnDate(daily.at(-1).date, true)} · ${recordedDays
         ? '各项日均只计该项大于 0 的日期' : '这段时间还没有记录'}</p>
-      ${summaryTiles(metrics.map(([key, label]) => [label, average(key)]), true)}
+      <div class="care-tiles care-average-tiles">
+        ${metrics.map(([key, label]) => `<button class="care-stat-tile" type="button" data-care-metric="${key}" data-tone="${CARE_TONES[key]}" aria-pressed="${key === metric}">
+          <span class="care-tile-top">${careIcon(key)}<span class="care-tile-label">${label}</span></span>
+          <strong class="care-tile-value">${average(key)}</strong></button>`).join('')}
+      </div>
     </section>
-    <section class="card care-stats">
-      <h2>每日趋势</h2>
+    <section class="card care-stats care-trend-card" data-tone="${CARE_TONES[metric]}">
+      <div class="care-heading"><h2>每日趋势</h2><span class="care-meta">日均 ${average(metric)}</span></div>
       <div class="care-pills care-trend-pills" aria-label="趋势指标">${buttons(metrics, 'data-care-metric', metric)}</div>
       ${chart}
       <details class="care-breakdown">
-        <summary>查看每日明细</summary>
+        <summary>查看每日明细 ${lineIcon('r')}</summary>
         ${milkByType.length ? `<p class="small muted care-average">各奶类日均 · ${milkByType.map(([label, ml, days]) => `${label} ${dailyVolume(ml, days)} mL/天`).join(' · ')}</p>` : ''}
         ${daysWithValues.nursingMl ? `<p class="small muted care-average">亲喂实测日均 ${dailyVolume(totals.nursingMl, daysWithValues.nursingMl)} mL/天 · ${dailyCount(totals.nursingMeasured, daysWithValues.nursingMeasured)} 次测量/天</p>` : ''}
         ${dosesByName.length ? `<ul class="care-dose-totals" aria-label="按药品统计">${dosesByName.map(([name, n, days]) =>
@@ -218,28 +250,37 @@ export function renderCare(root) {
   const canUndo = () => undoRecords.length > 0 &&
     undoRecords.every((record) => careDay(record) === date && store.getCare(record.id)?.updatedAt === record.updatedAt);
   const report = summarizeCare(records, historical, date, isStats ? period : 1);
-  const trend = isStats ? careTrend(report.daily, metric, STAT_LABELS[metric]) : null;
+  const trend = isStats ? careTrend(report.daily, metric, STAT_LABELS[metric], report.daysWithValues[metric]
+    ? report.totals[metric] / report.daysWithValues[metric] : null) : null;
+  const dateBadge = date === today ? '今天' : date === addDays(today, -1) ? '昨天' : '';
+  const sleep = isStats ? '' : sleepCard(report.totals.sleepMinutes, sleepingNow, recent.wake, editable, onCurrentCycle);
   clearTimeout(cycleRefresh);
   cycleRefresh = setTimeout(() => {
     if (root.querySelector('.care-page')) renderCare(root);
   }, atLocal(addDays(currentCycle, 1), FEEDING_DAY_START).getTime() - now);
   root.innerHTML = `<div class="care-page">
-    <header class="topbar"><h1>喂养记录</h1></header>
-    <div class="care-switch care-pills" aria-label="喂养页面">
-      <button type="button" data-care-section="log" aria-pressed="${section === 'log'}">记录</button>
-      <button type="button" data-care-section="stats" aria-pressed="${section === 'stats'}">统计</button>
-    </div>
+    <header class="topbar care-topbar"><h1>喂养记录</h1>
+      <div class="care-switch care-pills" aria-label="喂养页面">
+        <button type="button" data-care-section="log" aria-pressed="${section === 'log'}">记录</button>
+        <button type="button" data-care-section="stats" aria-pressed="${section === 'stats'}">统计</button>
+      </div></header>
     <div class="care-date-nav">
-      <button type="button" id="care-back" aria-label="前一天">‹</button>
-      <input type="date" class="input" id="care-day" aria-label="${isStats ? '统计截止日期' : '记录周期日期'}" value="${esc(date)}" max="${latestDate}">
-      <button type="button" id="care-next" aria-label="后一天" ${date >= latestDate ? 'disabled' : ''}>›</button>
+      <button type="button" id="care-back" aria-label="前一天">${lineIcon('l')}</button>
+      <label class="care-date-label">
+        <span aria-hidden="true">${esc(date.replace(/^(\d+)-(\d+)-(\d+)$/, (_, y, m, d) => `${y}年${Number(m)}月${Number(d)}日`))}</span>
+        ${dateBadge ? `<small aria-hidden="true">${dateBadge}</small>` : ''}
+        <input type="date" id="care-day" aria-label="${isStats ? '统计截止日期' : '记录周期日期'}" value="${esc(date)}" max="${latestDate}">
+      </label>
+      <button type="button" id="care-next" aria-label="后一天" ${date >= latestDate ? 'disabled' : ''}>${lineIcon('r')}</button>
+    </div>
+    <div class="care-cycle-guide">
+      <p>${lineIcon('clock')}${isStats ? `每天 ${FEEDING_DAY_START} 纳入刚结束的喂养周期` : `${cnDate(date)} ${FEEDING_DAY_START} 至次日 ${FEEDING_DAY_START} · 凌晨归入本周期`}</p>
       ${date !== defaultDate ? `<button type="button" class="care-link" id="care-today">${isStats ? '最近一期' : currentCycle === today ? '今天' : '当前周期'}</button>` : ''}
     </div>
-    <p class="small muted">${isStats ? `每天 ${FEEDING_DAY_START} 纳入刚结束的喂养周期` : `${cnDate(date)} ${FEEDING_DAY_START} 至次日 ${FEEDING_DAY_START}（次日凌晨归入本周期）`}</p>
-    ${section === 'log' ? `${editable ? quickActions(onCurrentCycle, canUndo(), recent) : ''}
-      ${sleepCard(report.totals.sleepMinutes, sleepingNow, recent.wake, editable, onCurrentCycle)}
-      ${editable ? medicineCard() : ''}
-      <section class="card"><h2>${date === today ? '今天' : cnDate(date)}汇总</h2>${dailySummaryTiles(report.totals)}</section>
+    ${section === 'log' ? `${editable ? quickActions(onCurrentCycle, canUndo(), recent, sleep) : `<div class="card">${sleep}</div>`}
+      ${editable ? medicineCard(records, date, onCurrentCycle) : ''}
+      <section class="card"><div class="care-heading"><h2>${date === today ? '今天' : cnDate(date)}汇总</h2>
+        <button type="button" class="care-link" aria-label="查看统计" data-care-section="stats">统计 ${lineIcon('r')}</button></div>${dailySummaryTiles(report.totals)}</section>
       ${dailyLog(date, records, historical, editable)}` : renderStats(report, trend.html)}
   </div>`;
   trend?.bind(root);
@@ -286,10 +327,27 @@ export function renderCare(root) {
     else toast('请先记录入睡');
   };
   const voice = root.querySelector('#care-voice');
-  if (voice) voice.onclick = () => openCareVoice({ day: selectedDate, onSaved: (records) => {
-    undoRecords = [];
-    setDate(careDay(records[0]));
-  } });
+  if (voice) {
+    const openVoice = () => {
+      if (document.querySelector('#care-voice-thread')) return;
+      openCareVoice({ day: selectedDate, onSaved: (records) => {
+        undoRecords = [];
+        setDate(careDay(records[0]));
+      } });
+    };
+    voice.onclick = openVoice;
+    let touchStart;
+    voice.addEventListener('touchstart', (event) => {
+      touchStart = event.touches.length === 1 ? event.touches[0] : null;
+    }, { passive: true });
+    voice.addEventListener('touchend', (event) => {
+      const touch = event.changedTouches[0];
+      if (!touchStart || !touch || event.touches.length || touch.identifier !== touchStart.identifier
+          || Math.hypot(touch.clientX - touchStart.clientX, touch.clientY - touchStart.clientY) > 10) return;
+      event.preventDefault();
+      openVoice();
+    }, { passive: false });
+  }
   const importButton = root.querySelector('#care-import');
   if (importButton) importButton.onclick = () => openCareImport((records) => {
     undoRecords = [];

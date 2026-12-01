@@ -4,6 +4,10 @@ export const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
 export function esc(s) {
   return String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 }
+export function lineIcon(name) {
+  return `<svg class="line-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#agy-${name}"/></svg>`;
+}
+
 let toastTimer;
 export function toast(msg, ms = 2200) {
   const t = $('#toast');
@@ -46,4 +50,13 @@ export function confirmSheet(message, okText = '确定', danger = false) {
       s.querySelector('[data-a=yes]').onclick = () => { closeSheet(); resolve(true); };
     });
   });
+}
+
+export function smoothPath(points) {
+  return points.map(({ x, y }, i) => {
+    if (i === 0) return `M${x},${y}`;
+    const previous = points[i - 1];
+    const mid = (previous.x + x) / 2;
+    return `C${mid},${previous.y} ${mid},${y} ${x},${y}`;
+  }).join(' ');
 }

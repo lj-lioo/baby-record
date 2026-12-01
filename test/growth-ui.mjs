@@ -88,7 +88,7 @@ await page.screenshot({ path: path.join(shotDir, '39-growth-list.png'), fullPage
 
 await page.click('.gr-tab[data-tab=height]');
 await page.waitForTimeout(400);
-await check('身高曲线 SVG', await page.locator('.gr-chart svg polyline').count() === 1);
+await check('身高曲线 SVG', await page.locator('.gr-chart svg path[stroke]').count() === 1);
 await page.screenshot({ path: path.join(shotDir, '40-growth-height-chart.png'), fullPage: true });
 
 await page.goto(`http://127.0.0.1:${APP_PORT}/#/help`);

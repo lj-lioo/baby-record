@@ -44,7 +44,7 @@ check('相对上次含增高', tip.includes('身高 +4.5') && tip.includes('体�
 check('首条无对比', deltaTip(list[1], list) === '已记录 · 非医疗建议');
 
 const svg = chartSvg([{ date: '2026-09-17', value: 49 }, { date: '2026-10-18', value: 53.5 }], { unit: 'cm' });
-check('曲线含 polyline', svg.includes('<polyline'));
+check('曲线含平滑路径', /<path d="M[^"]*C/.test(svg));
 check('空曲线提示', chartSvg([], {}).includes('暂无数据'));
 
 console.log(`\ngrowth.test ${pass} pass, ${fail} fail`);

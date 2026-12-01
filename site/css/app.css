@@ -1,24 +1,54 @@
 :root {
-  --bg: #FFF8F1;
+  --bg: #F3F5F4;
   --card: #FFFFFF;
-  --ink: #3D3040;
-  --muted: #8E8190;
-  --line: #F1E4DA;
-  --primary: #FF8F7A;
-  --primary-dark: #F0705A;
-  --peach: #FFE3D6;
-  --vaccine: #7B61FF;
-  --vaccine-soft: #EEEAFF;
-  --paidvax: #1F8FE5;
-  --paidvax-soft: #E3F0FD;
-  --checkup: #20A98B;
-  --checkup-soft: #DDF5EE;
-  --other: #F2A516;
-  --other-soft: #FFF1D3;
-  --danger: #F2455B;
-  --danger-soft: #FFE4E8;
+  --tile: #F2F4F3;
+  --tile-b: #E9EDEB;
+  --line: #E6EAE8;
+  --ink: #1E2826;
+  --ink2: #5C6966;
+  --ink3: #97A3A0;
+  --muted: var(--ink2);
+  --brand: #3D6B62;
+  --brand-d: #2E564E;
+  --brand-s: #E3EDEA;
+  --brand-gradient: linear-gradient(135deg, #467A70, #33605A);
+  --brand-shadow: 0 8px 18px rgba(61, 107, 98, .25);
+  --primary: var(--brand);
+  --primary-dark: var(--brand-d);
+  --peach: var(--brand-s);
+  --milk: #E07882;
+  --milk-s: #FCECEE;
+  --formula: #D49A45;
+  --formula-s: #FBF1E1;
+  --poop: #A27C5C;
+  --poop-s: #F4EDE6;
+  --pee: #4B9AC6;
+  --pee-s: #E6F2F9;
+  --sleep: #6B6EAD;
+  --sleep-s: #EDEDF7;
+  --med: #3E9A7A;
+  --med-s: #E2F2EB;
+  --vac: #4A86D0;
+  --vac-s: #E7F0FA;
+  --danger: #D9534F;
+  --danger-s: #FCEDEC;
+  --danger-soft: var(--danger-s);
+  --vaccine: var(--sleep);
+  --vaccine-soft: var(--sleep-s);
+  --paidvax: var(--vac);
+  --paidvax-soft: var(--vac-s);
+  --checkup: var(--med);
+  --checkup-soft: var(--med-s);
+  --other: var(--formula);
+  --other-soft: var(--formula-s);
+  --notice-bg: #EAF1EF;
+  --notice-line: #D9E6E2;
+  --notice-today: #A9C6BF;
+  --notice-overdue: #ECA9A6;
+  --disabled: #C9D0CE;
   --radius: 18px;
-  --shadow: 0 6px 20px rgba(214, 150, 120, 0.16);
+  --agy-card-radius: 24px;
+  --shadow: 0 1px 2px rgba(20, 40, 35, .04), 0 6px 20px rgba(20, 40, 35, .05);
   --sat: env(safe-area-inset-top, 0px);
   --sab: env(safe-area-inset-bottom, 0px);
   --sal: env(safe-area-inset-left, 0px);
@@ -548,3 +578,67 @@ summary { font-weight: 700; cursor: pointer; }
 .av-actions .muted { color: #ccc; }
 .av-actions .btn.ghost { color: #eee; }
 .av-actions label { font-size: 13px; }
+
+/* 晨雾微光 */ 
+body { font-variant-numeric: tabular-nums; }
+.line-icon { display: inline-block; flex: none; width: 1em; height: 1em; vertical-align: middle; }
+.agy-sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.tabbar {
+  min-height: calc(66px + var(--sab));
+  align-items: center;
+  background: rgba(250, 251, 251, .94);
+  padding-bottom: calc(8px + var(--sab));
+}
+.tabbar a { font-size: 11px; font-weight: 600; color: var(--ink2); gap: 4px; }
+.tabbar a.active { color: var(--brand); }
+.tabbar .ti { display: flex; }
+.tabbar .ti svg { inline-size: 24px; block-size: 24px; }
+.btn, .voice-cta { box-shadow: var(--brand-shadow); }
+.btn.secondary, .btn.ghost { box-shadow: none; }
+.voice-cta { background: var(--brand-gradient); }
+.remind-card, .remind-card.has-urgent { background: var(--notice-bg); border-color: var(--notice-line); }
+.ritem.lvl-today { box-shadow: inset 0 0 0 2px var(--notice-today); }
+.ritem.lvl-overdue { box-shadow: inset 0 0 0 2px var(--notice-overdue); }
+.pill.lvl-today { background: var(--brand); }
+.pill.lvl-later { background: var(--tile); color: var(--ink2); }
+.day.other-month { color: var(--ink3); }
+.day.today .num { background: var(--brand); }
+.day.today, .day.selected { background-color: var(--brand-s); }
+.grp.grp-overdue { background-color: var(--danger-s); border-color: var(--notice-overdue); }
+.item.is-overdue { border-color: var(--notice-overdue); }
+
+#view:has(.growth-topbar) .card { border-radius: var(--agy-card-radius); }
+.growth-topbar h1 { font-size: 26px; letter-spacing: -.02em; font-weight: 800; }
+.growth-topbar #btnAddGrowth, #btnAddMed { border-radius: 999px; min-height: 36px; padding: 7px 14px; font-size: 14px; white-space: nowrap; }
+.gr-tabs {
+  display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 4px; padding: 4px;
+  border-radius: 15px; border: 1px solid var(--tile-b); background: var(--tile);
+}
+.gr-tabs .gr-tab { color: var(--ink2); background: transparent; border: 0; border-radius: 11px; white-space: nowrap; box-shadow: none; }
+.gr-tabs .gr-tab.on { background: var(--card); color: var(--ink); box-shadow: var(--shadow); }
+.agy-growth-chart-head { display: flex; justify-content: space-between; align-items: center; gap: 5px; }
+.agy-growth-chart-head h2 { color: var(--ink2); display: block; font-size: 13px; margin: 0; }
+.agy-gr-badge { background: var(--brand-s); color: var(--brand-d); border-radius: 8px; font-size: 12px; padding: 4px 8px; white-space: nowrap; }
+.agy-gr-main { display: flex; align-items: baseline; gap: 5px; margin-top: 4px; }
+.agy-gr-main strong { font-size: 40px; line-height: 1.05; letter-spacing: -.035em; }
+.agy-gr-main small, .agy-gr-compare, .agy-gr-note { font-size: 12px; color: var(--ink2); margin: 3px 0 0; }
+.agy-gr-compare strong { color: var(--brand); }
+.gr-chart-card .gr-chart { margin: 12px 0 0; }
+.agy-gr-minis { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; margin-bottom: 14px; }
+.agy-gr-minis > div { border-radius: 17px; background: var(--card); padding: 12px 10px; box-shadow: var(--shadow); min-width: 0; }
+.agy-gr-minis span { display: block; font-size: 12px; color: var(--ink2); margin-bottom: 3px; }
+.agy-gr-minis strong { font-size: 20px; letter-spacing: -.03em; }
+.agy-gr-minis small { color: var(--ink2); font-size: 10px; }
+.md-head h2 { margin: 0; }
+.md-head h2 small { font-size: 12px; font-weight: 500; color: var(--ink2); }
+.md-card .md-row { display: grid; grid-template-columns: 38px minmax(0, 1fr) auto; gap: 11px; align-items: center; margin: 0;
+  border-radius: 0; border: 0; border-bottom: 1px solid var(--line); background: var(--card); padding: 11px 0; }
+.md-card .md-row:last-child { border-bottom: 0; padding-bottom: 0; }
+.agy-med-icon { display: grid; place-items: center; width: 38px; height: 38px; border-radius: 12px; background: var(--med-s); color: var(--med); font-size: 20px; }
+.agy-med-count { font-size: 12px; color: var(--ink2); white-space: nowrap; }
+.agy-med-count b { font-size: 19px; color: var(--ink); }
+.md-name { font-size: 15px; font-weight: 700; }
+.md-dose, .md-period { font-size: 12px; }
+
+.gr-tab.on::after { content: none; }
+.grp.grp-overdue { box-shadow: 0 0 0 6px var(--danger-s); }

@@ -2,6 +2,7 @@
 import { daysBetween, todayStr } from './dates.js';
 import { addMonths } from './vaccines.js';
 import { store } from './store.js';
+import { smoothPath } from './ui.js';
 
 export const HEIGHT_MIN = 30, HEIGHT_MAX = 150;
 export const WEIGHT_MIN = 1, WEIGHT_MAX = 50;
@@ -73,49 +74,48 @@ export function deltaTip(rec, allSortedDesc) {
  * 画折线 SVG。metric: 'height'|'weight'|'head'
  * points: [{date, value}] 按日期升序
  */
-export function chartSvg(points, { unit = '', color = '#20A98B', w = 340, h = 220 } = {}) {
-  const padL = 40, padR = 14, padT = 16, padB = 36;
-  const iw = w - padL - padR, ih = h - padT - padB;
+export function chartSvg(points, { unit = '', color = 'var(--brand)', w = 340, h = 220 } = {}) {
   if (!points.length) {
     return `<svg viewBox="0 0 ${w} ${h}" width="100%" role="img" aria-label="暂无数据">
-      <text x="${w / 2}" y="${h / 2}" text-anchor="middle" fill="#8E8190" font-size="14">暂无数据，点右上角添加</text>
+      <text x="${w / 2}" y="${h / 2}" text-anchor="middle" fill="var(--ink2)" font-size="14">暂无数据，点右上角添加</text>
     </svg>`;
   }
-  const vals = points.map((p) => p.value);
-  let vmin = Math.min(...vals), vmax = Math.max(...vals);
-  if (vmin === vmax) { vmin -= 1; vmax += 1; }
-  const span = vmax - vmin;
-  vmin -= span * 0.08; vmax += span * 0.08;
-  const xAt = (i) => padL + (points.length === 1 ? iw / 2 : (i / (points.length - 1)) * iw);
-  const yAt = (v) => padT + ih - ((v - vmin) / (vmax - vmin)) * ih;
-  const poly = points.map((p, i) => `${xAt(i).toFixed(1)},${yAt(p.value).toFixed(1)}`).join(' ');
-  const showLbl = (i) => points.length <= 12 || i === 0 || i === points.length - 1; // v1.12.0 点多时只标首尾
-  const dots = points.map((p, i) => {
-    const cx = xAt(i), cy = yAt(p.value);
-    return `<circle cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="${points.length > 12 ? 3 : 4.5}" fill="${color}" stroke="#fff" stroke-width="2"/>
-      ${showLbl(i) ? '' : '<!--'}<text x="${cx.toFixed(1)}" y="${(cy - 10).toFixed(1)}" text-anchor="middle" font-size="11" font-weight="700" fill="${color}">${fmtVal(p.value)}${unit ? '' : ''}</text>${showLbl(i) ? '' : '-->'}`;
-  }).join('');
-  // y 轴刻度 4 档
-  const ticks = [0, 1, 2, 3].map((i) => {
-    const v = vmax - (i / 3) * (vmax - vmin);
+  const padL = 30, padR = 15, padT = 18, padB = 36;
+  const iw = w - padL - padR, ih = h - padT - padB, base = padT + ih;
+  const values = points.map((p) => p.value);
+  const minimum = Math.min(...values), maximum = Math.max(...values);
+  const interval = Math.max(.1, (maximum - minimum) / 3);
+  const factor = 10 ** Math.floor(Math.log10(interval));
+  const step = ([1, 2, 5, 10].find((n) => n * factor >= interval) || 10) * factor;
+  const lo = Math.floor((minimum - step * .24) / step) * step;
+  const hi = Math.ceil((maximum + step * .24) / step) * step;
+  const yAt = (v) => padT + ih - (v - lo) / (hi - lo) * ih;
+  const positions = points.map((p, i) => ({
+    x: padL + (points.length === 1 ? iw / 2 : i / (points.length - 1) * iw),
+    y: yAt(p.value),
+  }));
+  const first = positions[0], last = positions.at(-1);
+  const stroke = smoothPath(positions);
+  const area = points.length > 1 ? `${stroke} L${last.x},${base} L${first.x},${base} Z` : '';
+  const ticks = Array.from({ length: Math.round((hi - lo) / step) + 1 }, (_, i) => {
+    const v = lo + i * step;
     const y = yAt(v);
-    return `<line x1="${padL}" y1="${y.toFixed(1)}" x2="${w - padR}" y2="${y.toFixed(1)}" stroke="#F1E4DA" stroke-width="1"/>
-      <text x="${padL - 6}" y="${(y + 4).toFixed(1)}" text-anchor="end" font-size="11" fill="#8E8190">${fmtVal(v)}</text>`;
+    return `<line x1="${padL}" y1="${y}" x2="${w - padR}" y2="${y}" stroke="var(--line)" stroke-dasharray="4 4"/>
+      <text x="${padL - 6}" y="${y + 4}" text-anchor="end" font-size="11" fill="var(--ink2)">${fmtVal(v)}</text>`;
   }).join('');
-  // x 轴标签：首尾 + 中间（最多 4 个）
-  const labelIdx = labelIndexes(points.length);
-  const xlabels = labelIdx.map((i) => {
-    const p = points[i];
-    const short = p.date.slice(5); // MM-DD
-    return `<text x="${xAt(i).toFixed(1)}" y="${h - 10}" text-anchor="middle" font-size="11" fill="#8E8190">${short}</text>`;
-  }).join('');
-  return `<svg viewBox="0 0 ${w} ${h}" width="100%" role="img" aria-label="生长曲线">
-    <rect x="0" y="0" width="${w}" height="${h}" fill="#fff" rx="12"/>
+  const labels = labelIndexes(points.length).map((i) =>
+    `<text x="${positions[i].x}" y="${h - 10}" text-anchor="middle" font-size="11" fill="var(--ink2)">${points[i].date.slice(5).replace('-', '/')}</text>`).join('');
+  return `<svg viewBox="0 0 ${w} ${h}" width="100%" role="img" aria-label="生长曲线" style="color:${color}">
+    <defs><linearGradient id="growth-area" x2="0" y2="1"><stop stop-color="currentColor" stop-opacity=".20"/><stop offset="100%" stop-color="currentColor" stop-opacity="0"/></linearGradient></defs>
     ${ticks}
-    <polyline fill="none" stroke="${color}" stroke-width="2.5" stroke-linejoin="round" stroke-linecap="round" points="${poly}"/>
-    ${dots}
-    ${xlabels}
-    ${unit ? `<text x="${padL}" y="12" font-size="11" fill="#8E8190">${unit}</text>` : ''}
+    <path d="${area}" fill="url(#growth-area)"/>
+    <path d="${stroke}" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"/>
+    ${positions.map(({ x, y }, i) => i === positions.length - 1 ? ''
+      : `<circle cx="${x}" cy="${y}" r="3.3" fill="var(--card)" stroke="currentColor" stroke-width="2"/>`).join('')}
+    <circle cx="${last.x}" cy="${last.y}" r="10" fill="currentColor" opacity=".16"/>
+    <circle cx="${last.x}" cy="${last.y}" r="5" fill="currentColor" stroke="var(--card)" stroke-width="2"/>
+    ${labels}
+    ${unit ? `<text x="${padL}" y="11" font-size="10" fill="var(--ink2)">${unit}</text>` : ''}
   </svg>`;
 }
 

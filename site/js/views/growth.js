@@ -1,18 +1,18 @@
 // v1.9.0 生长记录页：列表 + 身高/体重/头围曲线
 import { store } from '../store.js';
-import { esc, toast, confirmSheet, openSheet, closeSheet } from '../ui.js';
+import { esc, lineIcon, toast, confirmSheet, openSheet, closeSheet } from '../ui.js';
 import { openBabyProfile } from './settings.js';
 import { canEditGrowth, requireEditEvents } from '../roles.js';
-import { todayStr } from '../dates.js';
+import { cnDate, daysBetween, todayStr } from '../dates.js';
 import {
   ageOnDate, growthSorted, medsSorted, medPeriod, medDoses, deltaTip, validateGrowth, chartSvg, seriesFor,
   HEIGHT_MIN, HEIGHT_MAX, WEIGHT_MIN, WEIGHT_MAX, HEAD_MIN, HEAD_MAX,
 } from '../growth.js';
 
 const TABS = [
-  { id: 'height', label: '身高曲线' },
-  { id: 'weight', label: '体重曲线' },
-  { id: 'head', label: '头围曲线' },
+  { id: 'height', label: '身高' },
+  { id: 'weight', label: '体重' },
+  { id: 'head', label: '头围' },
   { id: 'list', label: '记录列表' },
 ];
 
@@ -22,9 +22,9 @@ export function renderGrowth(root) {
   const bday = store.state.settings.babyBirthday || '';
   const list = growthSorted();
   root.innerHTML = `
-    <header class="topbar">
+    <header class="topbar growth-topbar">
       <h1>生长记录</h1>
-      ${canEditGrowth() ? '<button class="btn" id="btnAddGrowth" style="padding:8px 14px">添加</button>' : ''}
+      ${canEditGrowth() ? '<button class="btn" id="btnAddGrowth" aria-label="添加">＋ 添加</button>' : ''}
     </header>
     ${!bday ? `<div class="banner"><div class="bt"><b>还没填宝宝生日</b>设置里填生日后，列表会显示日龄/月龄。</div>
       <button class="btn secondary" id="btnGoSetBday" style="flex:none">去设置</button></div>` : ''}
@@ -85,16 +85,31 @@ function renderList(list, bday) {
 
 function renderChart(metric) {
   const meta = {
-    height: { title: '身高曲线', unit: 'cm', color: '#20A98B' },
-    weight: { title: '体重曲线', unit: 'kg', color: '#1F8FE5' },
-    head: { title: '头围曲线', unit: 'cm', color: '#7B61FF' },
+    height: { label: '身高', unit: 'cm' },
+    weight: { label: '体重', unit: 'kg' },
+    head: { label: '头围', unit: 'cm' },
   }[metric];
-  const pts = seriesFor(metric);
+  const points = seriesFor(metric);
+  const first = points[0];
+  const latest = points.at(-1);
+  const change = first && latest ? Math.round((latest.value - first.value) * 100) / 100 : 0;
+  const heights = seriesFor('height');
+  const days = heights.length > 1 ? daysBetween(heights[0].date, heights.at(-1).date) : 0;
+  const rate = days > 0 ? Math.round((heights.at(-1).value - heights[0].value) * 70 / days) / 10 : null;
+  const mini = [
+    ['体重', seriesFor('weight').at(-1)?.value, 'kg'],
+    ['头围', seriesFor('head').at(-1)?.value, 'cm'],
+    ['身高增速', rate, 'cm/周'],
+  ];
   return `<section class="card gr-chart-card">
-    <h2 style="margin-top:0">${esc(meta.title)}</h2>
-    <div class="gr-chart">${chartSvg(pts, { unit: meta.unit, color: meta.color })}</div>
-    <p class="small muted" style="margin:8px 0 0">${pts.length ? `共 ${pts.length} 次测量` : '暂无数据'} · 非医疗建议</p>
-  </section>`;
+    <div class="agy-growth-chart-head"><h2>当前${meta.label} <span>${latest ? '· ' + cnDate(latest.date) : ''}</span></h2>
+      ${points.length ? `<span class="agy-gr-badge">共 ${points.length} 次测量</span>` : ''}</div>
+    ${latest ? `<div class="agy-gr-main"><strong>${latest.value}</strong><small>${meta.unit}</small></div>
+      ${points.length > 1 ? `<p class="agy-gr-compare">较 ${cnDate(first.date)} <strong>${change >= 0 ? '+' : ''}${change} ${meta.unit}</strong></p>` : ''}` : ''}
+    <div class="gr-chart">${chartSvg(points, { unit: meta.unit })}</div>
+    <p class="agy-gr-note">曲线与增减仅供记录参考</p>
+  </section>
+  ${latest ? `<div class="agy-gr-minis">${mini.map(([name, value, unit]) => `<div><span>${name}</span><strong>${value ?? '—'}</strong>${value != null ? ` <small>${unit}</small>` : ''}</div>`).join('')}</div>` : ''}`;
 }
 
 function openEditor(id, growthRoot) {
@@ -157,16 +172,24 @@ function openEditor(id, growthRoot) {
 
 // v1.12.0 用药记录（放在生长记录下方）：在用排上面，已停用在下
 function medRow(m, on) {
+  const doses = medDoses(m);
+  const last = m.end && m.end < todayStr() ? m.end : todayStr();
+  const days = m.start ? Math.max(0, daysBetween(m.start, last) + 1) : 0;
+  const count = doses ? doses.done : days;
+  const unit = doses ? '次' : '天';
   return `<div class="md-row${on ? ' on' : ''}" data-mid="${esc(m.id)}" role="button" tabindex="0">
-    <div class="md-top"><span class="md-name">${esc(m.name)}</span>${on ? '<span class="md-tag">在用</span>' : ''}</div>
-    ${m.dose ? `<div class="md-dose">${esc(m.dose)}</div>` : ''}
-    <div class="md-period">${esc(medPeriod(m))}</div>
-    ${pillsHtml(m)}
-    ${m.note ? `<div class="md-note">${esc(m.note)}</div>` : ''}
+    <span class="agy-med-icon">${lineIcon('pill')}</span>
+    <div class="agy-med-info">
+      <div class="md-top"><span class="md-name">${esc(m.name)}</span></div>
+      ${m.dose ? `<div class="md-dose">${esc(m.dose)}</div>` : ''}
+      <div class="md-period">${esc([m.freq, medPeriod(m)].filter(Boolean).join(' · '))}</div>
+      ${pillsHtml(doses)}
+      ${m.note ? `<div class="md-note">${esc(m.note)}</div>` : ''}
+    </div>
+    <span class="agy-med-count" aria-label="${doses ? '已用' : '记录跨度'} ${count} ${unit}"><b>${count}</b> ${unit}</span>
   </div>`;
 }
-function pillsHtml(m) {
-  const d = medDoses(m);
+function pillsHtml(d) {
   if (!d) return '';
   return `<div class="md-pills" aria-label="已用 ${d.done}/共 ${d.total} 次">
     <span class="md-pill-row">${d.list.map((e) => `<span class="md-pill${e.done ? ' on' : ''}" title="${esc(e.date)}${e.done ? ' 已用' : ''}"></span>`).join('')}</span>
@@ -175,10 +198,10 @@ function pillsHtml(m) {
 function renderMeds() {
   const { active, past } = medsSorted();
   return `<section class="card md-card" id="medsCard">
-    <div class="md-head"><h2 style="margin:0">💊 用药记录</h2>
-      ${canEditGrowth() ? '<button class="btn secondary" id="btnAddMed" style="padding:6px 12px;flex:none">添加</button>' : ''}</div>
+    <div class="md-head"><h2>用药记录 ${active.length ? `<small>在用 ${active.length}</small>` : ''}</h2>
+      ${canEditGrowth() ? '<button class="btn secondary" id="btnAddMed" aria-label="添加用药">＋ 添加</button>' : ''}</div>
     ${!active.length && !past.length ? '<p class="small muted" style="margin:8px 0 0">还没有用药记录，点「添加」记下药品、剂量和开始日期。</p>' : ''}
-    ${active.length ? `<div class="md-sec">在用 · ${active.length}</div>${active.map((m) => medRow(m, true)).join('')}` : ''}
+    ${active.length ? `${active.map((m) => medRow(m, true)).join('')}` : ''}
     ${past.length ? `<div class="md-sec">已停用 / 单次 · ${past.length}</div>${past.map((m) => medRow(m, false)).join('')}` : ''}
   </section>`;
 }
