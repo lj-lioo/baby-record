@@ -8,12 +8,12 @@ import { openCareVoice } from './care-voice.js';
 import { openCareImport } from './care-import.js';
 import { careTrend } from './care-trend.js';
 
-const DOSE_SUGGESTIONS = ['维生素AD', '维生素K1'];
+const DOSE_SUGGESTIONS = ['维生素AD', '维生素K1', '益生菌'];
 const TREND = { bottleMl: '瓶喂奶量', nursing: '母乳次数', stool: '大便次数', urine: '小便次数', dose: '用药次数', sleepMinutes: '睡眠时长' };
 const DAILY_COUNT = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 2 });
 const DAILY_VOLUME = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 1 });
 const FEED_CHOICES = { nursing: '母乳', bottle: '瓶喂' };
-const TOILET_CHOICES = { stool: '大便', urine: '小便' };
+const QUICK_ACTIONS = { feed: '喂奶', stool: LABEL.stool, urine: LABEL.urine };
 let selectedDate = '';
 let statsEndDate = '';
 let section = 'log';
@@ -66,7 +66,7 @@ function recentCareTimes(records, now) {
   const latest = {};
   for (const record of records) {
     const key = record.kind === 'nursing' || record.kind === 'bottle' ? 'feed'
-      : record.kind === 'stool' || record.kind === 'urine' ? 'toilet'
+      : record.kind === 'stool' || record.kind === 'urine' ? record.kind
         : record.kind === 'sleep' && record.endDate ? 'wake' : '';
     if (!key) continue;
     const time = key === 'wake' ? atLocal(record.endDate, record.endTime) : atLocal(record.date, record.time);
@@ -104,9 +104,8 @@ function quickActions(today, canUndo, recent) {
       ${canUndo ? '<button type="button" class="care-link" id="care-undo">撤销刚才记录</button>' : ''}</div>
     <button type="button" class="btn block care-voice-button" id="care-voice">🎙️ 语音听写</button>
     <div class="care-quick-grid">
-      <button type="button" data-care-kind="feed">喂奶${today ? `<small class="care-quick-elapsed">距上次 ${elapsedTime(recent.feed, true)}</small>` : ''}</button>
-      <button type="button" data-care-kind="toilet">大小便${today ? `<small class="care-quick-elapsed">距上次 ${elapsedTime(recent.toilet, true)}</small>` : ''}</button>
-      <button type="button" data-care-kind="dose">用药</button>
+      ${Object.entries(QUICK_ACTIONS).map(([kind, label]) => `<button type="button" data-care-kind="${kind}">${label}
+        ${today ? `<small class="care-quick-elapsed">距上次 ${elapsedTime(recent[kind], true)}</small>` : ''}</button>`).join('')}
     </div>
     <button type="button" class="care-link care-import-link" id="care-import">批量补录</button>
   </section>`;
@@ -122,6 +121,16 @@ function sleepCard(minutes, active, lastWake, editable, onCurrentCycle) {
       <button type="button" class="btn" id="care-sleep-start" ${active ? 'disabled' : ''}>睡觉</button>
       <button type="button" class="btn" id="care-sleep-end" ${active ? '' : 'disabled'}>醒来</button>
     </div>` : ''}
+  </section>`;
+}
+
+function medicineCard() {
+  return `<section class="card care-medicine">
+    <div class="care-heading"><h2>用药</h2></div>
+    <div class="care-medicine-actions">
+      ${DOSE_SUGGESTIONS.map((name) =>
+        `<button type="button" class="btn" data-care-kind="dose" data-care-medicine="${esc(name)}">${esc(name)}</button>`).join('')}
+    </div>
   </section>`;
 }
 
@@ -222,6 +231,7 @@ export function renderCare(root) {
     <p class="small muted">${isStats ? `每天 ${FEEDING_DAY_START} 纳入刚结束的喂养周期` : `${cnDate(date)} ${FEEDING_DAY_START} 至次日 ${FEEDING_DAY_START}（次日凌晨归入本周期）`}</p>
     ${section === 'log' ? `${editable ? quickActions(onCurrentCycle, canUndo(), recent) : ''}
       ${sleepCard(report.totals.sleepMinutes, sleepingNow, recent.wake, editable, onCurrentCycle)}
+      ${editable ? medicineCard() : ''}
       <section class="card"><h2>${date === today ? '今天' : cnDate(date)}汇总</h2>${summaryTiles(report.totals)}</section>
       ${dailyLog(date, records, historical, editable)}` : renderStats(report, trend.html)}
   </div>`;
@@ -261,11 +271,11 @@ export function renderCare(root) {
     setDate(sleepOnDay(saved[0], date) ? date : careDay(saved[0]));
   };
   const sleepStart = root.querySelector('#care-sleep-start');
-  if (sleepStart) sleepStart.onclick = () => openEditor('sleep', date, null, showSleep, 'start');
+  if (sleepStart) sleepStart.onclick = () => openEditor('sleep', date, null, showSleep, { sleepAction: 'start' });
   const sleepEnd = root.querySelector('#care-sleep-end');
   if (sleepEnd) sleepEnd.onclick = () => {
     const active = activeSleep(store.care());
-    if (active) openEditor('sleep', date, active, showSleep, 'wake');
+    if (active) openEditor('sleep', date, active, showSleep, { sleepAction: 'wake' });
     else toast('请先记录入睡');
   };
   const voice = root.querySelector('#care-voice');
@@ -282,7 +292,7 @@ export function renderCare(root) {
     button.onclick = () => openEditor(button.dataset.careKind, date, null, (saved) => {
       undoRecords = saved;
       setDate(careDay(saved[0]));
-    });
+    }, { doseName: button.dataset.careMedicine });
   });
   root.querySelectorAll('[data-care-id]').forEach((button) => {
     button.onclick = () => {
@@ -298,11 +308,11 @@ export function renderCare(root) {
   };
 }
 
-function openEditor(kind, cycle, existing, onSaved, sleepAction = '') {
+function openEditor(kind, cycle, existing, onSaved, { sleepAction = '', doseName = '' } = {}) {
   if (!requireEditEvents('当前身份可以查看喂养记录')) return;
   const pickingFeed = kind === 'feed';
   const feeding = pickingFeed || Object.hasOwn(FEED_CHOICES, kind);
-  const pickingToilet = kind === 'toilet';
+  const toileting = kind === 'stool' || kind === 'urine';
   const sleeping = kind === 'sleep';
   const starting = sleepAction === 'start';
   const waking = sleepAction === 'wake';
@@ -316,17 +326,12 @@ function openEditor(kind, cycle, existing, onSaved, sleepAction = '') {
   const endDate = existing?.endDate ?? (waking ? cycle === currentCycle ? today : cycle : '');
   const endTime = existing?.endTime ?? (waking && cycle === currentCycle ? now : '');
   const title = starting ? '记录入睡' : waking ? '记录醒来'
-    : (existing ? '编辑' : '记录') + (feeding ? '喂奶' : pickingToilet ? '大小便' : LABEL[kind]);
+    : (existing ? '编辑' : '记录') + (feeding ? '喂奶' : LABEL[kind]);
   const field = (name, label, attrs) => `<div class="field"><label for="care-${name}">${label}</label>
     <input class="input" id="care-${name}" name="${name}" ${attrs}></div>`;
   const select = (name, label, choices, value) => `<div class="field"><label for="care-${name}">${label}</label>
     <select class="input care-select" id="care-${name}" name="${name}">${Object.entries(choices).map(([id, option]) =>
       `<option value="${id}" ${id === value ? 'selected' : ''}>${option}</option>`).join('')}</select></div>`;
-  const options = (name, legend, choices, checked = '') => `<fieldset class="care-options" aria-label="${legend}">
-    ${Object.entries(choices).map(([id, label]) => `<label>
-      <input type="${name === 'feed' && !pickingFeed ? 'radio' : 'checkbox'}" name="${name}" value="${id}" ${id === checked ? 'checked' : ''}>
-      <span>${label}</span></label>`).join('')}
-    </fieldset>`;
   openSheet(`<h3>${title}</h3>
     <form id="care-form" novalidate>
       ${!waking ? `<div class="care-form-date">${field('date', sleeping ? '入睡日期' : '实际日期', `type="date" value="${esc(date)}" max="${today}"`)}
@@ -336,22 +341,24 @@ function openEditor(kind, cycle, existing, onSaved, sleepAction = '') {
         ${field('endTime', '醒来时间', `type="time" value="${esc(endTime)}"`)}
       </div>` : ''}
       ${!waking ? '<p class="small muted" id="care-cycle-preview" aria-live="polite"></p>' : ''}
-      ${feeding ? `${options('feed', '喂奶方式', FEED_CHOICES, initialFeed)}
+      ${feeding ? `<fieldset class="care-options" aria-label="喂奶方式">
+        ${Object.entries(FEED_CHOICES).map(([id, label]) => `<label>
+          <input type="${pickingFeed ? 'checkbox' : 'radio'}" name="feed" value="${id}" ${id === initialFeed ? 'checked' : ''}>
+          <span>${label}</span></label>`).join('')}
+        </fieldset>
         <div id="care-bottle-fields" ${initialFeed !== 'bottle' ? 'hidden' : ''}>${field('ml', '实际喝下的奶量（mL）',
           `type="number" inputmode="decimal" min="0.1" step="0.1" value="${esc(existing?.kind === 'bottle' ? existing.ml : '')}"`)}</div>
         <div id="care-nursing-fields" ${initialFeed !== 'nursing' ? 'hidden' : ''}>${field('minutes', '亲喂时长（分钟 · 可选）',
           `type="number" inputmode="numeric" min="1" step="1" value="${esc(existing?.minutes)}"`)}</div>` : ''}
-      ${pickingToilet ? options('toilet', '大小便类型', TOILET_CHOICES) : ''}
-      ${pickingToilet || kind === 'stool' ? `<div id="care-stool-fields" ${pickingToilet ? 'hidden' : ''}>
-        ${select('stool', '性状（可选）', { '': '未标注', ...STOOL_TYPES }, existing?.stool || '')}</div>` : ''}
-      ${kind === 'dose' ? `${field('name', '药品或补充剂', `maxlength="60" value="${esc(existing?.name)}"`)}
+      ${kind === 'stool' ? select('stool', '性状（可选）', { '': '未标注', ...STOOL_TYPES }, existing?.stool || '') : ''}
+      ${kind === 'dose' ? `${field('name', '药品或补充剂', `maxlength="60" value="${esc(existing?.name ?? doseName)}"`)}
         <div class="care-pills care-dose-options">${[...new Set([...DOSE_SUGGESTIONS, ...store.meds().map((m) => m.name).filter(Boolean)])].slice(0, 8)
           .map((name) => `<button type="button" data-dose-name="${esc(name)}">${esc(name)}</button>`).join('')}</div>
         ${field('dose', '本次实际用量（可选）', `maxlength="80" value="${esc(existing?.dose)}"`)}` : ''}
       ${!sleepAction ? field('note', '备注（可选）', `maxlength="160" value="${esc(existing?.note)}"`) : ''}
       <p class="care-error small" role="alert" id="care-error" hidden></p>
       <div class="btn-row"><button type="button" class="btn ghost" id="care-cancel">取消</button>
-        <button type="submit" class="btn">${pickingToilet ? '确认记录' : '保存'}</button></div>
+        <button type="submit" class="btn">${toileting && !existing ? '确认记录' : '保存'}</button></div>
       ${existing && !waking ? '<button type="button" class="btn danger block care-delete" id="care-delete">删除这条记录</button>' : ''}
     </form>`, (sheet) => {
     const form = sheet.querySelector('#care-form');
@@ -397,10 +404,6 @@ function openEditor(kind, cycle, existing, onSaved, sleepAction = '') {
       };
       bottleChoice.onchange = nursingChoice.onchange = updateFeedFields;
     }
-    if (pickingToilet) {
-      const stool = form.querySelector('[name="toilet"][value="stool"]');
-      stool.onchange = () => { sheet.querySelector('#care-stool-fields').hidden = !stool.checked; };
-    }
     form.onsubmit = (event) => {
       event.preventDefault();
       if (!requireEditEvents()) return;
@@ -410,9 +413,9 @@ function openEditor(kind, cycle, existing, onSaved, sleepAction = '') {
         showError('请填写醒来的日期和时间');
         return;
       }
-      const kinds = pickingToilet ? data.getAll('toilet') : feeding ? data.getAll('feed') : [kind];
+      const kinds = feeding ? data.getAll('feed') : [kind];
       if (!kinds.length) {
-        showError(feeding ? '至少选择母乳或瓶喂' : '至少选择大便或小便');
+        showError('至少选择母乳或瓶喂');
         return;
       }
       const inputs = kinds.map((selected) => ({

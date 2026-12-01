@@ -6,7 +6,7 @@ import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
 
-test('手机喂养页支持喂奶切换、大小便多选和补记，以及语音、统计和离线重开', async (t) => {
+test('手机喂养页支持喂奶切换、分别补记大小便、快捷用药，以及语音、统计和离线重开', async (t) => {
   const site = fileURLToPath(new URL('../site/', import.meta.url));
   const version = /appVersion: '([^']+)'/.exec(fs.readFileSync(path.join(site, 'config.js'), 'utf8'))[1];
   const mime = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.json': 'application/json', '.png': 'image/png' };
@@ -64,11 +64,15 @@ test('手机喂养页支持喂奶切换、大小便多选和补记，以及语�
   const save = () => page.locator('#care-form').getByRole('button', { name: '保存' }).click();
   const confirmToilet = () => page.getByRole('button', { name: '确认记录' }).click();
   const feed = (label) => page.getByRole('group', { name: '喂奶方式' }).getByLabel(label, { exact: true });
-  const toilet = (label) => page.getByRole('checkbox', { name: label, exact: true });
+  const elapsed = (kind) => quick(kind).locator('.care-quick-elapsed');
+  const medicines = page.locator('.care-sleep + .care-medicine');
 
-  assert.equal(await page.locator('.care-quick-grid button').count(), 3);
+  assert.deepEqual(await page.locator('#care-voice + .care-quick-grid button').evaluateAll((buttons) =>
+    buttons.map((button) => [button.dataset.careKind, button.firstChild.textContent.trim()])),
+  [['feed', '喂奶'], ['stool', '大便'], ['urine', '小便']]);
   assert.equal(await quick('feed').locator('.care-quick-elapsed').innerText(), '距上次 1天');
-  assert.equal(await quick('toilet').locator('.care-quick-elapsed').innerText(), '距上次 —');
+  assert.equal(await elapsed('stool').innerText(), '距上次 —');
+  assert.equal(await elapsed('urine').innerText(), '距上次 —');
   await quick('feed').click();
   assert.equal(await page.locator('#care-date').inputValue(), '2024-03-01');
   assert.equal(await page.locator('#care-time').inputValue(), '09:10');
@@ -116,32 +120,31 @@ test('手机喂养页支持喂奶切换、大小便多选和补记，以及语�
   await page.getByRole('button', { name: '撤销刚才记录' }).click();
   assert.equal(await timeline.getByRole('button', { name: /09:09/ }).count(), 0);
 
-  await quick('toilet').click();
+  await quick('stool').click();
+  await page.getByRole('heading', { name: '记录大便', exact: true }).waitFor();
   assert.equal(await page.locator('#care-time').inputValue(), '09:10');
-  await confirmToilet();
-  await page.getByRole('alert').filter({ hasText: '至少选择大便或小便' }).waitFor();
-  await toilet('大便').check();
-  await toilet('小便').check();
-  await page.locator('#care-stool').selectOption('soft');
-  assert.equal(await timeline.getByRole('button', { name: /大便|小便/ }).count(), 0);
-  await confirmToilet();
-  assert.equal(await timeline.getByRole('button', { name: /09:10.*(?:大便|小便)/ }).count(), 2);
-  assert.equal(await quick('toilet').locator('.care-quick-elapsed').innerText(), '距上次 0分');
-  assert.match(await timeline.innerText(), /软便/);
-  await page.getByRole('button', { name: '撤销刚才记录' }).click();
-  assert.equal(await timeline.getByRole('button', { name: /大便|小便/ }).count(), 0);
-
-  await quick('toilet').click();
-  await toilet('大便').check();
   await page.locator('#care-time').fill('09:00');
   await page.locator('#care-stool').selectOption('soft');
   await confirmToilet();
   assert.equal(await timeline.getByRole('button', { name: /09:00.*大便/ }).count(), 1);
-  assert.equal(await timeline.getByRole('button', { name: /小便/ }).count(), 0);
+  assert.match(await timeline.innerText(), /软便/);
+  assert.equal(await elapsed('stool').innerText(), '距上次 10分');
+  assert.equal(await elapsed('urine').innerText(), '距上次 —');
 
-  await quick('toilet').click();
-  await toilet('小便').check();
-  assert.equal(await page.locator('#care-stool').isHidden(), true);
+  await quick('urine').click();
+  await page.getByRole('heading', { name: '记录小便', exact: true }).waitFor();
+  assert.equal(await page.locator('#care-time').inputValue(), '09:10');
+  assert.equal(await page.locator('#care-stool').count(), 0);
+  await confirmToilet();
+  assert.equal(await timeline.getByRole('button', { name: /09:10.*小便/ }).count(), 1);
+  assert.equal(await elapsed('stool').innerText(), '距上次 10分');
+  assert.equal(await elapsed('urine').innerText(), '距上次 0分');
+  await page.getByRole('button', { name: '撤销刚才记录' }).click();
+  assert.equal(await timeline.getByRole('button', { name: /大便/ }).count(), 1);
+  assert.equal(await timeline.getByRole('button', { name: /小便/ }).count(), 0);
+  assert.equal(await elapsed('urine').innerText(), '距上次 —');
+
+  await quick('urine').click();
   await page.locator('#care-date').fill('2024-02-29');
   await page.locator('#care-time').fill('08:40');
   await confirmToilet();
@@ -150,8 +153,15 @@ test('手机喂养页支持喂奶切换、大小便多选和补记，以及语�
   assert.equal(await timeline.getByRole('button', { name: /大便/ }).count(), 0);
   await page.getByRole('button', { name: '今天', exact: true }).click();
 
-  await quick('dose').click();
-  await page.getByRole('button', { name: '维生素AD', exact: true }).click();
+  const medicineNames = ['维生素AD', '维生素K1', '益生菌'];
+  assert.deepEqual(await medicines.getByRole('button').allTextContents(), medicineNames);
+  for (const name of medicineNames) {
+    await medicines.getByRole('button', { name, exact: true }).click();
+    assert.equal(await page.locator('#care-name').inputValue(), name);
+    assert.equal(await page.locator('#care-time').inputValue(), '09:10');
+    await page.getByRole('button', { name: '取消', exact: true }).click();
+  }
+  await medicines.getByRole('button', { name: '维生素AD', exact: true }).click();
   await page.locator('#care-dose').fill('示例用量');
   await save();
   assert.match(await timeline.innerText(), /维生素AD\s+示例用量/);
@@ -435,6 +445,7 @@ test('手机喂养页支持喂奶切换、大小便多选和补记，以及语�
   await timeline.getByText('维生素AD', { exact: true }).waitFor();
   await page.evaluate(async () => (await import('/js/store.js')).store.updateSettings({ memberRole: '奶奶' }));
   assert.equal(await quick('feed').count(), 0);
+  assert.equal(await medicines.count(), 0);
   assert.equal(await importButton.count(), 0);
   assert.equal(await timeline.getByRole('button').count(), 0);
   await page.setViewportSize({ width: 320, height: 700 });
@@ -519,12 +530,18 @@ test('手机喂养页支持喂奶切换、大小便多选和补记，以及语�
       await sleepPage.setViewportSize({ width: 320, height: 700 });
       await sleepPage.evaluate(async () => {
         const { store } = await import('/js/store.js');
-        store.addCare(['nursing', 'urine'].map((kind) => ({ kind, date: '2026-01-31', time: '08:31' })));
+        store.addCare(['nursing', 'stool', 'urine'].map((kind) => ({ kind, date: '2026-01-31', time: '08:31' })));
       });
       const labels = sleepPage.locator('.care-quick-elapsed');
-      assert.deepEqual(await labels.allTextContents(), ['距上次 23时59分', '距上次 23时59分']);
+      assert.deepEqual(await labels.allTextContents(), ['距上次 23时59分', '距上次 23时59分', '距上次 23时59分']);
       assert.ok(await labels.evaluateAll((nodes) => nodes.every((node) =>
         getComputedStyle(node).whiteSpace === 'nowrap' && node.scrollWidth <= node.clientWidth)));
+      const medicineButtons = sleepPage.locator('.care-medicine-actions button');
+      assert.ok(await medicineButtons.evaluateAll((buttons) => buttons.every((button) => {
+        const style = getComputedStyle(button);
+        return button.offsetTop === buttons[0].offsetTop && style.whiteSpace === 'nowrap'
+          && button.scrollWidth <= button.clientWidth;
+      })));
       assert.equal(await sleepPage.evaluate(() => document.documentElement.scrollWidth), 320);
 
       await sleepPage.getByRole('button', { name: '统计', exact: true }).click();
