@@ -326,13 +326,13 @@ function openEditor(kind, cycle, existing, onSaved, { sleepAction = '', doseName
   const endDate = existing?.endDate ?? (waking ? cycle === currentCycle ? today : cycle : '');
   const endTime = existing?.endTime ?? (waking && cycle === currentCycle ? now : '');
   const title = starting ? '记录入睡' : waking ? '记录醒来'
-    : (existing ? '编辑' : '记录') + (feeding ? '喂奶' : LABEL[kind]);
+    : (existing ? '编辑' : '记录') + (feeding ? '喂奶' : doseName || LABEL[kind]);
   const field = (name, label, attrs) => `<div class="field"><label for="care-${name}">${label}</label>
     <input class="input" id="care-${name}" name="${name}" ${attrs}></div>`;
   const select = (name, label, choices, value) => `<div class="field"><label for="care-${name}">${label}</label>
     <select class="input care-select" id="care-${name}" name="${name}">${Object.entries(choices).map(([id, option]) =>
       `<option value="${id}" ${id === value ? 'selected' : ''}>${option}</option>`).join('')}</select></div>`;
-  openSheet(`<h3>${title}</h3>
+  openSheet(`<h3>${esc(title)}</h3>
     <form id="care-form" novalidate>
       ${!waking ? `<div class="care-form-date">${field('date', sleeping ? '入睡日期' : '实际日期', `type="date" value="${esc(date)}" max="${today}"`)}
         ${field('time', sleeping ? '入睡时间' : kind === 'dose' ? '时间（可选）' : '时间', `type="time" value="${esc(time)}"`)}</div>` : ''}
@@ -351,7 +351,7 @@ function openEditor(kind, cycle, existing, onSaved, { sleepAction = '', doseName
         <div id="care-nursing-fields" ${initialFeed !== 'nursing' ? 'hidden' : ''}>${field('minutes', '亲喂时长（分钟 · 可选）',
           `type="number" inputmode="numeric" min="1" step="1" value="${esc(existing?.minutes)}"`)}</div>` : ''}
       ${kind === 'stool' ? select('stool', '性状（可选）', { '': '未标注', ...STOOL_TYPES }, existing?.stool || '') : ''}
-      ${kind === 'dose' ? `${field('name', '药品或补充剂', `maxlength="60" value="${esc(existing?.name ?? doseName)}"`)}
+      ${kind === 'dose' && !doseName ? `${field('name', '药品或补充剂', `maxlength="60" value="${esc(existing?.name)}"`)}
         <div class="care-pills care-dose-options">${[...new Set([...DOSE_SUGGESTIONS, ...store.meds().map((m) => m.name).filter(Boolean)])].slice(0, 8)
           .map((name) => `<button type="button" data-dose-name="${esc(name)}">${esc(name)}</button>`).join('')}</div>
         ${field('dose', '本次实际用量（可选）', `maxlength="80" value="${esc(existing?.dose)}"`)}` : ''}
@@ -423,7 +423,7 @@ function openEditor(kind, cycle, existing, onSaved, { sleepAction = '', doseName
         time: data.get('time') ?? existing?.time, note: data.get('note') ?? existing?.note,
         ml: selected === 'bottle' ? data.get('ml') : existing?.kind === 'nursing' ? existing.ml : null,
         milk: existing?.milk, minutes: kinds.includes('bottle') ? null : data.get('minutes'),
-        stool: data.get('stool'), name: data.get('name'), dose: data.get('dose'),
+        stool: data.get('stool'), name: doseName || data.get('name'), dose: doseName ? '1' : data.get('dose'),
         paper: existing?.paper, endDate: data.get('endDate'), endTime: data.get('endTime'),
       }));
       const latest = toLocalInput(Date.now());

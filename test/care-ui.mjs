@@ -42,6 +42,7 @@ test('手机喂养页支持喂奶切换、分别补记大小便、快捷用药�
         care: [
           { id: 'old-bottle', kind: 'bottle', date: '2024-02-29', time: '08:15', ml: 65, milk: 'breast', updatedAt: 1 },
           { id: 'old-nursing', kind: 'nursing', date: '2024-02-29', time: '07:30', ml: 42, minutes: 9, updatedAt: 1 },
+          { id: 'old-dose', kind: 'dose', date: '2024-03-01', time: '08:40', name: '示例旧补充剂', dose: '2 滴', updatedAt: 1 },
         ],
         settings: { memberRole: '爸爸', babyName: '演示宝宝' },
       }));
@@ -153,18 +154,28 @@ test('手机喂养页支持喂奶切换、分别补记大小便、快捷用药�
   assert.equal(await timeline.getByRole('button', { name: /大便/ }).count(), 0);
   await page.getByRole('button', { name: '今天', exact: true }).click();
 
+  const readStore = () => page.evaluate(() => JSON.parse(localStorage.getItem('babyrecord.v1')));
   const medicineNames = ['维生素AD', '维生素K1', '益生菌'];
   assert.deepEqual(await medicines.getByRole('button').allTextContents(), medicineNames);
   for (const name of medicineNames) {
     await medicines.getByRole('button', { name, exact: true }).click();
-    assert.equal(await page.locator('#care-name').inputValue(), name);
+    await page.getByRole('heading', { name: '记录' + name, exact: true }).waitFor();
+    assert.equal(await page.locator('#care-name, #care-dose, [data-dose-name]').count(), 0);
+    assert.equal(await page.locator('#care-date').inputValue(), '2024-03-01');
     assert.equal(await page.locator('#care-time').inputValue(), '09:10');
-    await page.getByRole('button', { name: '取消', exact: true }).click();
+    await page.locator('#care-note').fill('示例备注');
+    await save();
+    const entries = (await readStore()).care.filter((record) => record.kind === 'dose' && record.name === name);
+    assert.equal(entries.length, 1);
+    assert.equal(entries[0].dose, '1');
+    assert.equal(entries[0].note, '示例备注');
   }
-  await medicines.getByRole('button', { name: '维生素AD', exact: true }).click();
-  await page.locator('#care-dose').fill('示例用量');
+  const oldDose = timeline.getByRole('button', { name: /示例旧补充剂/ });
+  await oldDose.click();
+  assert.equal(await page.locator('#care-dose').inputValue(), '2 滴');
+  await page.locator('#care-time').fill('08:45');
   await save();
-  assert.match(await timeline.innerText(), /维生素AD\s+示例用量/);
+  assert.match(await oldDose.innerText(), /08:45[\s\S]*2 滴/);
   assert.match(await timeline.innerText(), /演示旧用药\s+原用药记录/);
 
   await page.getByRole('button', { name: '前一天' }).click();
@@ -403,7 +414,6 @@ test('手机喂养页支持喂奶切换、分别补记大小便、快捷用药�
     { id: 'fixture-night', date: '2024-03-01', time: '02:00', kind: 'bottle', ml: 55, paper: true },
   ];
   const data = { format: 'baby-record-care-v1', records };
-  const readStore = () => page.evaluate(() => JSON.parse(localStorage.getItem('babyrecord.v1')));
   const before = await readStore();
   await importButton.click();
   await importFile.setInputFiles(careFile({ ...data, records: [...records, { ...records[0], id: 'bad', ml: -1 }] }));
