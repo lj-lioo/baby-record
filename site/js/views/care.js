@@ -1,5 +1,5 @@
 import { CARE_LABELS as LABEL, FEEDING_DAY_START, STOOL_TYPES, activeSleep, careCalendarDate, careDay, careDetail, careNewest, feedingCycleDate, formatSleepMinutes, sleepOnDay, summarizeCare, validateCare } from '../care.js';
-import { addDays, atLocal, cnDate, toLocalInput } from '../dates.js';
+import { addDays, atLocal, cnDate, humanDuration, toLocalInput } from '../dates.js';
 import { medDoses } from '../growth.js';
 import { canEditGrowth, requireEditEvents } from '../roles.js';
 import { store } from '../store.js';
@@ -21,6 +21,7 @@ let period = 7;
 let metric = 'bottleMl';
 let undoRecords = [];
 let cycleRefresh;
+let elapsedRefresh;
 
 function oldDoseEntries() {
   const entries = new Map();
@@ -61,25 +62,59 @@ function summaryTiles(day, daysWithValues) {
   </div>`).join('')}</div>`;
 }
 
-function quickActions(today, canUndo) {
+function recentCareTimes(records, now) {
+  const latest = {};
+  for (const record of records) {
+    const key = record.kind === 'nursing' || record.kind === 'bottle' ? 'feed'
+      : record.kind === 'stool' || record.kind === 'urine' ? 'toilet'
+        : record.kind === 'sleep' && record.endDate ? 'wake' : '';
+    if (!key) continue;
+    const time = key === 'wake' ? atLocal(record.endDate, record.endTime) : atLocal(record.date, record.time);
+    const timestamp = time.getTime();
+    if (timestamp <= now && timestamp > (latest[key] ?? -Infinity)) latest[key] = timestamp;
+  }
+  return latest;
+}
+
+function elapsedTime(since) {
+  return since == null ? '—' : `<time data-care-since="${since}"></time>`;
+}
+
+function refreshCareElapsed(root) {
+  clearTimeout(elapsedRefresh);
+  const clocks = root.querySelectorAll('[data-care-since]');
+  const tick = () => {
+    if (!clocks[0]?.isConnected || document.hidden) return;
+    const now = Date.now();
+    for (const clock of clocks) {
+      const minutes = Math.max(0, Math.floor((now - Number(clock.dataset.careSince)) / 60000));
+      clock.textContent = humanDuration(minutes * 60000);
+    }
+    elapsedRefresh = setTimeout(tick, 60000 - now % 60000);
+  };
+  tick();
+}
+
+function quickActions(today, canUndo, recent) {
   return `<section class="card care-quick">
     <div class="care-heading"><h2>${today ? '快捷记录' : '补记当天'}</h2>
       ${canUndo ? '<button type="button" class="care-link" id="care-undo">撤销刚才记录</button>' : ''}</div>
     <button type="button" class="btn block care-voice-button" id="care-voice">🎙️ 语音听写</button>
     <div class="care-quick-grid">
-      <button type="button" data-care-kind="feed">喂奶</button>
-      <button type="button" data-care-kind="toilet">大小便</button>
+      <button type="button" data-care-kind="feed">喂奶${today ? `<small class="care-quick-elapsed">距上次 ${elapsedTime(recent.feed)}</small>` : ''}</button>
+      <button type="button" data-care-kind="toilet">大小便${today ? `<small class="care-quick-elapsed">距上次 ${elapsedTime(recent.toilet)}</small>` : ''}</button>
       <button type="button" data-care-kind="dose">用药</button>
     </div>
     <button type="button" class="care-link care-import-link" id="care-import">批量补录</button>
   </section>`;
 }
 
-function sleepCard(minutes, active, editable, onCurrentCycle) {
+function sleepCard(minutes, active, lastWake, editable, onCurrentCycle) {
+  const title = active || !onCurrentCycle ? '睡眠' : '清醒';
+  const since = active ? atLocal(active.date, active.time).getTime() : lastWake;
   return `<section class="card care-sleep">
-    <div class="care-heading"><h2>睡眠</h2><strong>${minutes ? formatSleepMinutes(minutes) : '暂无时长'}</strong></div>
-    ${active ? `<p class="small muted">睡眠中 · ${cnDate(active.date)} ${active.time} 入睡</p>`
-      : onCurrentCycle ? '<p class="small muted">清醒</p>' : ''}
+    <div class="care-heading"><h2>${title}</h2><strong>总计：${minutes ? formatSleepMinutes(minutes) : '暂无时长'}</strong></div>
+    ${onCurrentCycle ? `<p class="small muted care-sleep-elapsed" title="${active ? '距上次入睡' : '距上次醒来'}">${elapsedTime(since)}</p>` : ''}
     ${editable && onCurrentCycle ? `<div class="care-sleep-actions">
       <button type="button" class="btn" id="care-sleep-start" ${active ? 'disabled' : ''}>睡觉</button>
       <button type="button" class="btn" id="care-sleep-end" ${active ? '' : 'disabled'}>醒来</button>
@@ -159,7 +194,8 @@ export function renderCare(root) {
   const records = store.care();
   const historical = oldDoseEntries();
   const onCurrentCycle = date === currentCycle;
-  const sleepingNow = isStats ? null : activeSleep(records);
+  const sleepingNow = !isStats && onCurrentCycle ? activeSleep(records) : null;
+  const recent = !isStats && onCurrentCycle ? recentCareTimes(records, now) : {};
   const canUndo = () => undoRecords.length > 0 &&
     undoRecords.every((record) => careDay(record) === date && store.getCare(record.id)?.updatedAt === record.updatedAt);
   const report = summarizeCare(records, historical, date, isStats ? period : 1);
@@ -181,12 +217,13 @@ export function renderCare(root) {
       ${date !== defaultDate ? `<button type="button" class="care-link" id="care-today">${isStats ? '最近一期' : currentCycle === today ? '今天' : '当前周期'}</button>` : ''}
     </div>
     <p class="small muted">${isStats ? `每天 ${FEEDING_DAY_START} 纳入刚结束的喂养周期` : `${cnDate(date)} ${FEEDING_DAY_START} 至次日 ${FEEDING_DAY_START}（次日凌晨归入本周期）`}</p>
-    ${section === 'log' ? `${editable ? quickActions(onCurrentCycle, canUndo()) : ''}
-      ${sleepCard(report.totals.sleepMinutes, sleepingNow && (onCurrentCycle || careDay(sleepingNow) === date) ? sleepingNow : null, editable, onCurrentCycle)}
+    ${section === 'log' ? `${editable ? quickActions(onCurrentCycle, canUndo(), recent) : ''}
+      ${sleepCard(report.totals.sleepMinutes, sleepingNow, recent.wake, editable, onCurrentCycle)}
       <section class="card"><h2>${date === today ? '今天' : cnDate(date)}汇总</h2>${summaryTiles(report.totals)}</section>
       ${dailyLog(date, records, historical, editable)}` : renderStats(report, trend.html)}
   </div>`;
   trend?.bind(root);
+  refreshCareElapsed(root);
 
   const setDate = (next) => {
     if (isStats) {
