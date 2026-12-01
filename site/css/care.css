@@ -85,7 +85,35 @@ button.care-row { cursor: pointer; }
 .care-row-content small:empty { display: none; }
 .care-average { margin: 9px 0 0; }
 .care-stats .care-average-heading { margin: 14px 0 6px; }
-.care-stats .care-tiles > div > span { color: #694a3f; font-weight: 700; font-size: 13px; }
+.care-average-tiles { gap: 10px; }
+.care-average-tiles > div {
+  display: grid;
+  align-content: center;
+  gap: 7px;
+  min-height: 82px;
+  padding: 11px clamp(10px, 3.1vw, 14px);
+  background: #fbf4ee;
+  border: 1px solid #f0e4da;
+  border-radius: 14px;
+}
+.care-average-tiles > div > span { color: #694a3f; font-weight: 700; font-size: 14px; line-height: 1.3; }
+.care-average-tiles strong {
+  color: #52372e;
+  font-size: clamp(20px, 6.2vw, 30px);
+  font-weight: 800;
+  line-height: 1.12;
+  letter-spacing: -.025em;
+  margin: 0;
+}
+.care-average-tiles .care-average-measure { color: inherit; font-size: inherit; white-space: nowrap; }
+.care-average-tiles .care-average-unit {
+  color: #78594c;
+  font-size: clamp(10px, 2.9vw, 12px);
+  font-weight: 700;
+  letter-spacing: 0;
+}
+.care-average-tiles .care-average-duration { color: inherit; font-size: .86em; }
+.care-average-tiles .care-average-empty { color: #8c6c5d; font-size: .82em; }
 .care-dose-totals { margin: 12px 0 0; }
 .care-dose-totals li { display: flex; justify-content: space-between; gap: 8px; padding: 6px 0; overflow-wrap: anywhere; }
 .care-trend-pills { margin: 3px 0 10px; }

@@ -37,8 +37,8 @@ function oldDoseEntries() {
   return [...entries.values()];
 }
 
-function summaryTiles(tiles) {
-  return `<div class="care-tiles">${tiles.map(([label, value, sub]) => `<div>
+function summaryTiles(tiles, averaging = false) {
+  return `<div class="care-tiles${averaging ? ' care-average-tiles' : ''}">${tiles.map(([label, value, sub]) => `<div>
     <span>${label}</span><strong>${value}</strong>${sub ? `<small>${sub}</small>` : ''}
   </div>`).join('')}</div>`;
 }
@@ -153,13 +153,19 @@ function renderStats({ daily, totals, daysWithValues, recordedDays, dosesByName,
   const dailyVolume = (ml, days) => DAILY_VOLUME.format(ml / days);
   const dailyCount = (count, days) => DAILY_COUNT.format(count / days);
   const metrics = Object.entries(STAT_LABELS);
+  const measure = (value, unit) =>
+    `<span class="care-average-measure">${value} <span class="care-average-unit">${unit}</span></span>`;
   const average = (key) => {
     const days = daysWithValues[key];
-    if (!days) return '—';
+    if (!days) return '<span class="care-average-empty">—</span>';
     const total = totals[key];
-    if (key === 'sleepMinutes') return formatSleepMinutes(total / days);
-    if (key === 'bottleMl') return `${dailyVolume(total, days)} mL/天`;
-    return `${dailyCount(total, days)} 次/天`;
+    if (key === 'sleepMinutes') {
+      const duration = formatSleepMinutes(total / days)
+        .replace(/(\d+) (小时|分钟)/g, (_, value, unit) => measure(value, unit));
+      return `<span class="care-average-duration">${duration}</span>`;
+    }
+    if (key === 'bottleMl') return measure(dailyVolume(total, days), 'mL/天');
+    return measure(dailyCount(total, days), '次/天');
   };
   const dailyValue = (day, key) => {
     const value = day[key];
@@ -172,7 +178,7 @@ function renderStats({ daily, totals, daysWithValues, recordedDays, dosesByName,
       <h2 class="care-average-heading">近 ${period} 天日均汇总</h2>
       <p class="small muted">${cnDate(daily[0].date, true)} — ${cnDate(daily.at(-1).date, true)} · ${recordedDays
         ? '各项日均只计该项大于 0 的日期' : '这段时间还没有记录'}</p>
-      ${summaryTiles(metrics.map(([key, label]) => [label, average(key)]))}
+      ${summaryTiles(metrics.map(([key, label]) => [label, average(key)]), true)}
     </section>
     <section class="card care-stats">
       <h2>每日趋势</h2>
