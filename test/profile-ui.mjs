@@ -36,6 +36,9 @@ const ctx = await browser.newContext({
 await ctx.addInitScript(() => {
   localStorage.setItem('babyrecord.hideBanner', '1');
   localStorage.setItem('babyrecord.hideChkCta', '1');
+  if (!localStorage.getItem('babyrecord.v1')) {
+    localStorage.setItem('babyrecord.v1', JSON.stringify({ settings: { memberRole: '爸爸' } }));
+  }
 });
 const page = await ctx.newPage();
 await page.clock.setFixedTime(new Date('2026-10-29T12:00:00+08:00'));
@@ -54,25 +57,40 @@ await page.waitForTimeout(500);
 await check(`版本 ${APP_V}`, !!APP_V);
 await check('未设置时标题占位「宝宝记录」', (await page.locator('#btnBabyProfile h1').innerText()) === '宝宝记录');
 await check('未设置提示点此设置生日', (await page.locator('#btnBabyProfile .sub').innerText()).includes('点此设置生日'));
+await check('日程排列顺序', (await page.locator('#remindCard, #btnVoice, #calCard').evaluateAll((nodes) => nodes.map((node) => node.id))).join(',') === 'remindCard,btnVoice,calCard');
 
 await page.click('#btnBabyProfile');
 await page.waitForTimeout(300);
 await check('弹层标题', (await page.locator('#sheet h3').innerText()) === '宝宝资料');
 await page.fill('#bp-name', '豆豆');
 await page.fill('#bp-bday', '2026-10-20');
+await page.fill('#bp-time', '13:42');
 await page.click('#sheet [data-a=save]');
 await page.waitForTimeout(500);
 
-await check('标题变名字', (await page.locator('#btnBabyProfile h1').innerText()) === '豆豆');
+await check('标题变名字并显示天数', (await page.locator('#btnBabyProfile h1').innerText()) === '豆豆（10天）');
 const sub = await page.locator('#btnBabyProfile .sub').innerText();
 await check('已出生第10天（10/20→10/29，出生当天第1天）', sub.includes('已出生第10天'), sub);
 await page.screenshot({ path: path.join(shotDir, '43-home-baby-name.png'), fullPage: false });
+
+await page.click('a[data-tab=care]');
+await page.locator('.care-profile h1').waitFor();
+await check('喂养显示宝宝名字和日龄', (await page.locator('.care-profile-name').innerText()).replace(/\s/g, '') === '豆豆第10天');
+await check('喂养显示出生日期和时间', (await page.locator('#care-profile-edit').innerText()).includes('2026年10月20日 13:42'));
+await page.locator('#care-profile-edit').click();
+await check('喂养可编辑出生时间', await page.locator('#bp-time').inputValue() === '13:42');
+await page.locator('#sheet [data-a=cancel]').click();
+await page.setViewportSize({ width: 320, height: 740 });
+await check('小屏五格仍排在同一行', await page.locator('.care-day-totals > div').evaluateAll((tiles) =>
+  tiles.length === 5 && tiles.every((tile) => tile.offsetTop === tiles[0].offsetTop && tile.scrollWidth <= tile.clientWidth)));
+await page.setViewportSize({ width: 390, height: 844 });
 
 await page.click('a[data-tab=settings]');
 await page.waitForTimeout(400);
 await check('设置页资料卡', await page.locator('#babyProfileCard').count() === 1);
 await check('设置显示名字', (await page.locator('#babyProfileCard').innerText()).includes('豆豆'));
 await check('设置显示生日', (await page.locator('#babyProfileCard').innerText()).includes('2026'));
+await check('设置显示出生时间', (await page.locator('#babyProfileCard').innerText()).includes('13:42'));
 await check('页脚版本', (await page.locator('#appVer').innerText()).includes(`v${APP_V}`));
 await page.screenshot({ path: path.join(shotDir, '44-settings-baby-profile.png'), fullPage: false });
 

@@ -257,7 +257,12 @@ button.care-row { cursor: pointer; }
 [data-tone="med"] { --tone: var(--med); --tone-soft: var(--med-s); --tone-strong: var(--brand-d); }
 .care-page .card { border-radius: var(--agy-card-radius); padding: 16px; }
 .care-topbar { min-height: 40px; margin: 4px 0 14px; gap: 10px; }
-.care-topbar h1 { font-size: 26px; font-weight: 800; letter-spacing: -.025em; white-space: nowrap; }
+.care-profile { min-width: 0; }
+.care-profile-name { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.care-topbar h1 { overflow: hidden; text-overflow: ellipsis; font-size: 26px; font-weight: 800; letter-spacing: -.025em; white-space: nowrap; }
+.care-profile-name > span { flex: none; padding: 2px 6px; border-radius: 8px; background: var(--brand-s); color: var(--brand-d); font-size: 11px; font-weight: 700; }
+.care-profile-birth { display: block; margin: 0; padding: 3px 0 0; border: 0; background: transparent; text-align: left; color: var(--ink2); font: inherit; font-size: 11px; line-height: 1.4; }
+button.care-profile-birth { cursor: pointer; }
 .care-topbar .care-switch, .care-stat-period {
   flex-wrap: nowrap; gap: 3px; padding: 3px; margin: 0; background: var(--tile); border: 1px solid var(--tile-b); border-radius: 999px;
 }
@@ -332,10 +337,11 @@ button.care-row { cursor: pointer; }
 .care-medicine > .care-link { margin-top: 8px; }
 .care-med-tile strong { font-size: clamp(12px, 3.4vw, 14px); font-weight: 700; white-space: nowrap; }
 .care-med-tile small { color: var(--ink2); font-size: 11px; white-space: nowrap; }
-.care-day-totals { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 0; background: var(--tile); border-radius: 17px; padding: 10px 2px; }
-.care-day-totals > div { display: grid; justify-content: center; padding: 0 3px; text-align: center; background: transparent; border-radius: 0; }
+.care-day-totals { grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 0; background: var(--tile); border-radius: 17px; padding: 10px 2px; }
+.care-day-totals > div { display: grid; justify-items: center; align-content: start; min-width: 0; padding: 0 1px; text-align: center; background: transparent; border-radius: 0; }
 .care-day-totals > div + div { border-left: 1px solid var(--line); }
-.care-day-totals strong { color: var(--ink); font-size: clamp(15px, 4.6vw, 21px); line-height: 1.2; white-space: nowrap; }
+.care-day-totals strong { color: var(--ink); font-size: clamp(14px, 4.4vw, 20px); line-height: 1.2; white-space: nowrap; }
+.care-day-totals .care-average-unit { font-size: 10px; }
 .care-day-totals > div > span { margin-top: 3px; color: var(--ink2); white-space: nowrap; font-size: 11px; }
 .care-day-totals > div > span::before { content: ""; display: inline-block; width: 6px; height: 6px; border-radius: 50%; background: var(--tone); margin-right: 4px; vertical-align: 1px; }
 .care-timeline li + li { border: 0; }

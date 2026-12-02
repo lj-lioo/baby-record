@@ -58,7 +58,7 @@ test('手机喂养页支持喂奶切换、分别补记大小便、快捷用药�
   page.on('pageerror', (error) => errors.push(error.message));
   await page.clock.setFixedTime(new Date('2024-03-01T01:10:00Z'));
   await page.goto(base + '/#/care');
-  await page.getByRole('heading', { name: '喂养记录', exact: true }).waitFor();
+  await page.getByRole('heading', { name: '演示宝宝', exact: true }).waitFor();
   assert.deepEqual(await page.locator('#tabbar a').evaluateAll((links) => links.slice(0, 2).map((link) => link.dataset.tab)), ['care', 'home']);
   const timeline = page.locator('.care-timeline');
   const quick = (kind) => page.locator(`.care-quick-grid [data-care-kind="${kind}"]`);
@@ -67,6 +67,8 @@ test('手机喂养页支持喂奶切换、分别补记大小便、快捷用药�
   const feed = (label) => page.getByRole('group', { name: '喂奶方式' }).getByLabel(label, { exact: true });
   const elapsed = (kind) => quick(kind).locator('.care-quick-elapsed');
   const medicines = page.locator('.care-medicine');
+  const summary = page.locator('.care-day-totals');
+  assert.deepEqual(await summary.locator(':scope > div > span').allTextContents(), ['母乳', '瓶喂', '大便', '小便', '用药']);
 
   assert.deepEqual(await page.locator('#care-voice + .care-quick-grid [data-care-kind]').evaluateAll((buttons) =>
     buttons.map((button) => [button.dataset.careKind, button.getAttribute('aria-label')])),
@@ -681,6 +683,11 @@ test('手机喂养页支持喂奶切换、分别补记大小便、快捷用药�
       assert.match(await k1Tile.innerText(), /06:30 已服/);
       assert.equal(await k1Tile.isDisabled(), true);
       assert.equal(await k1Page.locator('.care-timeline li').filter({ hasText: '维生素K1' }).count(), 1);
+      await k1Page.locator('#tabbar [data-tab="home"]').click();
+      await k1Page.locator('#doneFold').click();
+      assert.equal(await k1Page.locator('#doneFoldBody [data-id="k1week8"]').isVisible(), true);
+      assert.equal(await k1Page.locator('#doneFoldBody [data-id="k1week9"]').count(), 0);
+      await k1Page.locator('#tabbar [data-tab="care"]').click();
       await k1Page.locator('#care-undo').click();
       const undone = await read();
       assert.equal(undone.care[0].deleted, true);
@@ -731,6 +738,7 @@ test('手机喂养页支持喂奶切换、分别补记大小便、快捷用药�
       assert.equal(await night.getByRole('button', { name: '后一天' }).isDisabled(), true);
       assert.match(await night.locator('.care-tiles').innerText(), /3 次\s+母乳.*110 mL/s);
       assert.doesNotMatch(await night.locator('.care-tiles').innerText(), /瓶喂\s+2 次/);
+      assert.deepEqual(await night.locator('.care-day-totals strong').allTextContents(), ['3 次', '110 mL', '1 次', '1 次', '1 次']);
       assert.equal(await nightLog.getByRole('button', { name: /次日/ }).count(), 8);
       for (const label of ['大便', '小便', '示例补充剂']) {
         await nightLog.getByRole('button', { name: new RegExp('次日.*03:00.*' + label) }).waitFor();
@@ -769,6 +777,7 @@ test('手机喂养页支持喂奶切换、分别补记大小便、快捷用药�
       const saved = await night.evaluate(() => localStorage.getItem('babyrecord.v1'));
       await night.getByRole('button', { name: '前一天' }).click();
       assert.equal(await nightDay.inputValue(), '2026-01-31');
+      assert.deepEqual(await night.locator('.care-day-totals strong').allTextContents(), ['3 次', '110 mL', '1 次', '1 次', '1 次']);
       const historyTiles = night.locator('.care-quick-grid [data-care-kind] .care-tile-value');
       assert.deepEqual(await historyTiles.allTextContents(), ['次日 05:50', '次日 03:00', '次日 03:00']);
       assert.equal(await night.locator('.care-sleep-total').innerText(), '—');

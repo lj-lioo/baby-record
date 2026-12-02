@@ -90,30 +90,53 @@ export function chartSvg(points, { unit = '', color = 'var(--brand)', w = 340, h
   const lo = Math.floor((minimum - step * .24) / step) * step;
   const hi = Math.ceil((maximum + step * .24) / step) * step;
   const yAt = (v) => padT + ih - (v - lo) / (hi - lo) * ih;
-  const positions = points.map((p, i) => ({
-    x: padL + (points.length === 1 ? iw / 2 : i / (points.length - 1) * iw),
+  const firstDate = points[0].date;
+  const span = daysBetween(firstDate, points.at(-1).date);
+  const positions = points.map((p) => ({
+    x: padL + (span ? daysBetween(firstDate, p.date) / span * iw : iw / 2),
     y: yAt(p.value),
   }));
   const first = positions[0], last = positions.at(-1);
-  const stroke = smoothPath(positions);
-  const area = points.length > 1 ? `${stroke} L${last.x},${base} L${first.x},${base} Z` : '';
+  const runs = [[first]];
+  const gaps = [];
+  for (let i = 1; i < points.length; i++) {
+    const position = positions[i];
+    if (daysBetween(points[i - 1].date, points[i].date) > 7) {
+      const previous = positions[i - 1];
+      gaps.push(`M${previous.x},${previous.y} L${position.x},${position.y}`);
+      runs.push([position]);
+    } else {
+      runs.at(-1).push(position);
+    }
+  }
+  const dense = runs.filter((run) => run.length > 1).map((run) => ({ run, path: smoothPath(run) }));
+  const area = dense.map(({ run, path }) => `${path} L${run.at(-1).x},${base} L${run[0].x},${base} Z`).join(' ');
   const ticks = Array.from({ length: Math.round((hi - lo) / step) + 1 }, (_, i) => {
     const v = lo + i * step;
     const y = yAt(v);
     return `<line x1="${padL}" y1="${y}" x2="${w - padR}" y2="${y}" stroke="var(--line)" stroke-dasharray="4 4"/>
       <text x="${padL - 6}" y="${y + 4}" text-anchor="end" font-size="11" fill="var(--ink2)">${fmtVal(v)}</text>`;
   }).join('');
-  const labels = labelIndexes(points.length).map((i) =>
+  const indexes = [0];
+  if (span) {
+    for (let i = 1; i < points.length - 1; i++) {
+      if (positions[i].x - positions[indexes.at(-1)].x >= 45 && last.x - positions[i].x >= 45) indexes.push(i);
+    }
+    indexes.push(points.length - 1);
+  }
+  const labels = indexes.map((i) =>
     `<text x="${positions[i].x}" y="${h - 10}" text-anchor="middle" font-size="11" fill="var(--ink2)">${points[i].date.slice(5).replace('-', '/')}</text>`).join('');
   return `<svg viewBox="0 0 ${w} ${h}" width="100%" role="img" aria-label="生长曲线" style="color:${color}">
     <defs><linearGradient id="growth-area" x2="0" y2="1"><stop stop-color="currentColor" stop-opacity=".20"/><stop offset="100%" stop-color="currentColor" stop-opacity="0"/></linearGradient></defs>
     ${ticks}
-    <path d="${area}" fill="url(#growth-area)"/>
-    <path d="${stroke}" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"/>
-    ${positions.map(({ x, y }, i) => i === positions.length - 1 ? ''
-      : `<circle cx="${x}" cy="${y}" r="3.3" fill="var(--card)" stroke="currentColor" stroke-width="2"/>`).join('')}
-    <circle cx="${last.x}" cy="${last.y}" r="10" fill="currentColor" opacity=".16"/>
-    <circle cx="${last.x}" cy="${last.y}" r="5" fill="currentColor" stroke="var(--card)" stroke-width="2"/>
+    ${area ? `<path d="${area}" fill="url(#growth-area)"/>` : ''}
+    ${dense.length ? `<path d="${dense.map(({ path }) => path).join(' ')}" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"/>` : ''}
+    ${gaps.length ? `<path class="gr-chart-gap" d="${gaps.join(' ')}" fill="none" stroke="currentColor" stroke-width="1.6" stroke-dasharray="4 5" opacity=".45"/>` : ''}
+    ${positions.map(({ x, y }) => `<circle class="gr-chart-point" cx="${x}" cy="${y}" r="3.3" fill="var(--card)" stroke="currentColor" stroke-width="2"/>`).join('')}
+    <g class="gr-chart-focus" transform="translate(${last.x} ${last.y})" pointer-events="none">
+      <circle r="10" fill="currentColor" opacity=".16"/>
+      <circle r="5" fill="currentColor" stroke="var(--card)" stroke-width="2"/>
+    </g>
     ${labels}
     ${unit ? `<text x="${padL}" y="11" font-size="10" fill="var(--ink2)">${unit}</text>` : ''}
   </svg>`;
@@ -122,12 +145,6 @@ export function chartSvg(points, { unit = '', color = 'var(--brand)', w = 340, h
 function fmtVal(n) {
   const x = Math.round(n * 100) / 100;
   return Number.isInteger(x) ? String(x) : String(x);
-}
-function labelIndexes(n) {
-  if (n <= 1) return [0];
-  if (n === 2) return [0, 1];
-  if (n === 3) return [0, 1, 2];
-  return [0, Math.floor((n - 1) / 3), Math.floor(2 * (n - 1) / 3), n - 1];
 }
 
 export function seriesFor(metric) {

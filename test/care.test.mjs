@@ -174,6 +174,7 @@ test('原 Worker 可用原配对协议同步照护记录，重复拉取和旧备
     };
   }
   const a = await phone('a', history);
+  a.store.updateSettings({ babyName: '演示宝宝', babyBirthday: '2024-02-29', babyBirthTime: '13:42' });
   const first = a.store.upsertCare({ date: '2024-03-01', time: '09:30', kind: 'bottle', ml: 92.5, milk: 'breast', note: '示例备注' });
   const removedDuringUpload = a.store.upsertCare({ date: '2024-03-01', time: '10:00', kind: 'stool' });
   beforeDelivery = ({ changes }) => {
@@ -186,6 +187,9 @@ test('原 Worker 可用原配对协议同步照护记录，重复拉取和旧备
   await a.run();
   const b = await phone('b', { events: [] });
   await b.run();
+  assert.equal(b.store.state.settings.babyBirthTime, '13:42');
+  b.store.applyRemote({ profile: { babyName: '演示宝宝', babyBirthday: '2024-02-29', updatedAt: Date.now() } });
+  assert.equal(b.store.state.settings.babyBirthTime, '13:42');
   const originalBackup = JSON.parse(a.store.exportJSON()).data;
   assert.equal(b.store.events()[0].id, 'history-event');
   assert.equal(b.store.events()[0].done, true);

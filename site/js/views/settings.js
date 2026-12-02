@@ -18,7 +18,7 @@ import {
   ROLES, ADMIN_ROLES, ELDER_ROLES, roleCapabilityText, openRolePicker, copyInviteFor,
 } from '../roles.js';
 // 本组 JS 文件的版本（每次发布与 config.js 的 appVersion、sw.js 的 VERSION 一起改）；两者不一致说明 JS 还是旧缓存
-export const APP_BUILD = '1.17.2';
+export const APP_BUILD = '1.17.3';
 
 const HELP_ENTRY = `<button class="card settings-help-entry" type="button" id="openSettingsHelp" aria-haspopup="dialog">
   <span class="settings-help-icon" aria-hidden="true">📖</span>
@@ -26,26 +26,30 @@ const HELP_ENTRY = `<button class="card settings-help-entry" type="button" id="o
   <span class="settings-help-arrow" aria-hidden="true"></span>
 </button>`;
 
-/** 编辑宝宝名字 + 生日（云同步 profile）；保存后触发 rerender */
+/** 编辑宝宝资料；保存后触发 rerender */
 export function openBabyProfile({ onSaved } = {}) {
   if (!canEditProfile()) { toast('当前身份不能修改宝宝资料'); return; }
   const st = store.state.settings;
   openSheet(`
     <h3>宝宝资料</h3>
-    <p class="small muted" style="margin-top:0">名字和生日会加密同步给全家；日龄与生长记录一致（出生当天＝第1天）。</p>
+    <p class="small muted" style="margin-top:0">宝宝资料会加密同步给全家。出生当天算第 1 天。</p>
     <div class="field"><label for="bp-name">宝宝名字 / 小名</label>
       <input id="bp-name" class="input" maxlength="20" placeholder="例如：豆豆" value="${esc(st.babyName || '')}"></div>
     <div class="field"><label for="bp-bday">出生日期</label>
       <input id="bp-bday" type="date" class="input" value="${esc(st.babyBirthday || '')}" max="${todayStr()}"></div>
+    <div class="field"><label for="bp-time">出生时间（可选）</label>
+      <input id="bp-time" type="time" class="input" value="${esc(st.babyBirthTime || '')}"></div>
     <div class="btn-row"><button class="btn ghost" data-a="cancel">取消</button><button class="btn" data-a="save">保存</button></div>
   `, (sheet) => {
     sheet.querySelector('[data-a=cancel]').onclick = () => closeSheet();
     sheet.querySelector('[data-a=save]').onclick = () => {
       const name = sheet.querySelector('#bp-name').value.trim().slice(0, 20);
       const bday = sheet.querySelector('#bp-bday').value;
+      const time = sheet.querySelector('#bp-time').value;
       if (bday && !/^\d{4}-\d{2}-\d{2}$/.test(bday)) { toast('请选择正确的出生日期'); return; }
       if (bday && bday > todayStr()) { toast('出生日期不能是未来'); return; }
-      store.updateSettings({ babyName: name, babyBirthday: bday || '' });
+      if (time && !bday) { toast('请先填写出生日期'); return; }
+      store.updateSettings({ babyName: name, babyBirthday: bday || '', babyBirthTime: time });
       closeSheet();
       toast(name ? `已保存「${name}」` : '已保存宝宝资料');
       window.dispatchEvent(new CustomEvent('rerender'));
@@ -105,6 +109,7 @@ export function renderSettings(root) {
       <p class="small muted" style="margin-top:0">左上角显示的名字和「已出生第几天」；修改后全家云同步可见。</p>
       <div class="kv"><span>名字 / 小名</span><span>${st.babyName ? esc(st.babyName) : '<span class="muted">未设置（显示「宝宝记录」）</span>'}</span></div>
       <div class="kv"><span>出生日期</span><span>${st.babyBirthday ? esc(cnDate(st.babyBirthday, true)) : '<span class="muted">未设置</span>'}</span></div>
+      <div class="kv"><span>出生时间</span><span>${st.babyBirthTime ? esc(st.babyBirthTime) : '<span class="muted">未设置</span>'}</span></div>
       <button class="btn block" id="btnBabyProfile" style="margin-top:10px">编辑名字和生日</button>
     </section>
 

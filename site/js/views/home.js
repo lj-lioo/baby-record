@@ -44,10 +44,10 @@ export function renderHome(root) {
         <div><h1>${esc(babyName)}${totalDays ? `<span class="title-days" id="titleDays">（${totalDays}天）</span>` : ''}</h1><div class="sub">${esc(sub)}</div></div>
       </button>
     </header>
-    <button type="button" class="voice-cta" id="btnVoice">🎤 说一句话记事<span>如「11月5号买奶粉」</span></button>
-    <div id="vaxCta"></div>
     <section class="card remind-card" id="remindCard"></section>
+    <button type="button" class="voice-cta" id="btnVoice">🎤 说一句话记事<span>如「11月5号买奶粉」</span></button>
     <section class="card" id="calCard"></section>
+    <div id="vaxCta"></div>
     <section class="card" id="dayCard"></section>
     <section class="card paid-card free-card" id="freeVaxCard"></section>
     <section class="card paid-card" id="paidCard"></section>`;

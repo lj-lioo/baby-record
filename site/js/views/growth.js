@@ -15,12 +15,18 @@ const TABS = [
   { id: 'head', label: '头围' },
   { id: 'list', label: '记录列表' },
 ];
+const METRICS = {
+  height: { label: '身高', unit: 'cm' },
+  weight: { label: '体重', unit: 'kg' },
+  head: { label: '头围', unit: 'cm' },
+};
 
 let activeTab = 'height'; // v1.12.3 默认第一个标签
 
 export function renderGrowth(root) {
   const bday = store.state.settings.babyBirthday || '';
   const list = growthSorted();
+  const points = activeTab === 'list' ? [] : seriesFor(activeTab);
   root.innerHTML = `
     <header class="topbar growth-topbar">
       <h1>生长记录</h1>
@@ -31,12 +37,13 @@ export function renderGrowth(root) {
     <div class="gr-tabs" role="tablist">
       ${TABS.map((t) => `<button type="button" role="tab" class="gr-tab${activeTab === t.id ? ' on' : ''}" data-tab="${t.id}" aria-selected="${activeTab === t.id}">${esc(t.label)}</button>`).join('')}
     </div>
-    <div id="grBody">${activeTab === 'list' ? renderList(list, bday) : renderChart(activeTab)}</div>
+    <div id="grBody">${activeTab === 'list' ? renderList(list, bday) : renderChart(activeTab, points)}</div>
     ${renderMeds()}
     <p class="small muted" style="text-align:center;margin:8px 0 24px">数据本机保存并可云同步 · 曲线与增减仅供参考，非医疗建议</p>
   `;
 
   const q = (s) => root.querySelector(s);
+  if (points.length) bindChart(q('.gr-chart-card'), points, METRICS[activeTab].unit);
   q('#btnGoSetBday') && (q('#btnGoSetBday').onclick = () => openBabyProfile({ onSaved: () => renderGrowth(root) }));
   const bag = q('#btnAddGrowth');
   if (bag) bag.onclick = () => { if (!requireEditEvents('当前身份不能添加生长记录')) return; openEditor(null, root); };
@@ -83,13 +90,8 @@ function renderList(list, bday) {
   }).join('');
 }
 
-function renderChart(metric) {
-  const meta = {
-    height: { label: '身高', unit: 'cm' },
-    weight: { label: '体重', unit: 'kg' },
-    head: { label: '头围', unit: 'cm' },
-  }[metric];
-  const points = seriesFor(metric);
+function renderChart(metric, points) {
+  const meta = METRICS[metric];
   const first = points[0];
   const latest = points.at(-1);
   const change = first && latest ? Math.round((latest.value - first.value) * 100) / 100 : 0;
@@ -106,10 +108,54 @@ function renderChart(metric) {
       ${points.length ? `<span class="agy-gr-badge">共 ${points.length} 次测量</span>` : ''}</div>
     ${latest ? `<div class="agy-gr-main"><strong>${latest.value}</strong><small>${meta.unit}</small></div>
       ${points.length > 1 ? `<p class="agy-gr-compare">较 ${cnDate(first.date)} <strong>${change >= 0 ? '+' : ''}${change} ${meta.unit}</strong></p>` : ''}` : ''}
-    <div class="gr-chart">${chartSvg(points, { unit: meta.unit })}</div>
+    <div class="gr-chart">${chartSvg(points, { unit: meta.unit })}
+      ${latest ? `<input class="gr-chart-picker" type="range" min="0" max="${points.length - 1}" step="1" value="${points.length - 1}" aria-label="查看${meta.label}测量记录">` : ''}
+    </div>
+    ${latest ? '<p class="gr-chart-readout" aria-hidden="true"></p>' : ''}
     <p class="agy-gr-note">曲线与增减仅供记录参考</p>
   </section>
   ${latest ? `<div class="agy-gr-minis">${mini.map(([name, value, unit]) => `<div><span>${name}</span><strong>${value ?? '—'}</strong>${value != null ? ` <small>${unit}</small>` : ''}</div>`).join('')}</div>` : ''}`;
+}
+
+function bindChart(card, points, unit) {
+  const chart = card.querySelector('.gr-chart');
+  const svg = chart.querySelector('svg');
+  const input = chart.querySelector('.gr-chart-picker');
+  const readout = card.querySelector('.gr-chart-readout');
+  const focus = svg.querySelector('.gr-chart-focus');
+  const coords = Array.from(svg.querySelectorAll('.gr-chart-point'), (dot) => ({ x: dot.cx.baseVal.value, y: dot.cy.baseVal.value }));
+  const select = (index) => {
+    const { date, value } = points[index];
+    const { x, y } = coords[index];
+    const label = `${cnDate(date, true)} · ${value} ${unit}`;
+    input.value = index;
+    input.setAttribute('aria-valuetext', label);
+    readout.textContent = label;
+    focus.setAttribute('transform', `translate(${x} ${y})`);
+  };
+  const selectAt = (event) => {
+    const matrix = svg.getScreenCTM();
+    if (!matrix) return;
+    const { x, y } = new DOMPoint(event.clientX, event.clientY).matrixTransform(matrix.inverse());
+    let nearest = 0;
+    for (let i = 1; i < coords.length; i++) {
+      const distance = Math.abs(coords[i].x - x);
+      const previous = Math.abs(coords[nearest].x - x);
+      if (distance < previous || distance === previous && Math.abs(coords[i].y - y) <= Math.abs(coords[nearest].y - y)) nearest = i;
+    }
+    select(nearest);
+  };
+  input.oninput = () => select(input.valueAsNumber);
+  svg.onpointerdown = (event) => {
+    if (!event.isPrimary || event.button !== 0) return;
+    input.focus({ preventScroll: true });
+    svg.setPointerCapture(event.pointerId);
+    selectAt(event);
+  };
+  svg.onpointermove = (event) => {
+    if (event.isPrimary && (event.pointerType === 'mouse' || svg.hasPointerCapture(event.pointerId))) selectAt(event);
+  };
+  select(points.length - 1);
 }
 
 function openEditor(id, growthRoot) {

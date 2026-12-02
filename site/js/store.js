@@ -19,6 +19,7 @@ function defaults() {
     settings: {
       babyName: '',
       babyBirthday: '', // 宝宝生日 YYYY-MM-DD（用于一键生成疫苗计划）
+      babyBirthTime: '', // 出生时刻 HH:mm，可留空
       shortcutName: '宝宝闹钟',
       pushApi: '',       // 为空时使用 config.js 中的默认推送服务地址
       videoMaxMB: 200,   // v1.10.0 单个视频大小上限（本机设置）
@@ -50,6 +51,7 @@ function migrate(data) {
   const out = { ...d, ...data, settings: { ...d.settings, ...(data.settings || {}) } };
   // 注意：这里在模块加载时（state 还没赋值）就会运行，只能用传进来的 data，不能访问 state
   const bday = out.settings.babyBirthday;
+  out.settings.babyBirthTime = bday ? validHm(out.settings.babyBirthTime) : '';
   out.events = (out.events || []).map((e) => normalizeEvent(fillWindow(e, bday)));
   out.photos = (out.photos || []).map(normalizePhoto);
   out.growth = (out.growth || []).map(normalizeGrowth);
@@ -154,6 +156,7 @@ export function normalizeMed(m) {
 }
 
 function validYmd(s) { return /^\d{4}-\d{2}-\d{2}$/.test(s || '') ? s : ''; }
+function validHm(s) { return /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(s || '') ? s : ''; }
 function bdayNow() { try { return state?.settings?.babyBirthday || ''; } catch (e) { return ''; } } // 加载期间 state 尚未赋值时也安全
 
 function persist() {
@@ -428,8 +431,14 @@ export const store = {
   },
   isFired(rid) { return !!state.fired[rid]; },
   updateSettings(patch) {
-    // 宝宝资料（姓名/生日）变化时记录修改时间，供云同步合并
-    if (('babyName' in patch || 'babyBirthday' in patch) && !('profileUpdatedAt' in patch)) patch = { ...patch, profileUpdatedAt: Date.now() };
+    const birthday = patch.babyBirthday ?? state.settings.babyBirthday;
+    if ('babyBirthTime' in patch || birthday !== state.settings.babyBirthday) {
+      patch = { ...patch, babyBirthTime: birthday ? validHm(patch.babyBirthTime) : '' };
+    }
+    // 宝宝资料变化时记录修改时间，供云同步合并
+    if (('babyName' in patch || 'babyBirthday' in patch || 'babyBirthTime' in patch) && !('profileUpdatedAt' in patch)) {
+      patch = { ...patch, profileUpdatedAt: Math.max(Date.now(), state.settings.profileUpdatedAt + 1) };
+    }
     state.settings = { ...state.settings, ...patch }; save();
   },
   // 云同步：应用其他设备的修改（保留对方的 updatedAt，只保存一次）
@@ -465,7 +474,12 @@ export const store = {
       const i = state.meds.findIndex((x) => x.id === m.id);
       if (i >= 0) state.meds[i] = m; else state.meds.push(m);
     }
-    if (profile) state.settings = { ...state.settings, babyName: profile.babyName || '', babyBirthday: profile.babyBirthday || '', profileUpdatedAt: profile.updatedAt };
+    if (profile) {
+      const babyBirthday = profile.babyBirthday || '';
+      const previousTime = babyBirthday === state.settings.babyBirthday ? state.settings.babyBirthTime : '';
+      const babyBirthTime = babyBirthday ? validHm(profile.babyBirthTime ?? previousTime) : '';
+      state.settings = { ...state.settings, babyName: profile.babyName || '', babyBirthday, babyBirthTime, profileUpdatedAt: profile.updatedAt };
+    }
     save();
   },
   exportJSON() {

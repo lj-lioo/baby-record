@@ -144,7 +144,9 @@ async function collectChanges(enc) {
   const pt = profileTime();
   if (pt && meta.acked[core.PROFILE_ID] !== pt) {
     changes.push({ id: core.PROFILE_ID, updatedAt: pt, deleted: false,
-      data: await core.seal(enc, core.PROFILE_ID, pt, { type: 'profile', profile: { babyName: st.babyName, babyBirthday: st.babyBirthday } }) });
+      data: await core.seal(enc, core.PROFILE_ID, pt, { type: 'profile', profile: {
+        babyName: st.babyName, babyBirthday: st.babyBirthday, babyBirthTime: st.babyBirthTime,
+      } }) });
   }
   return changes;
 }

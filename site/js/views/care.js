@@ -3,7 +3,7 @@ import {
   careDetail, careNewest, feedingCycleDate, formatSleepMinutes, isK1DoseName, isK1Schedule, k1DosesForEvent,
   k1ThursdayPlan, sleepOnDay, summarizeCare, validateCare,
 } from '../care.js';
-import { addDays, atLocal, cnDate, humanDuration, todayStr, toLocalInput } from '../dates.js';
+import { addDays, atLocal, cnDate, daysBetween, humanDuration, todayStr, toLocalInput } from '../dates.js';
 import { medDoses } from '../growth.js';
 import { canEditGrowth, requireEditEvents } from '../roles.js';
 import { store } from '../store.js';
@@ -12,6 +12,7 @@ import { openCareVoice } from './care-voice.js';
 import { openCareImport } from './care-import.js';
 import { careTrend } from './care-trend.js';
 import { alarmState, openAlarmBatchSheet, openAlarmSheet } from './actions.js';
+import { openBabyProfile } from './settings.js';
 
 const VITAMIN_AD = '维生素AD';
 const PROBIOTICS = '益生菌';
@@ -62,7 +63,8 @@ function dailySummaryTiles(day) {
   const entries = [
     ['nursing', '母乳', measure(day.nursing, '次')],
     ['bottleMl', '瓶喂', measure(day.bottleMl, 'mL')],
-    ['stool', '便/尿', `${day.stool}/${day.urine}`],
+    ['stool', '大便', measure(day.stool, '次')],
+    ['urine', '小便', measure(day.urine, '次')],
     ['dose', '用药', measure(day.dose, '次')],
   ];
   return `<div class="care-tiles care-day-totals">${entries.map(([key, label, value]) =>
@@ -324,6 +326,9 @@ function openK1ThursdaySheet(plan) {
 export function renderCare(root) {
   const now = Date.now();
   const [today, time] = toLocalInput(now).split('T');
+  const { babyName, babyBirthday, babyBirthTime } = store.state.settings;
+  const ageDays = babyBirthday && babyBirthday <= today ? daysBetween(babyBirthday, today) + 1 : 0;
+  const birth = babyBirthday ? `${cnDate(babyBirthday, true)} ${babyBirthTime || ''}`.trim() : '';
   const currentCycle = feedingCycleDate(today, time);
   const isStats = section === 'stats';
   const defaultDate = isStats ? addDays(currentCycle, -1) : currentCycle;
@@ -351,7 +356,14 @@ export function renderCare(root) {
     if (root.querySelector('.care-page')) renderCare(root);
   }, nextChange - now);
   root.innerHTML = `<div class="care-page">
-    <header class="topbar care-topbar"><h1>喂养记录</h1>
+    <header class="topbar care-topbar">
+      <div class="care-profile">
+        <div class="care-profile-name"><h1>${esc(babyName || '宝宝记录')}</h1>
+          ${ageDays ? `<span>第${ageDays}天</span>` : ''}</div>
+        ${editable ? `<button type="button" class="care-profile-birth" id="care-profile-edit" aria-label="编辑宝宝出生日期和时间">
+          ${birth ? `出生 ${esc(birth)}` : '设置出生日期和时间'}</button>`
+          : birth ? `<p class="care-profile-birth">出生 ${esc(birth)}</p>` : ''}
+      </div>
       <div class="care-switch care-pills" aria-label="喂养页面">
         <button type="button" data-care-section="log" aria-pressed="${section === 'log'}">记录</button>
         <button type="button" data-care-section="stats" aria-pressed="${section === 'stats'}">统计</button>
@@ -377,6 +389,8 @@ export function renderCare(root) {
   </div>`;
   trend?.bind(root);
   refreshCareElapsed(root);
+  const profile = root.querySelector('#care-profile-edit');
+  if (profile) profile.onclick = () => openBabyProfile();
 
   const setDate = (next) => {
     if (isStats) {

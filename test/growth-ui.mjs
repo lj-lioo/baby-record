@@ -35,6 +35,7 @@ const ctx = await browser.newContext({
   userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.5 Mobile/15E148 Safari/604.1',
 });
 const page = await ctx.newPage();
+await page.clock.setFixedTime(new Date('2026-12-02T12:00:00+08:00'));
 const errors = [];
 page.on('pageerror', (e) => errors.push(e.message));
 
@@ -89,6 +90,25 @@ await page.screenshot({ path: path.join(shotDir, '39-growth-list.png'), fullPage
 await page.click('.gr-tab[data-tab=height]');
 await page.waitForTimeout(400);
 await check('身高曲线 SVG', await page.locator('.gr-chart svg path[stroke]').count() === 1);
+const plot = page.locator('.gr-chart svg');
+await check('最新点默认高亮', (await page.locator('.gr-chart-readout').innerText()) === '2026年10月18日 · 53.5 cm');
+await check('相隔一个月用淡虚线', await plot.locator('.gr-chart-gap').count() === 1);
+const points = await plot.locator('.gr-chart-point').evaluateAll((dots) => dots.map((dot) => {
+  const { x, y } = new DOMPoint(dot.cx.baseVal.value, dot.cy.baseVal.value).matrixTransform(dot.getScreenCTM());
+  return { x, y };
+}));
+const touch = await ctx.newCDPSession(page);
+await touch.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [points[1]] });
+await touch.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [points[0]] });
+await touch.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+await check('触屏滑动时显示早期记录', (await page.locator('.gr-chart-readout').innerText()) === '2026年9月17日 · 49 cm');
+await page.locator('.gr-chart-picker').press('End');
+await check('键盘可查看最新点', (await page.locator('.gr-chart-readout').innerText()) === '2026年10月18日 · 53.5 cm');
+await page.click('.gr-tab[data-tab=weight]');
+await check('体重有独立的实测值', (await page.locator('.gr-chart-readout').innerText()) === '2026年10月18日 · 4.2 kg');
+await page.click('.gr-tab[data-tab=head]');
+await check('单条头围记录可查看', (await page.locator('.gr-chart-readout').innerText()) === '2026年10月18日 · 37.6 cm');
+await page.click('.gr-tab[data-tab=height]');
 await page.screenshot({ path: path.join(shotDir, '40-growth-height-chart.png'), fullPage: true });
 
 await page.goto(`http://127.0.0.1:${APP_PORT}/#/help`);

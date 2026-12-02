@@ -43,8 +43,12 @@ const tip = deltaTip(list[0], list);
 check('相对上次含增高', tip.includes('身高 +4.5') && tip.includes('体重 +1.4') && tip.includes('非医疗建议'));
 check('首条无对比', deltaTip(list[1], list) === '已记录 · 非医疗建议');
 
-const svg = chartSvg([{ date: '2026-09-17', value: 49 }, { date: '2026-10-18', value: 53.5 }], { unit: 'cm' });
-check('曲线含平滑路径', /<path d="M[^"]*C/.test(svg));
+const svg = chartSvg([{ date: '2026-09-17', value: 49 }, { date: '2026-09-18', value: 50 }, { date: '2026-10-17', value: 53.5 }], { unit: 'cm' });
+check('相邻记录用平滑线、大间隔用虚线', /<path d="M[^"]*C/.test(svg) && /class="gr-chart-gap"[^>]+stroke-dasharray/.test(svg));
+const xs = Array.from(svg.matchAll(/class="gr-chart-point" cx="([^"]+)"/g), (match) => Number(match[1]));
+check('横轴按真实天数比例', Math.abs((xs[1] - xs[0]) / (xs[2] - xs[0]) - 1 / 30) < 1e-9);
+const sameDay = chartSvg([{ date: B, value: 49 }, { date: B, value: 50 }]);
+check('同日多条记录共用横轴日期', new Set(Array.from(sameDay.matchAll(/class="gr-chart-point" cx="([^"]+)"/g), (match) => match[1])).size === 1);
 check('空曲线提示', chartSvg([], {}).includes('暂无数据'));
 
 console.log(`\ngrowth.test ${pass} pass, ${fail} fail`);
