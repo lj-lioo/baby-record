@@ -61,9 +61,10 @@ function dailySummaryTiles(day) {
     `<div data-tone="${CARE_TONES[key]}"><strong>${value}</strong><span>${label}</span></div>`).join('')}</div>`;
 }
 
-function recentCareTimes(records, now) {
+function recentCareTimes(records, now, cycle) {
   const latest = {};
   for (const record of records) {
+    if (cycle && careDay(record) !== cycle) continue;
     const key = record.kind === 'nursing' || record.kind === 'bottle' ? 'feed'
       : record.kind === 'stool' || record.kind === 'urine' ? record.kind
         : record.kind === 'sleep' && record.endDate ? 'wake' : '';
@@ -95,28 +96,34 @@ function refreshCareElapsed(root) {
   tick();
 }
 
-function quickTile(kind, label, recent, onCurrentCycle) {
+function quickTile(kind, label, recent, onCurrentCycle, cycle) {
   const record = recent?.record;
   const method = kind === 'feed' && record ? (record.kind === 'nursing' ? ' 亲喂' : ' 瓶喂') : '';
+  const recordedAt = record ? esc(record.time) : '—';
+  const nextDay = record?.date > cycle ? '<span class="care-average-unit">次日</span> ' : '';
+  const value = onCurrentCycle ? elapsedTime(recent?.timestamp) : nextDay + recordedAt;
+  const detail = onCurrentCycle
+    ? (record ? `距上次 · ${recordedAt}${method}` : '暂无记录')
+    : (record ? '最后记录' + method : '该周期无记录');
   return `<button type="button" class="care-state-tile" data-care-kind="${kind}" data-tone="${CARE_TONES[kind]}" aria-label="${label}">
     <span class="care-tile-top">${careIcon(kind)}<span class="care-tile-label">${label}</span><span class="care-add-dot">${lineIcon('plus')}</span></span>
-    ${onCurrentCycle ? `<strong class="care-tile-value care-quick-elapsed">${elapsedTime(recent?.timestamp)}</strong>
-      <small class="care-tile-meta">${record ? `距上次 · ${esc(record.time)}${method}` : '暂无记录'}</small>` : ''}
+    <strong class="care-tile-value${onCurrentCycle ? ' care-quick-elapsed' : ''}">${value}</strong>
+    <small class="care-tile-meta">${detail}</small>
   </button>`;
 }
 
-function quickActions(today, canUndo, recent, sleep) {
+function quickActions(onCurrentCycle, canUndo, recent, sleep, cycle) {
   return `<section class="card care-quick">
-    <div class="care-heading"><h2>${today ? '快捷记录' : '补记当天'}</h2>
+    <div class="care-heading"><h2>${onCurrentCycle ? '快捷记录' : '补记当天'}</h2>
       <button type="button" class="care-link care-import-link" id="care-import">批量补录 ${lineIcon('r')}</button></div>
     <button type="button" class="btn block care-voice-button" id="care-voice" aria-label="语音听写">
       <span class="care-mic">${lineIcon('mic')}</span><span>语音听写，快速记录</span><small>“刚喂了60毫升”</small>
     </button>
     <div class="care-quick-grid">
-      ${quickTile('feed', '喂奶', recent.feed, today)}
+      ${quickTile('feed', '喂奶', recent.feed, onCurrentCycle, cycle)}
       ${sleep}
-      ${quickTile('stool', '大便', recent.stool, today)}
-      ${quickTile('urine', '小便', recent.urine, today)}
+      ${quickTile('stool', '大便', recent.stool, onCurrentCycle, cycle)}
+      ${quickTile('urine', '小便', recent.urine, onCurrentCycle, cycle)}
     </div>
     ${canUndo ? '<button type="button" class="care-link" id="care-undo">撤销刚才记录</button>' : ''}
   </section>`;
@@ -126,11 +133,13 @@ function sleepCard(minutes, active, lastWake, editable, onCurrentCycle) {
   const title = active ? '睡眠中' : onCurrentCycle ? '清醒' : '睡眠';
   const since = active ? atLocal(active.date, active.time).getTime() : lastWake?.timestamp;
   const showAction = editable && onCurrentCycle;
+  const total = minutes ? formatSleepMinutes(minutes) : '';
   return `<section class="care-sleep care-state-tile${onCurrentCycle ? ' care-state-active' : ''}" data-tone="sleep">
     <div class="care-tile-top">${careIcon('sleep')}<h2 class="care-tile-label">${title}</h2>
       ${showAction ? `<button type="button" class="care-sleep-action" id="care-sleep-${active ? 'end' : 'start'}">${active ? '醒来' : '睡觉'}</button>` : ''}</div>
-    ${onCurrentCycle ? `<strong class="care-tile-value care-sleep-elapsed" title="${active ? '距上次入睡' : '距上次醒来'}">${elapsedTime(since)}</strong>` : ''}
-    <small class="care-tile-meta">${minutes ? '已睡 ' + formatSleepMinutes(minutes) : '暂无睡眠时长'}</small>
+    ${onCurrentCycle ? `<strong class="care-tile-value care-sleep-elapsed" title="${active ? '距上次入睡' : '距上次醒来'}">${elapsedTime(since)}</strong>`
+      : `<strong class="care-tile-value care-sleep-total">${total ? durationMarkup(total) : '—'}</strong>`}
+    <small class="care-tile-meta">${total ? (onCurrentCycle ? '已睡 ' + total : '该周期总睡眠') : '暂无睡眠时长'}</small>
   </section>`;
 }
 
@@ -246,7 +255,7 @@ export function renderCare(root) {
   const historical = oldDoseEntries();
   const onCurrentCycle = date === currentCycle;
   const sleepingNow = !isStats && onCurrentCycle ? activeSleep(records) : null;
-  const recent = !isStats && onCurrentCycle ? recentCareTimes(records, now) : {};
+  const recent = isStats ? {} : recentCareTimes(records, now, onCurrentCycle ? '' : date);
   const canUndo = () => undoRecords.length > 0 &&
     undoRecords.every((record) => careDay(record) === date && store.getCare(record.id)?.updatedAt === record.updatedAt);
   const report = summarizeCare(records, historical, date, isStats ? period : 1);
@@ -277,7 +286,7 @@ export function renderCare(root) {
       <p>${lineIcon('clock')}${isStats ? `每天 ${FEEDING_DAY_START} 纳入刚结束的喂养周期` : `${cnDate(date)} ${FEEDING_DAY_START} 至次日 ${FEEDING_DAY_START} · 凌晨归入本周期`}</p>
       ${date !== defaultDate ? `<button type="button" class="care-link" id="care-today">${isStats ? '最近一期' : currentCycle === today ? '今天' : '当前周期'}</button>` : ''}
     </div>
-    ${section === 'log' ? `${editable ? quickActions(onCurrentCycle, canUndo(), recent, sleep) : `<div class="card">${sleep}</div>`}
+    ${section === 'log' ? `${editable ? quickActions(onCurrentCycle, canUndo(), recent, sleep, date) : `<div class="card">${sleep}</div>`}
       ${editable ? medicineCard(records, date, onCurrentCycle) : ''}
       <section class="card"><div class="care-heading"><h2>${date === today ? '今天' : cnDate(date)}汇总</h2>
         <button type="button" class="care-link" aria-label="查看统计" data-care-section="stats">统计 ${lineIcon('r')}</button></div>${dailySummaryTiles(report.totals)}</section>

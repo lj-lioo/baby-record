@@ -522,7 +522,8 @@ test('手机喂养页支持喂奶切换、分别补记大小便、快捷用药�
       await sleepPage.locator('#care-endTime').fill('08:20');
       await saveSleep();
       assert.equal(await sleepPage.locator('#care-day').inputValue(), '2026-01-31');
-      assert.match(await sleepCard.innerText(), /40 分钟/);
+      assert.equal(await sleepCard.locator('.care-sleep-total').innerText(), '40 分');
+      assert.match(await sleepCard.innerText(), /该周期总睡眠/);
 
       assert.equal(await sleepCard.getByRole('button').count(), 0);
       assert.equal(await sleepCard.locator('.care-sleep-elapsed').count(), 0);
@@ -637,6 +638,18 @@ test('手机喂养页支持喂奶切换、分别补记大小便、快捷用药�
       await night.getByRole('button', { name: '保存', exact: true }).click();
       assert.equal(await nightDay.inputValue(), '2026-02-01');
       await nightLog.getByRole('button', { name: /08:00.*母乳亲喂/ }).waitFor();
+      const saved = await night.evaluate(() => localStorage.getItem('babyrecord.v1'));
+      await night.getByRole('button', { name: '前一天' }).click();
+      assert.equal(await nightDay.inputValue(), '2026-01-31');
+      const historyTiles = night.locator('.care-quick-grid [data-care-kind] .care-tile-value');
+      assert.deepEqual(await historyTiles.allTextContents(), ['次日 05:50', '次日 03:00', '次日 03:00']);
+      assert.equal(await night.locator('.care-sleep-total').innerText(), '—');
+      await night.getByRole('button', { name: '前一天' }).click();
+      assert.deepEqual(await historyTiles.allTextContents(), ['—', '—', '—']);
+      assert.equal(await night.locator('.care-quick-grid').getByText('该周期无记录').count(), 3);
+      await night.getByRole('button', { name: '今天', exact: true }).click();
+      assert.equal(await night.locator('[data-care-kind="feed"] .care-quick-elapsed').innerText(), '0 分');
+      assert.equal(await night.evaluate(() => localStorage.getItem('babyrecord.v1')), saved);
 
       await night.locator('[data-care-kind="feed"]').click();
       await night.locator('#care-time').fill('03:00');

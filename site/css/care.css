@@ -309,7 +309,7 @@ button.care-row { cursor: pointer; }
   line-height: 1.14; font-size: clamp(22px, 6.9vw, 28px); font-weight: 800; white-space: nowrap; }
 .care-tile-meta { margin: -4px 0 0; line-height: 1.25; white-space: nowrap; }
 .care-sleep { align-content: start; }
-.care-quick-grid > button:has(.care-quick-elapsed), .care-quick-grid .care-sleep:has(.care-sleep-elapsed) { min-height: 113px; }
+.care-quick-grid .care-state-tile { min-height: 113px; }
 .care-sleep-elapsed, .care-quick-elapsed { margin: 0; }
 .care-average-measure { white-space: nowrap; color: inherit; font: inherit; }
 .care-average-unit, .care-day-totals .care-average-unit { color: var(--ink2); font-size: clamp(10px, 3vw, 13px); font-weight: 500; letter-spacing: 0; }
