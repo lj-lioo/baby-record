@@ -21,25 +21,28 @@ function cleanSheet() {
   sheetCleanup = null;
   if (cleanup) cleanup();
 }
-export function openSheet(html, onMount, onClose) {
+export function openSheet(html, onMount, onClose, { dismissible = true, labelledBy } = {}) {
   cleanSheet();
   sheetCleanup = onClose;
   const sheet = $('#sheet'), bd = $('#sheetBackdrop');
-  sheet.innerHTML = `<div class="grab"></div>${html}`;
+  sheet.innerHTML = `${dismissible ? '<div class="grab"></div>' : ''}${html}`;
+  if (labelledBy) sheet.setAttribute('aria-labelledby', labelledBy);
+  else sheet.removeAttribute('aria-labelledby');
   sheet.hidden = false; bd.hidden = false;
   document.body.style.overflow = 'hidden';
   sheet.scrollTop = 0;
-  bd.onclick = closeSheet;
+  bd.onclick = dismissible ? closeSheet : null;
   // v1.12.4：在顶部下拉关闭
   let y0 = null;
-  sheet.ontouchstart = (e) => { y0 = sheet.scrollTop <= 0 ? e.touches[0].clientY : null; };
-  sheet.ontouchend = (e) => { if (y0 != null && e.changedTouches[0].clientY - y0 > 90) closeSheet(); y0 = null; };
+  sheet.ontouchstart = dismissible ? (e) => { y0 = sheet.scrollTop <= 0 ? e.touches[0].clientY : null; } : null;
+  sheet.ontouchend = dismissible ? (e) => { if (y0 != null && e.changedTouches[0].clientY - y0 > 90) closeSheet(); y0 = null; } : null;
   if (onMount) onMount(sheet);
   return sheet;
 }
 export function closeSheet() {
   $('#sheet').hidden = true; $('#sheetBackdrop').hidden = true;
   $('#sheet').innerHTML = '';
+  $('#sheet').removeAttribute('aria-labelledby');
   document.body.style.overflow = '';
   cleanSheet();
 }

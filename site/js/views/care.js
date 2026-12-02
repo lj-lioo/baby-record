@@ -648,7 +648,16 @@ function openEditor(kind, cycle, existing, onSaved, { sleepAction = '', doseName
       }
       closeSheet();
       onSaved(saved);
-      toast('已保存');
+      if (saved.some((record) => record.kind === 'nursing')) {
+        openSheet(`<h3 id="care-nursing-reminder">记得抹乳头膏哦！</h3>
+          <button type="button" class="btn block" id="care-nursing-ack">现在去抹！</button>`, (panel) => {
+          const acknowledge = panel.querySelector('#care-nursing-ack');
+          acknowledge.onclick = closeSheet;
+          acknowledge.focus();
+        }, undefined, { dismissible: false, labelledBy: 'care-nursing-reminder' });
+      } else {
+        toast('已保存');
+      }
     };
     const del = sheet.querySelector('#care-delete');
     if (del) del.onclick = async () => {

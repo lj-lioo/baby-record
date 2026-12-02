@@ -6,6 +6,13 @@ import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
 
+const nursingReminder = (page) => page.getByRole('dialog', { name: '记得抹乳头膏哦！', exact: true });
+async function acknowledgeNursing(page) {
+  const reminder = nursingReminder(page);
+  await reminder.getByRole('button', { name: '现在去抹！', exact: true }).click();
+  await reminder.waitFor({ state: 'hidden' });
+}
+
 test('手机喂养页支持喂奶切换、分别补记大小便、快捷用药，以及语音、统计和离线重开', async (t) => {
   const site = fileURLToPath(new URL('../site/', import.meta.url));
   const version = /appVersion: '([^']+)'/.exec(fs.readFileSync(path.join(site, 'config.js'), 'utf8'))[1];
@@ -96,6 +103,17 @@ test('手机喂养页支持喂奶切换、分别补记大小便、快捷用药�
   assert.equal(await page.locator('#care-ml').isHidden(), true);
   await page.locator('#care-minutes').fill('13');
   await save();
+  const reminder = nursingReminder(page);
+  assert.equal(await reminder.getByRole('button').count(), 1);
+  await page.locator('#sheetBackdrop').click({ position: { x: 12, y: 12 } });
+  assert.equal(await reminder.isVisible(), true);
+  await reminder.evaluate((panel) => {
+    const touch = (clientY) => new Touch({ identifier: 1, target: panel, clientY });
+    panel.dispatchEvent(new TouchEvent('touchstart', { touches: [touch(1)] }));
+    panel.dispatchEvent(new TouchEvent('touchend', { changedTouches: [touch(120)] }));
+  });
+  assert.equal(await reminder.isVisible(), true);
+  await acknowledgeNursing(page);
   assert.match(await timeline.innerText(), /13 分钟/);
   assert.equal(await quick('feed').locator('.care-quick-elapsed').innerText(), '0 分');
   assert.doesNotMatch(await timeline.innerText(), /200 mL/);
@@ -107,6 +125,7 @@ test('手机喂养页支持喂奶切换、分别补记大小便、快捷用药�
   await page.getByRole('alert').filter({ hasText: '请填写有效的奶量' }).waitFor();
   await page.locator('#care-ml').fill('90.5');
   await save();
+  assert.equal(await page.locator('#sheet').isHidden(), true);
   assert.match(await timeline.innerText(), /瓶喂\s+90.5 mL/);
 
   await quick('feed').click();
@@ -116,11 +135,13 @@ test('手机喂养页支持喂奶切换、分别补记大小便、快捷用药�
   assert.equal(await page.locator('#care-minutes').isHidden(), true);
   await save();
   await page.getByRole('alert').filter({ hasText: '请填写有效的奶量' }).waitFor();
+  assert.equal(await reminder.isVisible(), false);
   assert.equal(await timeline.getByRole('button', { name: /09:09/ }).count(), 0);
   await page.locator('#care-ml').fill('45');
   await save();
   await timeline.getByRole('button', { name: /09:09.*母乳亲喂/ }).waitFor();
   await timeline.getByRole('button', { name: /09:09.*瓶喂.*45 mL/ }).waitFor();
+  await acknowledgeNursing(page);
   await page.getByRole('button', { name: '撤销刚才记录' }).click();
   assert.equal(await timeline.getByRole('button', { name: /09:09/ }).count(), 0);
 
@@ -210,6 +231,7 @@ test('手机喂养页支持喂奶切换、分别补记大小便、快捷用药�
   assert.equal(await page.locator('#care-ml').isHidden(), true);
   await page.locator('#care-minutes').fill('10');
   await save();
+  await acknowledgeNursing(page);
   assert.match(await timeline.innerText(), /10 分钟 · 实测 42 mL/);
   await page.getByRole('button', { name: '后一天' }).click();
   await quick('feed').click();
@@ -751,6 +773,7 @@ test('手机喂养页支持喂奶切换、分别补记大小便、快捷用药�
       await night.getByRole('button', { name: '保存', exact: true }).click();
       assert.equal(await nightDay.inputValue(), '2026-01-31');
       await nightLog.getByRole('button', { name: /次日.*06:11.*母乳亲喂/ }).waitFor();
+      await acknowledgeNursing(night);
       await night.getByRole('button', { name: '撤销刚才记录' }).click();
 
       await night.getByRole('button', { name: '统计', exact: true }).click();
@@ -774,6 +797,7 @@ test('手机喂养页支持喂奶切换、分别补记大小便、快捷用药�
       await night.getByRole('button', { name: '保存', exact: true }).click();
       assert.equal(await nightDay.inputValue(), '2026-02-01');
       await nightLog.getByRole('button', { name: /08:00.*母乳亲喂/ }).waitFor();
+      await acknowledgeNursing(night);
       const saved = await night.evaluate(() => localStorage.getItem('babyrecord.v1'));
       await night.getByRole('button', { name: '前一天' }).click();
       assert.equal(await nightDay.inputValue(), '2026-01-31');
@@ -796,6 +820,7 @@ test('手机喂养页支持喂奶切换、分别补记大小便、快捷用药�
       await night.getByRole('button', { name: '保存', exact: true }).click();
       assert.equal(await nightDay.inputValue(), '2026-01-31');
       await nightLog.getByRole('button', { name: /次日.*03:00.*母乳亲喂/ }).waitFor();
+      await acknowledgeNursing(night);
 
       await night.locator('[data-care-kind="feed"]').click();
       assert.equal(await night.locator('#care-date').inputValue(), '2026-01-31');
@@ -805,6 +830,7 @@ test('手机喂养页支持喂奶切换、分别补记大小便、快捷用药�
       await night.getByRole('checkbox', { name: '母乳', exact: true }).check();
       await night.getByRole('button', { name: '保存', exact: true }).click();
       await nightLog.getByRole('button', { name: /次日.*03:15.*母乳亲喂/ }).waitFor();
+      await acknowledgeNursing(night);
 
       await night.getByRole('button', { name: '统计', exact: true }).click();
       assert.equal(await nightDay.inputValue(), '2026-01-31');
