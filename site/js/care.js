@@ -1,9 +1,10 @@
-import { addDays, atLocal, cnDate, parseYmd, ymd } from './dates.js';
+import { addDays, atLocal, cnDate, parseYmd, weekday, ymd } from './dates.js';
 
 export const MILK_TYPES = { breast: '母乳', formula: '配方奶', mixed: '混合', unknown: '未标注' };
 export const STOOL_TYPES = { soft: '软便', loose: '稀便', formed: '成形', hard: '偏硬' };
 export const CARE_LABELS = { nursing: '母乳亲喂', bottle: '瓶喂', stool: '大便', urine: '小便', dose: '用药', sleep: '睡眠' };
 export const FEEDING_DAY_START = '08:00';
+export const VITAMIN_K1 = '维生素K1';
 
 function dateValid(date) {
   return /^\d{4}-\d{2}-\d{2}$/.test(date) && ymd(parseYmd(date)) === date;
@@ -63,8 +64,57 @@ export function normalizeCare(record) {
   if (kind === 'dose') {
     entry.name = String(record.name).trim().slice(0, 60);
     entry.dose = String(record.dose || '').trim().slice(0, 80);
+    if (typeof record.doseEventId === 'string' && record.doseEventId &&
+        Number.isSafeInteger(record.doseEventCompletedAt) && record.doseEventCompletedAt > 0) {
+      entry.doseEventId = record.doseEventId;
+      entry.doseEventCompletedAt = record.doseEventCompletedAt;
+    }
   }
   return entry;
+}
+
+export function isK1DoseName(name) {
+  const title = String(name || '').normalize('NFKC').trim();
+  const match = title.match(/^(?:💊\s*)?(?:口服\s*)?(?:(?:维生素|维他命)\s*)?K\s*1(?![a-z0-9])(.*)$/i);
+  return !!match && /^(?:口服)?(?:第[\d一二三四五六七八九十百零〇两]+[次剂])?$/.test(match[1].replace(/[()\s·:：-]/g, ''));
+}
+
+export function isK1Schedule(event) {
+  return /^vitk:\d+$/i.test(event.scheduleId || '') ||
+    event.category === 'other' && isK1DoseName(event.title);
+}
+
+export function k1DosesForEvent(records, event) {
+  return records.filter((record) => record.kind === 'dose' &&
+    (record.doseEventId === event.id || record.date === event.date && isK1DoseName(record.name)));
+}
+
+export function k1ThursdayPlan(events, records, today) {
+  const scheduled = events.filter(isK1Schedule);
+  const doses = records.filter((record) => record.kind === 'dose' && isK1DoseName(record.name));
+  const changes = [];
+  const blocked = [];
+  for (const event of scheduled) {
+    if (event.done || !dateValid(event.date) || weekday(event.date) !== '周二') continue;
+    const date = addDays(event.date, 2);
+    if (date < today) continue;
+    const monday = addDays(event.date, -1);
+    const nextMonday = addDays(monday, 7);
+    const sameWeek = (other) => other.date >= monday && other.date < nextMonday;
+    if (scheduled.some((other) => other.id !== event.id && sameWeek(other)) ||
+        doses.some((record) => record.doseEventId === event.id || sameWeek(record))) {
+      blocked.push(event);
+    } else {
+      const reminders = (event.reminders || []).map((reminder) => {
+        if (reminder.kind !== 'abs') return reminder;
+        const [day, time] = String(reminder.at || '').split('T');
+        return dateValid(day) && clockValid(time) ? { ...reminder, at: addDays(day, 2) + 'T' + time } : reminder;
+      });
+      changes.push({ event, date, reminders });
+    }
+  }
+  changes.sort((a, b) => a.date.localeCompare(b.date));
+  return { changes, blocked };
 }
 
 export function feedingCycleDate(date, time) {

@@ -1,7 +1,7 @@
 // 数据层：元数据保存在本机 localStorage，缩略图在 IndexedDB，无需登录。
 import { fillWindow } from './windows.js';
 import { readThumb, writeThumb, hasStoredThumb, deleteThumb } from './thumbs.js';
-import { activeSleep, normalizeCare } from './care.js';
+import { activeSleep, isK1DoseName, isK1Schedule, k1DosesForEvent, normalizeCare } from './care.js';
 const KEY = 'babyrecord.v1';
 const SCHEMA_VERSION = 1;
 export const CATEGORY_KEYS = ['vaccine', 'paidvax', 'checkup', 'other'];
@@ -204,11 +204,13 @@ function mergeCare(current, incoming) {
   return byId;
 }
 
-function commitCare(next) {
+function commitCare(next, events = state.events) {
   const before = state.care;
+  const beforeEvents = state.events;
   state.care = [...next.values()];
+  state.events = events;
   try { save(); }
-  catch (e) { state.care = before; throw e; }
+  catch (e) { state.care = before; state.events = beforeEvents; throw e; }
 }
 
 export const store = {
@@ -266,6 +268,30 @@ export const store = {
     commitCare(mergeCare(state.care, records));
     return records;
   },
+  async recordScheduledK1(input, plan, originalUpdatedAt) {
+    if (input.kind !== 'dose' || !isK1DoseName(input.name)) return null;
+    const id = input.id || 'k1-' + Array.from(new Uint8Array(
+      await crypto.subtle.digest('SHA-256', new TextEncoder().encode(plan.id)),
+    ).slice(0, 16), (byte) => byte.toString(16).padStart(2, '0')).join('');
+    const event = this.getEvent(plan.id);
+    if (!event || event.done || event.updatedAt !== plan.updatedAt || event.date !== input.date ||
+        event.time !== plan.time || !isK1Schedule(event) || this.eventsOn(event.date).filter(isK1Schedule).length !== 1) return null;
+
+    const matches = k1DosesForEvent(this.care(), event);
+    const match = matches[0];
+    if (matches.length > 1 || (match?.id || '') !== (input.id || '')) return null;
+    if (match && (match.updatedAt !== originalUpdatedAt || match.date !== event.date ||
+        match.doseEventId && match.doseEventId !== event.id)) return null;
+    const prior = state.care.find((record) => record.id === id);
+    if (!match && prior && !prior.deleted) return null;
+
+    const updatedAt = Math.max(Date.now(), event.updatedAt + 1, (prior?.updatedAt || 0) + 1);
+    const record = normalizeCare({ ...input, id, updatedAt, doseEventId: event.id, doseEventCompletedAt: updatedAt });
+    if (!record) throw new Error('请检查记录内容');
+    const events = state.events.map((item) => item.id === event.id ? { ...item, done: true, updatedAt } : item);
+    commitCare(mergeCare(state.care, [record]), events);
+    return record;
+  },
   appendImportedCare(inputs) {
     const next = new Map(state.care.map((record) => [record.id, record]));
     const updatedAt = Date.now();
@@ -297,7 +323,11 @@ export const store = {
     const current = this.getCare(input.id);
     if (!current) throw new Error('这条记录已不存在');
     const updatedAt = Math.max(Date.now(), current.updatedAt + 1);
-    const record = normalizeCare({ ...input, updatedAt, deleted: false });
+    const linkedDose = current.doseEventId ? {
+      date: current.date, name: current.name, doseEventId: current.doseEventId,
+      doseEventCompletedAt: current.doseEventCompletedAt,
+    } : {};
+    const record = normalizeCare({ ...input, ...linkedDose, updatedAt, deleted: false });
     if (!record) throw new Error('请检查记录内容');
     commitCare(mergeCare(state.care, [record]));
     return record;
@@ -307,10 +337,19 @@ export const store = {
   },
   deleteCareBatch(ids) {
     const now = Date.now();
-    const entries = ids.map((id) => this.getCare(id)).filter(Boolean).map((record) => ({
+    const removed = ids.map((id) => this.getCare(id)).filter(Boolean);
+    if (!removed.length) return;
+    const entries = removed.map((record) => ({
       id: record.id, updatedAt: Math.max(now, record.updatedAt + 1), deleted: true,
     }));
-    if (entries.length) commitCare(mergeCare(state.care, entries));
+    const linked = new Map(removed.filter((record) => record.doseEventId)
+      .map((record) => [record.doseEventId, record]));
+    const events = linked.size ? state.events.map((event) => {
+      const record = linked.get(event.id);
+      if (!record || !event.done || event.updatedAt !== record.doseEventCompletedAt) return event;
+      return { ...event, done: false, updatedAt: Math.max(now, event.updatedAt + 1) };
+    }) : state.events;
+    commitCare(mergeCare(state.care, entries), events);
   },
   applyRemoteCare(records) {
     if (!records.length) return;
@@ -344,12 +383,18 @@ export const store = {
   },
   // v1.7.0：批量修改（顺延后续剂次等），只保存/刷新一次
   upsertEvents(list) {
+    if (!list.length) return;
+    const before = state.events;
+    const next = [...before];
     for (const ev of list) {
-      const e = normalizeEvent(fillWindow({ ...ev, updatedAt: Date.now() }, bdayNow()));
-      const i = state.events.findIndex((x) => x.id === e.id);
-      if (i >= 0) state.events[i] = e; else state.events.push(e);
+      const i = next.findIndex((x) => x.id === ev.id);
+      const updatedAt = Math.max(Date.now(), (next[i]?.updatedAt || 0) + 1);
+      const e = normalizeEvent(fillWindow({ ...ev, updatedAt }, bdayNow()));
+      if (i >= 0) next[i] = e; else next.push(e);
     }
-    if (list.length) save();
+    state.events = next;
+    try { save(); }
+    catch (error) { state.events = before; throw error; }
   },
   // v1.7.0：批量删除（把自费疫苗系列移出计划），云同步会发删除标记
   deleteEvents(ids) {
