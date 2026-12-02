@@ -1,7 +1,7 @@
 // 首页：醒目的近期提醒卡片 + 月历（含接种窗口）+ 本月全部事项（按计划日期分组）
 import { store } from '../store.js';
 import { CATEGORIES } from '../categories.js';
-import { daysBetween, todayStr, addDays, ymd, parseYmd, cnDate, weekday, countdown, pad } from '../dates.js';
+import { todayStr, addDays, ymd, parseYmd, cnDate, weekday, countdown, pad } from '../dates.js';
 import { fireAtOf, reminderLabel } from '../reminders.js';
 import { esc, toast, openSheet, closeSheet } from '../ui.js';
 import { openEditor } from './editor.js';
@@ -14,8 +14,6 @@ import { windowOf, windowStatus, planOutside } from '../windows.js';
 import { renderPaidCard, markDone } from './paidcat.js';
 import { renderFreeVaxCard } from './freevax.js';
 import { replacementHints, priceBriefOfSid } from '../paidvax.js';
-import { ageOnDate } from '../growth.js';
-import { openBabyProfile } from './settings.js';
 import { openVoice } from './voice.js';
 
 const ui = { month: null, selected: null, focus: null, scrollTo: null, pendOpen: false, doneOpen: false, dayOpen: null, details: new Set() }; // v1.12.7：待完成/已完成每次打开默认收起，不记忆
@@ -30,20 +28,7 @@ export function renderHome(root) {
   if (!ui.selected) ui.selected = today;
   if (!ui.month) ui.month = ui.selected.slice(0, 7);
 
-  const st = store.state.settings;
-  const babyName = (st.babyName || '').trim() || '宝宝记录';
-  const age = ageOnDate(st.babyBirthday, today);
-  const totalDays = st.babyBirthday && st.babyBirthday <= today ? daysBetween(st.babyBirthday, today) + 1 : 0; // v1.10.1 出生当天＝第1天
-  const ageBit = age ? `已出生${age}` : '点此设置生日';
-  const sub = `${ageBit} · ${cnDate(today, true)} ${weekday(today)}`;
-
   root.innerHTML = `
-    <header class="topbar">
-      <button type="button" class="logo logo-btn" id="btnBabyProfile" aria-label="编辑宝宝名字和生日">
-        <img src="icons/icon-192.png" alt="">
-        <div><h1>${esc(babyName)}${totalDays ? `<span class="title-days" id="titleDays">（${totalDays}天）</span>` : ''}</h1><div class="sub">${esc(sub)}</div></div>
-      </button>
-    </header>
     <section class="card remind-card" id="remindCard"></section>
     <button type="button" class="voice-cta" id="btnVoice">🎤 说一句话记事<span>如「11月5号买奶粉」</span></button>
     <section class="card" id="calCard"></section>
@@ -52,7 +37,6 @@ export function renderHome(root) {
     <section class="card paid-card free-card" id="freeVaxCard"></section>
     <section class="card paid-card" id="paidCard"></section>`;
 
-  root.querySelector('#btnBabyProfile').onclick = () => openBabyProfile();
   root.querySelector('#btnVoice').onclick = () => openVoice();
   repHints = replacementHints(store.events()); // 日历针标红叉也要用，须在 renderCalendar 之前
   renderReminderCard(root.querySelector('#remindCard'));

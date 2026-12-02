@@ -3,9 +3,9 @@ import {
   careDetail, careNewest, feedingCycleDate, formatSleepMinutes, isK1DoseName, isK1Schedule, k1DosesForEvent,
   k1ThursdayPlan, sleepOnDay, summarizeCare, validateCare,
 } from '../care.js';
-import { addDays, atLocal, cnDate, daysBetween, humanDuration, todayStr, toLocalInput } from '../dates.js';
-import { medDoses } from '../growth.js';
-import { canEditGrowth, requireEditEvents } from '../roles.js';
+import { addDays, atLocal, cnDate, daysBetween, humanDuration, todayStr, toLocalInput, weekday } from '../dates.js';
+import { ageOnDate, medDoses } from '../growth.js';
+import { canEditGrowth, canEditProfile, requireEditEvents } from '../roles.js';
 import { store } from '../store.js';
 import { closeSheet, confirmSheet, esc, lineIcon, openSheet, toast } from '../ui.js';
 import { openCareVoice } from './care-voice.js';
@@ -326,9 +326,12 @@ function openK1ThursdaySheet(plan) {
 export function renderCare(root) {
   const now = Date.now();
   const [today, time] = toLocalInput(now).split('T');
-  const { babyName, babyBirthday, babyBirthTime } = store.state.settings;
-  const ageDays = babyBirthday && babyBirthday <= today ? daysBetween(babyBirthday, today) + 1 : 0;
-  const birth = babyBirthday ? `${cnDate(babyBirthday, true)} ${babyBirthTime || ''}`.trim() : '';
+  const { babyName, babyBirthday } = store.state.settings;
+  const age = ageOnDate(babyBirthday, today);
+  const totalDays = age ? daysBetween(babyBirthday, today) + 1 : 0;
+  const editProfile = canEditProfile();
+  const ageText = age ? `已出生${age}` : editProfile ? '点此设置生日' : '未设置生日';
+  const dateText = `${cnDate(today, true)} ${weekday(today)}`;
   const currentCycle = feedingCycleDate(today, time);
   const isStats = section === 'stats';
   const defaultDate = isStats ? addDays(currentCycle, -1) : currentCycle;
@@ -358,11 +361,12 @@ export function renderCare(root) {
   root.innerHTML = `<div class="care-page">
     <header class="topbar care-topbar">
       <div class="care-profile">
-        <div class="care-profile-name"><h1>${esc(babyName || '宝宝记录')}</h1>
-          ${ageDays ? `<span>第${ageDays}天</span>` : ''}</div>
-        ${editable ? `<button type="button" class="care-profile-birth" id="care-profile-edit" aria-label="编辑宝宝出生日期和时间">
-          ${birth ? `出生 ${esc(birth)}` : '设置出生日期和时间'}</button>`
-          : birth ? `<p class="care-profile-birth">出生 ${esc(birth)}</p>` : ''}
+        <img src="icons/icon-192.png" alt="" width="34" height="34">
+        <div class="care-profile-text">
+          <h1><span class="care-profile-name">${esc((babyName || '').trim() || '宝宝记录')}</span>${totalDays ? `<span class="title-days">（${totalDays}天）</span>` : ''}</h1>
+          <div class="sub">${esc(ageText)} · <span>${esc(dateText)}</span></div>
+        </div>
+        ${editProfile ? '<button type="button" id="care-profile-edit" aria-label="编辑宝宝名字和出生资料"></button>' : ''}
       </div>
       <div class="care-switch care-pills" aria-label="喂养页面">
         <button type="button" data-care-section="log" aria-pressed="${section === 'log'}">记录</button>

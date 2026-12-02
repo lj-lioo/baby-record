@@ -257,12 +257,17 @@ button.care-row { cursor: pointer; }
 [data-tone="med"] { --tone: var(--med); --tone-soft: var(--med-s); --tone-strong: var(--brand-d); }
 .care-page .card { border-radius: var(--agy-card-radius); padding: 16px; }
 .care-topbar { min-height: 40px; margin: 4px 0 14px; gap: 10px; }
-.care-profile { min-width: 0; }
-.care-profile-name { display: flex; align-items: center; gap: 6px; min-width: 0; }
-.care-topbar h1 { overflow: hidden; text-overflow: ellipsis; font-size: 26px; font-weight: 800; letter-spacing: -.025em; white-space: nowrap; }
-.care-profile-name > span { flex: none; padding: 2px 6px; border-radius: 8px; background: var(--brand-s); color: var(--brand-d); font-size: 11px; font-weight: 700; }
-.care-profile-birth { display: block; margin: 0; padding: 3px 0 0; border: 0; background: transparent; text-align: left; color: var(--ink2); font: inherit; font-size: 11px; line-height: 1.4; }
-button.care-profile-birth { cursor: pointer; }
+.care-profile { position: relative; display: flex; align-items: center; gap: 8px; min-width: 0; }
+.care-profile img { flex: none; border-radius: 10px; box-shadow: var(--shadow); }
+.care-profile-text { min-width: 0; }
+.care-profile h1 { display: flex; align-items: baseline; font-size: 24px; font-weight: 800; white-space: nowrap; }
+.care-profile-name { overflow: hidden; text-overflow: ellipsis; }
+.care-profile .title-days { flex: none; }
+.care-profile .sub { font-size: clamp(11px, calc(5vw - 8px), 13px); line-height: 1.35; }
+.care-profile .sub span { white-space: nowrap; }
+.care-profile button { position: absolute; inset: 0; border: 0; border-radius: 8px; background: transparent; padding: 0; cursor: pointer; }
+.care-profile:has(button:active) { opacity: .75; }
+.care-topbar .care-switch { flex: none; }
 .care-topbar .care-switch, .care-stat-period {
   flex-wrap: nowrap; gap: 3px; padding: 3px; margin: 0; background: var(--tile); border: 1px solid var(--tile-b); border-radius: 999px;
 }
@@ -270,6 +275,7 @@ button.care-profile-birth { cursor: pointer; }
   min-height: 32px; padding: 5px 11px; white-space: nowrap; border-radius: 999px; background: transparent; color: var(--ink2);
 }
 .care-topbar .care-switch button[aria-pressed="true"] { background: var(--brand); color: var(--card); box-shadow: var(--brand-shadow); }
+@media (max-width: 415px) { .care-topbar .care-switch button { padding-inline: 7px; } }
 .care-stat-period { border-radius: 12px; }
 .care-stat-period button { min-height: 29px; border-radius: 9px; padding-inline: 7px; font-size: 12px; }
 .care-stat-period button[aria-pressed="true"] { background: var(--card); color: var(--ink); box-shadow: var(--shadow); }
