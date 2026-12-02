@@ -105,6 +105,18 @@ test('手机喂养页支持喂奶切换、分别补记大小便、快捷用药�
   await save();
   const reminder = nursingReminder(page);
   assert.equal(await reminder.getByRole('button').count(), 1);
+  const placement = await reminder.evaluate(async (panel) => {
+    const style = getComputedStyle(panel);
+    const animation = style.animationName;
+    const easing = style.animationTimingFunction;
+    await Promise.all(panel.getAnimations().map((motion) => motion.finished));
+    const box = panel.getBoundingClientRect();
+    return { animation, easing, left: box.left, right: innerWidth - box.right, top: box.top, bottom: innerHeight - box.bottom };
+  });
+  assert.equal(placement.animation, 'care-nursing-pop');
+  assert.match(placement.easing, /^cubic-bezier\(/);
+  assert.ok(placement.left >= 24 && placement.right >= 24);
+  assert.ok(Math.abs(placement.left - placement.right) < 1 && Math.abs(placement.top - placement.bottom) < 1);
   await page.locator('#sheetBackdrop').click({ position: { x: 12, y: 12 } });
   assert.equal(await reminder.isVisible(), true);
   await reminder.evaluate((panel) => {
@@ -141,7 +153,16 @@ test('手机喂养页支持喂奶切换、分别补记大小便、快捷用药�
   await save();
   await timeline.getByRole('button', { name: /09:09.*母乳亲喂/ }).waitFor();
   await timeline.getByRole('button', { name: /09:09.*瓶喂.*45 mL/ }).waitFor();
+  const viewport = page.viewportSize();
+  await page.setViewportSize({ width: 320, height: 740 });
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  assert.ok(await reminder.evaluate((panel) => {
+    const box = panel.getBoundingClientRect();
+    return getComputedStyle(panel).animationName === 'none' && box.left >= 24 && innerWidth - box.right >= 24;
+  }));
   await acknowledgeNursing(page);
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
+  await page.setViewportSize(viewport);
   await page.getByRole('button', { name: '撤销刚才记录' }).click();
   assert.equal(await timeline.getByRole('button', { name: /09:09/ }).count(), 0);
 

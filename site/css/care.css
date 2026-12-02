@@ -248,6 +248,31 @@ button.care-row { cursor: pointer; }
   max-height: min(33vh, calc(var(--care-viewport-height, 100vh) / 3));
 }
 
+.sheet:has(> #care-nursing-reminder) {
+  --reminder-gutter: max(24px, var(--sal), var(--sar));
+  inset: 0;
+  width: min(360px, calc(100% - 2 * var(--reminder-gutter)));
+  height: max-content;
+  max-height: calc(100% - 2 * max(24px, var(--sat), var(--sab)));
+  margin: auto;
+  padding: 24px;
+  border-radius: 24px;
+  background: var(--card);
+  text-align: center;
+  box-shadow: 0 16px 45px rgba(30, 40, 38, .2);
+  animation: care-nursing-pop 320ms cubic-bezier(.2, .75, .3, 1) both;
+}
+.sheet > #care-nursing-reminder { margin-bottom: 18px; }
+
+@keyframes care-nursing-pop {
+  from { opacity: 0; transform: scale(.92); }
+  65% { opacity: 1; transform: scale(1.02); }
+  to { opacity: 1; transform: scale(1); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .sheet:has(> #care-nursing-reminder) { animation: none; }
+}
+
 /* 晨雾微光 · 喂养 */ 
 [data-tone="milk"] { --tone: var(--milk); --tone-soft: var(--milk-s); --tone-strong: #A74654; }
 [data-tone="formula"] { --tone: var(--formula); --tone-soft: var(--formula-s); --tone-strong: #845A1B; }
