@@ -1,4 +1,4 @@
-import { careDay, FEEDING_DAY_START, isK1DoseName, summarizeCare } from '../care.js';
+import { careDay, FEEDING_DAY_START, isK1DoseName, MILK_TYPES, summarizeCare } from '../care.js';
 import { addDays, cnDate, daysBetween, parseYmd } from '../dates.js';
 import { ageOnDate } from '../growth.js';
 import { infantGrowthRange } from '../infant-growth-reference.js';
@@ -51,16 +51,16 @@ function milkReference(months) {
   return references[months];
 }
 
-function bottleDetail({ totals, daysWithValues }, months, observedTypes) {
+function bottleDetail({ totals, daysWithValues, milkByType }, months) {
   const perFeed = months === 1 ? '90' : months >= 2 && months <= 3 ? '120' : months >= 4 && months <= 5 ? '150' : months === 6 ? '180–200' : '';
   const logged = totals.bottle ? `已记瓶喂日均 ${number(totals.bottleMl / daysWithValues.bottleMl)} mL/天（${daysWithValues.bottleMl} 天），平均每瓶 ${number(totals.bottleMl / totals.bottle)} mL。` : '';
   const estimate = perFeed ? `上海市指导资料中，${months} 月龄足月婴儿人工喂养约 ${perFeed} mL/次。混合喂养的每瓶加奶量随亲喂情况调整。` : '';
-  const formulaContext = observedTypes.size === 1 && observedTypes.has('formula') && !totals.nursing && perFeed
+  const formulaContext = milkByType.length === 1 && milkByType[0][0] === MILK_TYPES.formula && !totals.nursing && perFeed
     ? '已记录的每瓶可作粗略对照，单次奶量允许随食欲波动。' : '';
   return [logged, estimate, formulaContext].filter(Boolean).join('');
 }
 
-function assessMilk(week, previous, months, bottles) {
+function assessMilk(week, previous, months) {
   const { totals, daily, daysWithValues } = week;
   const days = daily.filter((day) => day.nursing || day.bottle);
   const unknownNursing = totals.nursing - totals.nursingMeasured;
@@ -69,7 +69,8 @@ function assessMilk(week, previous, months, bottles) {
   const referenceText = reference
     ? `国内资料给出 ${months} 月龄混合或人工喂养的每日总奶量参考约 ${reference[0]}–${reference[1]} mL，包含母乳和配方奶。`
     : '国内指南按关键月龄给出总奶量参考。按需观察吃奶情况、尿量和生长趋势。';
-  const detail = bottleDetail(week, months, new Set(bottles.map(({ milk }) => milk)));
+  const context = `近 7 天 · ${cnDate(daily[0].date, true)}—${cnDate(daily.at(-1).date)} · 与统计截止日期同步`;
+  const detail = bottleDetail(week, months);
   const observations = [detail, referenceText];
 
   if (totals.bottle && previous.totals.bottle && daysWithValues.bottleMl >= 3 && previous.daysWithValues.bottleMl >= 3) {
@@ -94,7 +95,7 @@ function assessMilk(week, previous, months, bottles) {
     result = position ? `已记录的日均奶量${position}${position === '在' ? '参考范围内' : '参考范围'}` : '本期有实测奶量';
     observations.unshift(`${days.length} 个有喂养记录的周期平均 ${number(dailyMean)} mL/天。只有全天奶量都已记录时，才可用这个数判断实际总摄入。`);
   }
-  return { title: '奶量够不够', result, observations, sources: [...sources] };
+  return { title: '奶量够不够', context, result, observations, sources: [...sources] };
 }
 
 function assessDiapers(week, weekRecords, months) {
@@ -212,22 +213,25 @@ function assessSupplements(doses, legacyDoses, months) {
     observations, sources: [vitaminSource, adSource, k1Source, probioticSource, pediatricFeedingSource] };
 }
 
-export function feedingAnalysis(records, growth, { babyName, babyBirthday, babySex }, cycle, legacyDoses = []) {
+export function feedingAnalysis(records, growth, { babyName, babyBirthday, babySex }, cycle, legacyDoses = [],
+  milkWeek = summarizeCare(records, [], addDays(cycle, -1), 7)) {
   const sinceRefresh = (parseYmd(cycle).getDay() + 7 - REPORT_WEEKDAY) % 7;
   const cutoff = addDays(cycle, -sinceRefresh);
   const last = addDays(cutoff, -1);
   const start = addDays(cutoff, -7);
-  const previousStart = addDays(cutoff, -14);
+  const milkLast = milkWeek.daily.at(-1).date;
+  const previousLast = addDays(milkWeek.daily[0].date, -1);
+  const previousStart = addDays(previousLast, -6);
   const weekRecords = [];
   const previousRecords = [];
   for (const record of records) {
     if (record.deleted || record.kind === 'sleep') continue;
     const day = careDay(record);
     if (day >= start && day <= last) weekRecords.push(record);
-    else if (day >= previousStart && day < start) previousRecords.push(record);
+    if (day >= previousStart && day <= previousLast) previousRecords.push(record);
   }
-  const week = summarizeCare(weekRecords, [], last, 7);
-  const previous = summarizeCare(previousRecords, [], addDays(start, -1), 7);
+  const week = milkLast === last ? milkWeek : summarizeCare(weekRecords, [], last, 7);
+  const previous = summarizeCare(previousRecords, [], previousLast, 7);
   const months = ageMonths(babyBirthday, cutoff);
   const measurements = growth.filter((record) => !record.deleted && record.date && record.date <= last &&
     (!babyBirthday || record.date >= babyBirthday))
@@ -239,7 +243,7 @@ export function feedingAnalysis(records, growth, { babyName, babyBirthday, babyS
     age: ageOnDate(babyBirthday, cutoff), sex: SEX_LABELS[babySex] || '',
     weight, height,
     sections: [
-      assessMilk(week, previous, months, weekRecords.filter((r) => r.kind === 'bottle')),
+      assessMilk(milkWeek, previous, ageMonths(babyBirthday, addDays(milkLast, 1))),
       assessDiapers(week, weekRecords, months),
       assessGrowth(weight, height, measurements, babyBirthday, babySex),
       assessSupplements(weekRecords.filter((r) => r.kind === 'dose'), legacyDoses.filter(({ date }) => date >= start && date <= last), months),
@@ -250,10 +254,11 @@ export function feedingAnalysis(records, growth, { babyName, babyBirthday, babyS
 export function renderFeedingAnalysis({ start, last, next, name, age, sex, sections }) {
   return `<section class="card care-analysis" aria-labelledby="care-analysis-title">
     <h2 id="care-analysis-title">健康评估报告</h2>
-    <p class="small muted">本期 ${cnDate(start, true)}—${cnDate(last)} · 下次 ${cnDate(next)} ${FEEDING_DAY_START} 更新</p>
+    <p class="small muted">每周评估 ${cnDate(start, true)}—${cnDate(last)} · 下次 ${cnDate(next)} ${FEEDING_DAY_START} 更新</p>
     <p class="care-analysis-profile">${[name, age || '月龄待填写', sex || '性别待填写'].map(esc).join(' · ')}</p>
-    ${sections.map(({ title, result, observations, sources }) => `<section class="care-assessment">
+    ${sections.map(({ title, context, result, observations, sources }) => `<section class="care-assessment">
       <h3>${esc(title)}</h3>
+      ${context ? `<p class="small muted">${esc(context)}</p>` : ''}
       <p class="care-assessment-result">${esc(result)}</p>
       ${observations.filter(Boolean).map((item) => `<p>${esc(item)}</p>`).join('')}
       <details class="care-assessment-sources">

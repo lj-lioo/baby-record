@@ -55,7 +55,10 @@ test('健康评估按周五早八点换周，按中国标准对照已有数据�
   assert.equal(supplements.result, '优先核对 AD 和 D 的重复成分');
   assert.match(supplements.observations[0], /维生素K1（旧用药或日程完成 1 条）/);
   assert.doesNotMatch(supplements.observations[0], /益生菌/);
-  assert.deepEqual(feedingAnalysis(records, growth, profile, '2026-12-10', legacy), report);
+  const later = feedingAnalysis(records, growth, profile, '2026-12-10', legacy);
+  assert.equal(later.last, report.last);
+  assert.deepEqual(later.sections.slice(1), report.sections.slice(1));
+  assert.match(later.sections[0].observations.join(''), /瓶喂日均 255 mL\/天/);
   assert.match(feedingAnalysis(records, growth, profile, '2026-12-11').sections[0].observations[0], /400 mL/);
 });
 

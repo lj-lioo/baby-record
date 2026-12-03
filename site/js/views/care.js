@@ -352,7 +352,8 @@ export function renderCare(root) {
   const report = summarizeCare(records, historical, date, isStats ? period : 1);
   const trend = isStats ? careTrend(report.daily, metric, STAT_LABELS[metric], report.daysWithValues[metric]
     ? report.totals[metric] / report.daysWithValues[metric] : null) : null;
-  const analysis = isStats ? renderFeedingAnalysis(feedingAnalysis(records, store.growth(), store.state.settings, currentCycle, historical)) : '';
+  const statsWeek = isStats && (period === 7 ? report : summarizeCare(records, [], date, 7));
+  const analysis = statsWeek ? renderFeedingAnalysis(feedingAnalysis(records, store.growth(), store.state.settings, currentCycle, historical, statsWeek)) : '';
   const dateBadge = date === today ? '今天' : date === addDays(today, -1) ? '昨天' : '';
   const sleep = isStats ? '' : sleepCard(report.totals.sleepMinutes, sleepingNow, recent.wake, editable, onCurrentCycle);
   const nextChange = Math.min(atLocal(addDays(currentCycle, 1), FEEDING_DAY_START).getTime(), atLocal(addDays(today, 1)).getTime());

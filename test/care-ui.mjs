@@ -753,7 +753,7 @@ test('手机喂养页支持喂奶切换、分别补记大小便、快捷用药�
     }
   });
 
-  await t.test('健康评估报告在趋势下方，周五早八点换周且可以离线打开', async () => {
+  await t.test('报告奶量与近 7 天统计一致，其余评估周五早八点换周且离线可用', async () => {
     const weeklyContext = await browser.newContext({
       viewport: { width: 320, height: 740 }, isMobile: true, hasTouch: true, timezoneId: 'Asia/Shanghai',
     });
@@ -764,7 +764,8 @@ test('手机喂养页支持喂奶切换、分别补记大小便、快捷用药�
           settings: { memberRole: '爸爸', babyName: '示例宝宝', babyBirthday: '2026-09-17', babySex: 'female' },
           growth: [{ id: 'g-1', date: '2026-12-01', weight: 5.53, height: 57.2, updatedAt: 1 }],
           care: [
-            { id: 'old-week', kind: 'bottle', date: '2026-11-26', time: '09:00', ml: 80, updatedAt: 1 },
+            { id: 'old-week', kind: 'bottle', date: '2026-11-26', time: '09:00', ml: 260, updatedAt: 1 },
+            { id: 'recent-bottle', kind: 'bottle', date: '2026-12-02', time: '09:00', ml: 360, updatedAt: 1 },
             { id: 'night-bottle', kind: 'bottle', date: '2026-12-04', time: '07:58', ml: 110, updatedAt: 1 },
             { id: 'new-week', kind: 'bottle', date: '2026-12-04', time: '08:00', ml: 400, updatedAt: 1 },
           ],
@@ -776,11 +777,17 @@ test('手机喂养页支持喂奶切换、分别补记大小便、快捷用药�
       await weekly.goto(base + '/#/care');
       await weekly.getByRole('button', { name: '统计', exact: true }).click();
       const analysis = weekly.locator('.care-trend-card + .care-analysis');
+      const milk = analysis.locator('.care-assessment').first();
+      const statsMilk = weekly.locator('.care-average-tiles [data-care-metric="bottleMl"] .care-tile-value');
       assert.match(await analysis.innerText(), /11月26日 · 下次 12月4日 08:00/);
+      assert.equal(await statsMilk.innerText(), '310 mL/天');
+      assert.match(await milk.innerText(), /近 7 天 · 2026年11月26日—12月2日/);
+      assert.match(await milk.innerText(), /瓶喂日均 310 mL\/天（2 天）/);
       await weekly.clock.fastForward(60_000);
       const text = await analysis.innerText();
       assert.match(text, /12月3日 · 下次 12月11日 08:00/);
-      assert.match(text, /110 mL\/天/);
+      assert.equal(await statsMilk.innerText(), '235 mL/天');
+      assert.match(text, /瓶喂日均 235 mL\/天（2 天）/);
       assert.match(text, /健康评估报告/);
       assert.match(text, /120 mL\/次/);
       assert.doesNotMatch(text, /400 mL/);
@@ -793,8 +800,12 @@ test('手机喂养页支持喂奶切换、分别补记大小便、快捷用药�
       await sources.getByRole('link', { name: /7岁以下儿童生长标准/ }).waitFor();
       await sources.locator('summary').click();
       await weekly.getByRole('button', { name: '前一天' }).click();
+      assert.equal(await statsMilk.innerText(), '310 mL/天');
+      const historicalAssessment = await analysis.innerText();
+      assert.match(historicalAssessment, /瓶喂日均 310 mL\/天（2 天）/);
+      assert.match(historicalAssessment, /12月3日 · 下次 12月11日 08:00/);
       await weekly.getByRole('button', { name: '30天' }).click();
-      assert.equal(await analysis.innerText(), text);
+      assert.equal(await analysis.innerText(), historicalAssessment);
       assert.equal(await weekly.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
       await weekly.evaluate(async () => { await navigator.serviceWorker.ready; });
       await weekly.waitForFunction(() => !!navigator.serviceWorker.controller);
