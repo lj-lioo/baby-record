@@ -18,7 +18,7 @@ import {
   ROLES, ADMIN_ROLES, ELDER_ROLES, roleCapabilityText, openRolePicker, copyInviteFor,
 } from '../roles.js';
 // 本组 JS 文件的版本（每次发布与 config.js 的 appVersion、sw.js 的 VERSION 一起改）；两者不一致说明 JS 还是旧缓存
-export const APP_BUILD = '1.17.6';
+export const APP_BUILD = '1.17.7';
 
 const HELP_ENTRY = `<button class="card settings-help-entry" type="button" id="openSettingsHelp" aria-haspopup="dialog">
   <span class="settings-help-icon" aria-hidden="true">📖</span>
@@ -39,6 +39,12 @@ export function openBabyProfile({ onSaved } = {}) {
       <input id="bp-bday" type="date" class="input" value="${esc(st.babyBirthday || '')}" max="${todayStr()}"></div>
     <div class="field"><label for="bp-time">出生时间（可选）</label>
       <input id="bp-time" type="time" class="input" value="${esc(st.babyBirthTime || '')}"></div>
+    <div class="field"><label for="bp-sex">性别（可选，用于生长参考）</label>
+      <select id="bp-sex" class="input">
+        <option value="">未设置</option>
+        <option value="male"${st.babySex === 'male' ? ' selected' : ''}>男宝</option>
+        <option value="female"${st.babySex === 'female' ? ' selected' : ''}>女宝</option>
+      </select></div>
     <div class="btn-row"><button class="btn ghost" data-a="cancel">取消</button><button class="btn" data-a="save">保存</button></div>
   `, (sheet) => {
     sheet.querySelector('[data-a=cancel]').onclick = () => closeSheet();
@@ -46,10 +52,11 @@ export function openBabyProfile({ onSaved } = {}) {
       const name = sheet.querySelector('#bp-name').value.trim().slice(0, 20);
       const bday = sheet.querySelector('#bp-bday').value;
       const time = sheet.querySelector('#bp-time').value;
+      const sex = sheet.querySelector('#bp-sex').value;
       if (bday && !/^\d{4}-\d{2}-\d{2}$/.test(bday)) { toast('请选择正确的出生日期'); return; }
       if (bday && bday > todayStr()) { toast('出生日期不能是未来'); return; }
       if (time && !bday) { toast('请先填写出生日期'); return; }
-      store.updateSettings({ babyName: name, babyBirthday: bday || '', babyBirthTime: time });
+      store.updateSettings({ babyName: name, babyBirthday: bday || '', babyBirthTime: time, babySex: sex });
       closeSheet();
       toast(name ? `已保存「${name}」` : '已保存宝宝资料');
       window.dispatchEvent(new CustomEvent('rerender'));
@@ -110,7 +117,8 @@ export function renderSettings(root) {
       <div class="kv"><span>名字 / 小名</span><span>${st.babyName ? esc(st.babyName) : '<span class="muted">未设置（显示「宝宝记录」）</span>'}</span></div>
       <div class="kv"><span>出生日期</span><span>${st.babyBirthday ? esc(cnDate(st.babyBirthday, true)) : '<span class="muted">未设置</span>'}</span></div>
       <div class="kv"><span>出生时间</span><span>${st.babyBirthTime ? esc(st.babyBirthTime) : '<span class="muted">未设置</span>'}</span></div>
-      <button class="btn block" id="btnBabyProfile" style="margin-top:10px">编辑名字和生日</button>
+      <div class="kv"><span>性别</span><span>${st.babySex === 'male' ? '男宝' : st.babySex === 'female' ? '女宝' : '<span class="muted">未设置</span>'}</span></div>
+      <button class="btn block" id="btnBabyProfile" style="margin-top:10px">编辑宝宝资料</button>
     </section>
 
     <section class="card">

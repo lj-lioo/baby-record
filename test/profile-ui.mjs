@@ -69,6 +69,7 @@ await check('弹层标题', (await page.locator('#sheet h3').innerText()) === '�
 await page.fill('#bp-name', '朝朝');
 await page.fill('#bp-bday', '2026-09-17');
 await page.fill('#bp-time', '13:42');
+await page.selectOption('#bp-sex', 'female');
 await page.click('#sheet [data-a=save]');
 await page.waitForTimeout(500);
 
@@ -83,6 +84,7 @@ await check('查看历史时头部显示当前日期', await page.locator('#care
 await page.locator('#care-next').click();
 await page.locator('#care-profile-edit').click();
 await check('喂养可编辑出生时间', await page.locator('#bp-time').inputValue() === '13:42');
+await check('性别可保存与编辑', await page.locator('#bp-sex').inputValue() === 'female');
 await page.locator('#sheet [data-a=cancel]').click();
 await page.setViewportSize({ width: 320, height: 740 });
 await check('小屏五格仍排在同一行', await page.locator('.care-day-totals > div').evaluateAll((tiles) =>
@@ -106,6 +108,7 @@ await check('设置页资料卡', await page.locator('#babyProfileCard').count()
 await check('设置显示名字', (await page.locator('#babyProfileCard').innerText()).includes('朝朝'));
 await check('设置显示生日', (await page.locator('#babyProfileCard').innerText()).includes('2026'));
 await check('设置显示出生时间', (await page.locator('#babyProfileCard').innerText()).includes('13:42'));
+await check('设置显示宝宝性别', (await page.locator('#babyProfileCard').innerText()).includes('女宝'));
 await check('页脚版本', (await page.locator('#appVer').innerText()).includes(`v${APP_V}`));
 await page.screenshot({ path: path.join(shotDir, '44-settings-baby-profile.png'), fullPage: false });
 

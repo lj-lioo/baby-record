@@ -11,6 +11,7 @@ import { closeSheet, confirmSheet, esc, lineIcon, openSheet, toast } from '../ui
 import { openCareVoice } from './care-voice.js';
 import { openCareImport } from './care-import.js';
 import { careTrend } from './care-trend.js';
+import { feedingAnalysis, renderFeedingAnalysis } from './care-analysis.js';
 import { alarmState, openAlarmBatchSheet, openAlarmSheet } from './actions.js';
 import { openBabyProfile } from './settings.js';
 
@@ -351,6 +352,7 @@ export function renderCare(root) {
   const report = summarizeCare(records, historical, date, isStats ? period : 1);
   const trend = isStats ? careTrend(report.daily, metric, STAT_LABELS[metric], report.daysWithValues[metric]
     ? report.totals[metric] / report.daysWithValues[metric] : null) : null;
+  const analysis = isStats ? renderFeedingAnalysis(feedingAnalysis(records, store.growth(), store.state.settings, currentCycle)) : '';
   const dateBadge = date === today ? '今天' : date === addDays(today, -1) ? '昨天' : '';
   const sleep = isStats ? '' : sleepCard(report.totals.sleepMinutes, sleepingNow, recent.wake, editable, onCurrentCycle);
   const nextChange = Math.min(atLocal(addDays(currentCycle, 1), FEEDING_DAY_START).getTime(), atLocal(addDays(today, 1)).getTime());
@@ -389,7 +391,7 @@ export function renderCare(root) {
       ${editable ? medicineCard(records, date, onCurrentCycle, scheduleDate, thursdayPlan) : ''}
       <section class="card"><div class="care-heading"><h2>${date === today ? '今天' : cnDate(date)}汇总</h2>
         <button type="button" class="care-link" aria-label="查看统计" data-care-section="stats">统计 ${lineIcon('r')}</button></div>${dailySummaryTiles(report.totals)}</section>
-      ${dailyLog(date, records, historical, editable)}` : renderStats(report, trend.html)}
+      ${dailyLog(date, records, historical, editable)}` : renderStats(report, trend.html) + analysis}
   </div>`;
   trend?.bind(root);
   refreshCareElapsed(root);

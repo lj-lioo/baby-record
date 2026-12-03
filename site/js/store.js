@@ -20,6 +20,7 @@ function defaults() {
       babyName: '',
       babyBirthday: '', // 宝宝生日 YYYY-MM-DD（用于一键生成疫苗计划）
       babyBirthTime: '', // 出生时刻 HH:mm，可留空
+      babySex: '', // 同龄生长参考所用的性别，可留空
       shortcutName: '宝宝闹钟',
       pushApi: '',       // 为空时使用 config.js 中的默认推送服务地址
       videoMaxMB: 200,   // v1.10.0 单个视频大小上限（本机设置）
@@ -52,6 +53,7 @@ function migrate(data) {
   // 注意：这里在模块加载时（state 还没赋值）就会运行，只能用传进来的 data，不能访问 state
   const bday = out.settings.babyBirthday;
   out.settings.babyBirthTime = bday ? validHm(out.settings.babyBirthTime) : '';
+  out.settings.babySex = validBabySex(out.settings.babySex);
   out.events = (out.events || []).map((e) => normalizeEvent(fillWindow(e, bday)));
   out.photos = (out.photos || []).map(normalizePhoto);
   out.growth = (out.growth || []).map(normalizeGrowth);
@@ -157,6 +159,7 @@ export function normalizeMed(m) {
 
 function validYmd(s) { return /^\d{4}-\d{2}-\d{2}$/.test(s || '') ? s : ''; }
 function validHm(s) { return /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(s || '') ? s : ''; }
+function validBabySex(s) { return s === 'male' || s === 'female' ? s : ''; }
 function bdayNow() { try { return state?.settings?.babyBirthday || ''; } catch (e) { return ''; } } // 加载期间 state 尚未赋值时也安全
 
 function persist() {
@@ -435,8 +438,9 @@ export const store = {
     if ('babyBirthTime' in patch || birthday !== state.settings.babyBirthday) {
       patch = { ...patch, babyBirthTime: birthday ? validHm(patch.babyBirthTime) : '' };
     }
+    if ('babySex' in patch) patch = { ...patch, babySex: validBabySex(patch.babySex) };
     // 宝宝资料变化时记录修改时间，供云同步合并
-    if (('babyName' in patch || 'babyBirthday' in patch || 'babyBirthTime' in patch) && !('profileUpdatedAt' in patch)) {
+    if (['babyName', 'babyBirthday', 'babyBirthTime', 'babySex'].some((key) => key in patch) && !('profileUpdatedAt' in patch)) {
       patch = { ...patch, profileUpdatedAt: Math.max(Date.now(), state.settings.profileUpdatedAt + 1) };
     }
     state.settings = { ...state.settings, ...patch }; save();
@@ -478,7 +482,8 @@ export const store = {
       const babyBirthday = profile.babyBirthday || '';
       const previousTime = babyBirthday === state.settings.babyBirthday ? state.settings.babyBirthTime : '';
       const babyBirthTime = babyBirthday ? validHm(profile.babyBirthTime ?? previousTime) : '';
-      state.settings = { ...state.settings, babyName: profile.babyName || '', babyBirthday, babyBirthTime, profileUpdatedAt: profile.updatedAt };
+      const babySex = validBabySex(profile.babySex ?? state.settings.babySex);
+      state.settings = { ...state.settings, babyName: profile.babyName || '', babyBirthday, babyBirthTime, babySex, profileUpdatedAt: profile.updatedAt };
     }
     save();
   },

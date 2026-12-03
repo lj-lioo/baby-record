@@ -201,7 +201,8 @@ function addToGroup(groups, key, date, amount) {
 }
 
 export function summarizeCare(records, legacyDoses, lastDay, days) {
-  const daily = Array.from({ length: days }, (_, i) => emptyDay(addDays(lastDay, i + 1 - days)));
+  const dates = Array.isArray(days) ? days : Array.from({ length: days }, (_, i) => addDays(lastDay, i + 1 - days));
+  const daily = dates.map(emptyDay);
   const byDate = new Map(daily.map((day) => [day.date, day]));
   const totals = emptyDay(lastDay);
   const names = new Map();

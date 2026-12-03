@@ -411,6 +411,23 @@ button.care-row { cursor: pointer; }
 .care-breakdown summary::-webkit-details-marker { display: none; }
 .care-breakdown[open] summary svg { transform: rotate(90deg); }
 .care-stats > p.care-caption { text-align: center; margin: 12px 0 0; }
+.care-analysis h2 { font-size: 18px; margin: 0 0 5px; }
+.care-analysis h3 { margin: 18px 0 6px; font-size: 15px; }
+.care-analysis p { margin: 0 0 8px; }
+.care-analysis-averages { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.care-analysis-averages > div { display: grid; align-content: start; gap: 4px; padding: 10px; border-radius: 13px; background: var(--tile); }
+.care-analysis-averages span, .care-analysis-averages small, .care-analysis-growth small { font-size: 12px; color: var(--ink2); }
+.care-analysis-averages strong { font-size: 17px; color: var(--brand-d); }
+.care-analysis-table { width: 100%; border-collapse: collapse; margin: 0 0 8px; font-size: clamp(11px, 3.25vw, 13px); font-variant-numeric: tabular-nums; }
+.care-analysis-table th, .care-analysis-table td { padding: 7px 3px; border-bottom: 1px solid var(--line); text-align: right; }
+.care-analysis-table th:first-child { text-align: left; }
+.care-analysis-table thead th { color: var(--ink2); font-weight: 600; }
+.care-analysis-table tbody th { font-weight: 500; }
+.care-analysis-table td small { display: block; color: var(--ink2); }
+.care-analysis-growth { list-style: none; padding: 0; margin: 0 0 8px; }
+.care-analysis-growth li { padding: 7px 0; border-top: 1px solid var(--line); }
+.care-analysis-growth small { display: block; }
+.care-analysis p.care-analysis-note { margin-top: 12px; }
 @media (max-width: 385px) {
   .care-page .card { padding-inline: 13px; }
   .care-state-tile, .care-quick-grid > button, .care-stat-tile { padding-inline: 9px; }

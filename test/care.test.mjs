@@ -6,8 +6,53 @@ import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import { pathToFileURL } from 'node:url';
 import { normalizeCare, sleepOnDay, summarizeCare, validateCare } from '../site/js/care.js';
+import { feedingAnalysis } from '../site/js/views/care-analysis.js';
 import { newSyncKey } from '../site/js/sync-core.js';
 import worker from '../sync/worker/src/index.js';
+
+test('喂养周报按周五的完整周期更新，计算指标实际记录天数并复用实测资料', () => {
+  const bottle = (date, ml, time = '09:00') => ({ kind: 'bottle', date, time, ml });
+  const records = [
+    bottle('2026-11-12', 50), bottle('2026-11-26', 80), bottle('2026-11-27', 90),
+    bottle('2026-12-04', 110, '07:59'), bottle('2026-12-04', 400, '08:00'),
+    { kind: 'nursing', date: '2026-12-03', time: '12:00', ml: 24.5 },
+    { kind: 'urine', date: '2026-12-01', time: '16:00' },
+    { ...bottle('2026-12-02', 800), deleted: true },
+  ];
+  const growth = [
+    { date: '2026-12-05', weight: 20, updatedAt: 10 },
+    { date: '2026-12-01', weight: 5.53, updatedAt: 8 },
+    { date: '2026-12-01', weight: 5.50, updatedAt: 7 },
+    { date: '2026-11-17', weight: 5.13, height: 57.2, updatedAt: 5 },
+  ];
+  const profile = { babyBirthday: '2026-09-17', babySex: 'female' };
+  assert.equal(feedingAnalysis(records, growth, profile, '2026-12-03').last, '2026-11-26');
+  const report = feedingAnalysis(records, growth, profile, '2026-12-04');
+  assert.equal(report.start, '2026-11-27');
+  assert.equal(report.last, '2026-12-03');
+  assert.equal(report.next, '2026-12-11');
+  assert.equal(report.age, '2个月17天');
+  assert.equal(report.sex, '女宝');
+  assert.equal(report.firstRecorded, '2026-11-12');
+  assert.equal(report.feedingDays, 2);
+  assert.equal(report.mixedDays, 1);
+  assert.equal(report.nursingMl, 24.5);
+  assert.deepEqual(report.recent.map(({ date, bottleMl, urine }) => [date, bottleMl, urine]),
+    [['2026-12-01', 0, 1], ['2026-12-02', 0, 0], ['2026-12-03', 110, 0]]);
+  const metric = report.metrics.find((entry) => entry.key === 'bottleMl');
+  assert.equal(metric.total, 200);
+  assert.equal(metric.cumulative, 330);
+  assert.deepEqual(metric.daily, { count: 2, value: 100 });
+  assert.deepEqual(metric.previous, { count: 1, value: 80 });
+  assert.equal(report.weight.value, 5.53);
+  assert.equal(report.weight.days, 14);
+  assert.equal(report.height.value, 57.2);
+  assert.ok(report.reference > 5.4 && report.reference < 5.6);
+  assert.ok(feedingAnalysis(records, growth, { ...profile, babySex: 'male' }, '2026-12-04').reference > report.reference);
+  assert.equal(feedingAnalysis(records, growth, {}, '2026-12-04').reference, null);
+  assert.deepEqual(feedingAnalysis(records, growth, profile, '2026-12-10'), report);
+  assert.equal(feedingAnalysis(records, growth, profile, '2026-12-11').metrics.find((entry) => entry.key === 'bottleMl').total, 400);
+});
 
 test('实测奶量和用药分开统计，日期范围两端都包含', () => {
   const base = { kind: 'bottle', date: '2024-02-29', time: '15:30', ml: 80.5 };
@@ -174,7 +219,7 @@ test('原 Worker 可用原配对协议同步照护记录，重复拉取和旧备
     };
   }
   const a = await phone('a', history);
-  a.store.updateSettings({ babyName: '演示宝宝', babyBirthday: '2024-02-29', babyBirthTime: '13:42' });
+  a.store.updateSettings({ babyName: '演示宝宝', babyBirthday: '2024-02-29', babyBirthTime: '13:42', babySex: 'female' });
   const first = a.store.upsertCare({ date: '2024-03-01', time: '09:30', kind: 'bottle', ml: 92.5, milk: 'breast', note: '示例备注' });
   const removedDuringUpload = a.store.upsertCare({ date: '2024-03-01', time: '10:00', kind: 'stool' });
   beforeDelivery = ({ changes }) => {
@@ -188,8 +233,10 @@ test('原 Worker 可用原配对协议同步照护记录，重复拉取和旧备
   const b = await phone('b', { events: [] });
   await b.run();
   assert.equal(b.store.state.settings.babyBirthTime, '13:42');
+  assert.equal(b.store.state.settings.babySex, 'female');
   b.store.applyRemote({ profile: { babyName: '演示宝宝', babyBirthday: '2024-02-29', updatedAt: Date.now() } });
   assert.equal(b.store.state.settings.babyBirthTime, '13:42');
+  assert.equal(b.store.state.settings.babySex, 'female');
   const originalBackup = JSON.parse(a.store.exportJSON()).data;
   assert.equal(b.store.events()[0].id, 'history-event');
   assert.equal(b.store.events()[0].done, true);

@@ -64,7 +64,7 @@ export function disableSync() { meta.enabled = false; saveMeta(); emit(); }
 // 宝宝资料的修改时间；旧版本存下的生日没有时间 → 视为 1（会上传，但任何真正的修改都比它新）
 function profileTime() {
   const st = store.state.settings;
-  return st.profileUpdatedAt || (st.babyBirthday || st.babyName ? 1 : 0);
+  return st.profileUpdatedAt || (st.babyBirthday || st.babyName || st.babySex ? 1 : 0);
 }
 
 // 本机需要上传的变更
@@ -145,7 +145,7 @@ async function collectChanges(enc) {
   if (pt && meta.acked[core.PROFILE_ID] !== pt) {
     changes.push({ id: core.PROFILE_ID, updatedAt: pt, deleted: false,
       data: await core.seal(enc, core.PROFILE_ID, pt, { type: 'profile', profile: {
-        babyName: st.babyName, babyBirthday: st.babyBirthday, babyBirthTime: st.babyBirthTime,
+        babyName: st.babyName, babyBirthday: st.babyBirthday, babyBirthTime: st.babyBirthTime, babySex: st.babySex,
       } }) });
   }
   return changes;

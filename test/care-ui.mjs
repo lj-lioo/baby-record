@@ -753,6 +753,55 @@ test('手机喂养页支持喂奶切换、分别补记大小便、快捷用药�
     }
   });
 
+  await t.test('喂养分析在趋势下方，周五早八点换周且可以离线打开', async () => {
+    const weeklyContext = await browser.newContext({
+      viewport: { width: 320, height: 740 }, isMobile: true, hasTouch: true, timezoneId: 'Asia/Shanghai',
+    });
+    try {
+      await weeklyContext.addInitScript(() => {
+        if (localStorage.getItem('babyrecord.v1')) return;
+        localStorage.setItem('babyrecord.v1', JSON.stringify({
+          settings: { memberRole: '爸爸', babyName: '示例宝宝', babyBirthday: '2026-09-17', babySex: 'female' },
+          growth: [{ id: 'g-1', date: '2026-12-01', weight: 5.53, height: 57.2, updatedAt: 1 }],
+          care: [
+            { id: 'old-week', kind: 'bottle', date: '2026-11-26', time: '09:00', ml: 80, updatedAt: 1 },
+            { id: 'night-bottle', kind: 'bottle', date: '2026-12-04', time: '07:58', ml: 110, updatedAt: 1 },
+            { id: 'new-week', kind: 'bottle', date: '2026-12-04', time: '08:00', ml: 400, updatedAt: 1 },
+          ],
+        }));
+      });
+      const weekly = await weeklyContext.newPage();
+      await weekly.clock.install({ time: new Date('2026-12-04T07:57:00+08:00') });
+      await weekly.clock.pauseAt(new Date('2026-12-04T07:59:00+08:00'));
+      await weekly.goto(base + '/#/care');
+      await weekly.getByRole('button', { name: '统计', exact: true }).click();
+      const analysis = weekly.locator('.care-trend-card + .care-analysis');
+      assert.match(await analysis.innerText(), /11月26日 · 下次 12月4日 08:00/);
+      await weekly.clock.fastForward(60_000);
+      const text = await analysis.innerText();
+      assert.match(text, /12月3日 · 下次 12月11日 08:00/);
+      assert.match(text, /110 mL\/天/);
+      assert.match(text, /190 mL/);
+      assert.doesNotMatch(text, /400 mL/);
+      assert.match(text, /57\.2 cm.*实测/);
+      assert.match(text, /女宝/);
+      assert.match(text, /同龄体重中位数/);
+      assert.equal(await analysis.getByRole('table').first().getByRole('row').count(), 4);
+      await weekly.getByRole('button', { name: '前一天' }).click();
+      await weekly.getByRole('button', { name: '30天' }).click();
+      assert.equal(await analysis.innerText(), text);
+      assert.equal(await weekly.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+      await weekly.evaluate(async () => { await navigator.serviceWorker.ready; });
+      await weekly.waitForFunction(() => !!navigator.serviceWorker.controller);
+      await weeklyContext.setOffline(true);
+      await weekly.reload();
+      await weekly.getByRole('button', { name: '统计', exact: true }).click();
+      assert.equal(await analysis.innerText(), text);
+    } finally {
+      await weeklyContext.close();
+    }
+  });
+
   await t.test('凌晨记录归到前一周期，08:00 自动切换并支持次日补记', async () => {
     const nightContext = await browser.newContext({ timezoneId: 'Asia/Shanghai' });
     try {
