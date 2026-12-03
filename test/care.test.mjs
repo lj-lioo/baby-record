@@ -10,13 +10,18 @@ import { feedingAnalysis } from '../site/js/views/care-analysis.js';
 import { newSyncKey } from '../site/js/sync-core.js';
 import worker from '../sync/worker/src/index.js';
 
-test('喂养周报按周五的完整周期更新，计算指标实际记录天数并复用实测资料', () => {
-  const bottle = (date, ml, time = '09:00') => ({ kind: 'bottle', date, time, ml });
+test('健康评估按周五早八点换周，按中国标准对照已有数据且保留未知量', () => {
+  const bottle = (date, ml, time = '09:00') => ({ kind: 'bottle', date, time, ml, milk: 'formula' });
   const records = [
-    bottle('2026-11-12', 50), bottle('2026-11-26', 80), bottle('2026-11-27', 90),
-    bottle('2026-12-04', 110, '07:59'), bottle('2026-12-04', 400, '08:00'),
-    { kind: 'nursing', date: '2026-12-03', time: '12:00', ml: 24.5 },
-    { kind: 'urine', date: '2026-12-01', time: '16:00' },
+    bottle('2026-11-26', 80), bottle('2026-11-27', 90), bottle('2026-12-04', 110, '07:59'),
+    bottle('2026-12-04', 400, '08:00'),
+    { kind: 'nursing', date: '2026-12-03', time: '12:00', ml: null },
+    ...Array.from({ length: 6 }, () => ({ kind: 'urine', date: '2026-12-01', time: '16:00' })),
+    { kind: 'stool', date: '2026-12-01', time: '16:00', stool: 'soft' },
+    { kind: 'stool', date: '2026-12-02', time: '16:00', stool: 'loose' },
+    { kind: 'dose', date: '2026-12-02', time: '08:00', name: '维生素AD' },
+    { kind: 'dose', date: '2026-12-02', time: '19:00', name: '维生素D3' },
+    { kind: 'dose', date: '2026-12-03', time: '19:00', name: '益生菌', deleted: true },
     { ...bottle('2026-12-02', 800), deleted: true },
   ];
   const growth = [
@@ -26,32 +31,32 @@ test('喂养周报按周五的完整周期更新，计算指标实际记录天�
     { date: '2026-11-17', weight: 5.13, height: 57.2, updatedAt: 5 },
   ];
   const profile = { babyBirthday: '2026-09-17', babySex: 'female' };
+  const legacy = [{ date: '2026-12-03', title: '维生素K1' }, { date: '2026-12-04', title: '维生素K1' }];
   assert.equal(feedingAnalysis(records, growth, profile, '2026-12-03').last, '2026-11-26');
-  const report = feedingAnalysis(records, growth, profile, '2026-12-04');
+  const report = feedingAnalysis(records, growth, profile, '2026-12-04', legacy);
   assert.equal(report.start, '2026-11-27');
   assert.equal(report.last, '2026-12-03');
   assert.equal(report.next, '2026-12-11');
   assert.equal(report.age, '2个月17天');
   assert.equal(report.sex, '女宝');
-  assert.equal(report.firstRecorded, '2026-11-12');
-  assert.equal(report.feedingDays, 2);
-  assert.equal(report.mixedDays, 1);
-  assert.equal(report.nursingMl, 24.5);
-  assert.deepEqual(report.recent.map(({ date, bottleMl, urine }) => [date, bottleMl, urine]),
-    [['2026-12-01', 0, 1], ['2026-12-02', 0, 0], ['2026-12-03', 110, 0]]);
-  const metric = report.metrics.find((entry) => entry.key === 'bottleMl');
-  assert.equal(metric.total, 200);
-  assert.equal(metric.cumulative, 330);
-  assert.deepEqual(metric.daily, { count: 2, value: 100 });
-  assert.deepEqual(metric.previous, { count: 1, value: 80 });
+  const [milk, diapers, measurements, supplements] = report.sections;
+  assert.equal(milk.result, '总摄入量暂无法判断');
+  assert.match(milk.observations.join(''), /瓶喂日均 100 mL\/天（2 天），平均每瓶 100 mL/);
+  assert.match(milk.observations.join(''), /500–750 mL.*120 mL|120 mL.*500–750 mL/);
+  assert.match(diapers.observations[0], /1 天记到至少 6 次/);
+  assert.match(diapers.observations[1], /软便或成形 1 条、偏硬 0 条、稀便 1 条/);
   assert.equal(report.weight.value, 5.53);
   assert.equal(report.weight.days, 14);
-  assert.equal(report.height.value, 57.2);
-  assert.ok(report.reference > 5.4 && report.reference < 5.6);
-  assert.ok(feedingAnalysis(records, growth, { ...profile, babySex: 'male' }, '2026-12-04').reference > report.reference);
-  assert.equal(feedingAnalysis(records, growth, {}, '2026-12-04').reference, null);
-  assert.deepEqual(feedingAnalysis(records, growth, profile, '2026-12-10'), report);
-  assert.equal(feedingAnalysis(records, growth, profile, '2026-12-11').metrics.find((entry) => entry.key === 'bottleMl').total, 400);
+  assert.deepEqual(report.weight.range, [4.3, 6.7]);
+  assert.deepEqual(report.height.range, [53.5, 61.9]);
+  assert.match(measurements.observations.join(''), /11月17日同次实测.*4.4–5.6 kg/);
+  assert.deepEqual(feedingAnalysis(records, growth, { ...profile, babySex: 'male' }, '2026-12-04').weight.range, [4.6, 7.2]);
+  assert.equal(feedingAnalysis(records, growth, {}, '2026-12-04').weight.range, null);
+  assert.equal(supplements.result, '优先核对 AD 和 D 的重复成分');
+  assert.match(supplements.observations[0], /维生素K1（旧用药或日程完成 1 条）/);
+  assert.doesNotMatch(supplements.observations[0], /益生菌/);
+  assert.deepEqual(feedingAnalysis(records, growth, profile, '2026-12-10', legacy), report);
+  assert.match(feedingAnalysis(records, growth, profile, '2026-12-11').sections[0].observations[0], /400 mL/);
 });
 
 test('实测奶量和用药分开统计，日期范围两端都包含', () => {

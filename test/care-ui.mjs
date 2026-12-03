@@ -753,7 +753,7 @@ test('手机喂养页支持喂奶切换、分别补记大小便、快捷用药�
     }
   });
 
-  await t.test('喂养分析在趋势下方，周五早八点换周且可以离线打开', async () => {
+  await t.test('健康评估报告在趋势下方，周五早八点换周且可以离线打开', async () => {
     const weeklyContext = await browser.newContext({
       viewport: { width: 320, height: 740 }, isMobile: true, hasTouch: true, timezoneId: 'Asia/Shanghai',
     });
@@ -781,12 +781,17 @@ test('手机喂养页支持喂奶切换、分别补记大小便、快捷用药�
       const text = await analysis.innerText();
       assert.match(text, /12月3日 · 下次 12月11日 08:00/);
       assert.match(text, /110 mL\/天/);
-      assert.match(text, /190 mL/);
+      assert.match(text, /健康评估报告/);
+      assert.match(text, /120 mL\/次/);
       assert.doesNotMatch(text, /400 mL/);
       assert.match(text, /57\.2 cm.*实测/);
       assert.match(text, /女宝/);
-      assert.match(text, /同龄体重中位数/);
-      assert.equal(await analysis.getByRole('table').first().getByRole('row').count(), 4);
+      assert.match(text, /4.3–6.7 kg/);
+      assert.equal(await analysis.locator('.care-assessment').count(), 4);
+      const sources = analysis.locator('.care-assessment-sources').nth(2);
+      await sources.locator('summary').click();
+      await sources.getByRole('link', { name: /7岁以下儿童生长标准/ }).waitFor();
+      await sources.locator('summary').click();
       await weekly.getByRole('button', { name: '前一天' }).click();
       await weekly.getByRole('button', { name: '30天' }).click();
       assert.equal(await analysis.innerText(), text);
