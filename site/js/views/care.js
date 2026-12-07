@@ -24,6 +24,9 @@ const DAILY_VOLUME = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 1 }
 const FEED_CHOICES = { nursing: '母乳', bottle: '瓶喂' };
 const CARE_ICONS = { feed: 'bottle', nursing: 'drop', bottle: 'bottle', bottleMl: 'bottle', stool: 'poop', urine: 'drop', sleep: 'moon', sleepMinutes: 'moon', dose: 'pill' };
 const CARE_TONES = { feed: 'milk', nursing: 'milk', bottle: 'formula', bottleMl: 'formula', stool: 'poop', urine: 'pee', sleep: 'sleep', sleepMinutes: 'sleep', dose: 'med' };
+const DIAPER_REMINDER_AFTER = 3 * 60 * 60 * 1000;
+const DIAPER_REMINDER_REPEAT = 30 * 60 * 1000;
+const DIAPER_REMINDER_KEY = 'babyrecord.diaperAcknowledgment';
 
 function careIcon(kind) {
   return `<span class="care-icon" data-tone="${CARE_TONES[kind] || 'med'}">${lineIcon(CARE_ICONS[kind] || 'pill')}</span>`;
@@ -44,6 +47,11 @@ let metric = 'bottleMl';
 let undoRecords = [];
 let cycleRefresh;
 let elapsedRefresh;
+let diaperRefresh;
+let diaperPromptSince;
+let diaperAcknowledgment;
+try { diaperAcknowledgment = JSON.parse(localStorage.getItem(DIAPER_REMINDER_KEY)); }
+catch { /* 本机存储不可用时，继续使用当前页面的计时 */ }
 
 function oldDoseEntries(records) {
   const entries = new Map();
@@ -105,6 +113,45 @@ function refreshCareElapsed(root) {
     elapsedRefresh = setTimeout(tick, 60000 - now % 60000);
   };
   tick();
+}
+
+function openCareReminder(kind, title, action, acknowledge = closeSheet) {
+  const heading = `care-${kind}-reminder`;
+  const button = `care-${kind}-ack`;
+  openSheet(`<h3 id="${heading}" class="care-reminder-title">${esc(title)}</h3>
+    <button type="button" class="btn block" id="${button}">${esc(action)}</button>`, (panel) => {
+    const confirm = panel.querySelector('#' + button);
+    confirm.onclick = acknowledge;
+    confirm.focus();
+  }, undefined, { dismissible: false, labelledBy: heading });
+}
+
+function refreshDiaperReminder(root) {
+  clearTimeout(diaperRefresh);
+  const clock = root.querySelector('.care-quick [data-care-kind="urine"] [data-care-since]');
+  const since = Number(clock?.dataset.careSince);
+  if (document.getElementById('care-diaper-reminder') && since !== diaperPromptSince) closeSheet();
+  if (!clock) return;
+
+  const check = () => {
+    if (!clock.isConnected || document.hidden || document.getElementById('care-diaper-reminder')) return;
+    const acknowledgedAt = diaperAcknowledgment?.since === since ? diaperAcknowledgment.at : 0;
+    const delay = Math.max(since + DIAPER_REMINDER_AFTER, acknowledgedAt + DIAPER_REMINDER_REPEAT) - Date.now();
+    if (delay > 0 || document.querySelector('#sheet:not([hidden]), #alarm:not([hidden])')) {
+      diaperRefresh = setTimeout(check, delay > 0 ? delay : 1000);
+      return;
+    }
+    diaperPromptSince = since;
+    openCareReminder('diaper', '该换尿布了', '现在就去换', () => {
+      diaperAcknowledgment = { since, at: Date.now() };
+      try { localStorage.setItem(DIAPER_REMINDER_KEY, JSON.stringify(diaperAcknowledgment)); }
+      catch { /* 当前页面仍会按确认时间继续计时 */ }
+      closeSheet();
+      refreshDiaperReminder(root);
+    });
+  };
+  // 让保存记录等同步操作先完成，再检查是否有其他弹窗占用。
+  queueMicrotask(check);
 }
 
 function quickTile(kind, label, recent, onCurrentCycle, cycle) {
@@ -396,6 +443,7 @@ export function renderCare(root) {
   </div>`;
   trend?.bind(root);
   refreshCareElapsed(root);
+  refreshDiaperReminder(root);
   const profile = root.querySelector('#care-profile-edit');
   if (profile) profile.onclick = () => openBabyProfile();
 
@@ -652,12 +700,7 @@ function openEditor(kind, cycle, existing, onSaved, { sleepAction = '', doseName
       closeSheet();
       onSaved(saved);
       if (saved.some((record) => record.kind === 'nursing')) {
-        openSheet(`<h3 id="care-nursing-reminder">记得抹乳头膏哦！</h3>
-          <button type="button" class="btn block" id="care-nursing-ack">现在去抹！</button>`, (panel) => {
-          const acknowledge = panel.querySelector('#care-nursing-ack');
-          acknowledge.onclick = closeSheet;
-          acknowledge.focus();
-        }, undefined, { dismissible: false, labelledBy: 'care-nursing-reminder' });
+        openCareReminder('nursing', '记得抹乳头膏哦！', '现在去抹！');
       } else {
         toast('已保存');
       }

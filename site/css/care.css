@@ -248,7 +248,7 @@ button.care-row { cursor: pointer; }
   max-height: min(33vh, calc(var(--care-viewport-height, 100vh) / 3));
 }
 
-.sheet:has(> #care-nursing-reminder) {
+.sheet:has(> .care-reminder-title) {
   --reminder-gutter: max(24px, var(--sal), var(--sar));
   inset: 0;
   width: min(360px, calc(100% - 2 * var(--reminder-gutter)));
@@ -262,7 +262,7 @@ button.care-row { cursor: pointer; }
   box-shadow: 0 16px 45px rgba(30, 40, 38, .2);
   animation: care-nursing-pop 320ms cubic-bezier(.2, .75, .3, 1) both;
 }
-.sheet > #care-nursing-reminder { margin-bottom: 18px; }
+.sheet > .care-reminder-title { margin-bottom: 18px; }
 
 @keyframes care-nursing-pop {
   from { opacity: 0; transform: scale(.92); }
@@ -270,7 +270,7 @@ button.care-row { cursor: pointer; }
   to { opacity: 1; transform: scale(1); }
 }
 @media (prefers-reduced-motion: reduce) {
-  .sheet:has(> #care-nursing-reminder) { animation: none; }
+  .sheet:has(> .care-reminder-title) { animation: none; }
 }
 
 /* 晨雾微光 · 喂养 */ 

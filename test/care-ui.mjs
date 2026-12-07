@@ -7,6 +7,8 @@ import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
 
 const nursingReminder = (page) => page.getByRole('dialog', { name: '记得抹乳头膏哦！', exact: true });
+const diaperReminder = (page) => page.getByRole('dialog', { name: '该换尿布了', exact: true });
+const acknowledgeDiaper = (page) => diaperReminder(page).getByRole('button', { name: '现在就去换', exact: true }).click();
 async function acknowledgeNursing(page) {
   const reminder = nursingReminder(page);
   await reminder.getByRole('button', { name: '现在去抹！', exact: true }).click();
@@ -197,7 +199,9 @@ test('手机喂养页支持喂奶切换、分别补记大小便、快捷用药�
   assert.equal(await page.locator('#care-day').inputValue(), '2024-02-29');
   assert.equal(await timeline.getByRole('button', { name: /08:40.*小便/ }).count(), 1);
   assert.equal(await timeline.getByRole('button', { name: /大便/ }).count(), 0);
+  assert.equal(await diaperReminder(page).isVisible(), false);
   await page.getByRole('button', { name: '今天', exact: true }).click();
+  await acknowledgeDiaper(page);
 
   const readStore = () => page.evaluate(() => JSON.parse(localStorage.getItem('babyrecord.v1')));
   const medicineNames = ['维生素AD', '益生菌', '维生素K1'];
@@ -608,6 +612,7 @@ test('手机喂养页支持喂奶切换、分别补记大小便、快捷用药�
         const { store } = await import('/js/store.js');
         store.addCare(['nursing', 'stool', 'urine'].map((kind) => ({ kind, date: '2026-01-31', time: '08:31' })));
       });
+      await acknowledgeDiaper(sleepPage);
       const labels = sleepPage.locator('.care-quick-elapsed');
       assert.deepEqual(await labels.allTextContents(), ['23 小时 59 分', '23 小时 59 分', '23 小时 59 分']);
       assert.ok(await labels.evaluateAll((nodes) => nodes.every((node) =>
@@ -818,6 +823,64 @@ test('手机喂养页支持喂奶切换、分别补记大小便、快捷用药�
     }
   });
 
+  await t.test('小便满三小时提醒，确认后半小时再提醒，重新记录则重置', async () => {
+    const diaperContext = await browser.newContext({
+      viewport: { width: 390, height: 844 }, isMobile: true, timezoneId: 'Asia/Shanghai',
+    });
+    try {
+      await diaperContext.addInitScript(() => {
+        if (localStorage.getItem('babyrecord.v1')) return;
+        localStorage.setItem('babyrecord.v1', JSON.stringify({
+          settings: { memberRole: '爸爸' },
+          care: [{ id: 'first-urine', kind: 'urine', date: '2026-12-07', time: '09:00', updatedAt: 1 }],
+        }));
+      });
+      const diaper = await diaperContext.newPage();
+      await diaper.clock.install({ time: new Date('2026-12-07T11:58:00+08:00') });
+      await diaper.clock.pauseAt(new Date('2026-12-07T11:59:59+08:00'));
+      await diaper.goto(base + '/#/care');
+      const reminder = diaperReminder(diaper);
+      assert.equal(await reminder.isVisible(), false);
+      await diaper.getByRole('button', { name: '统计', exact: true }).click();
+      await diaper.clock.runFor(1000);
+      assert.equal(await reminder.isVisible(), false);
+      await diaper.getByRole('button', { name: '记录', exact: true }).click();
+      await reminder.waitFor();
+      assert.equal(await reminder.evaluate((panel) => getComputedStyle(panel).animationName), 'care-nursing-pop');
+      await acknowledgeDiaper(diaper);
+
+      await diaper.clock.fastForward(30 * 60 * 1000 - 1000);
+      assert.equal(await reminder.isVisible(), false);
+      await diaper.reload();
+      await diaper.locator('.care-quick-grid').waitFor();
+      assert.equal(await reminder.isVisible(), false);
+      await diaper.clock.runFor(1000);
+      await acknowledgeDiaper(diaper);
+
+      await diaper.getByRole('button', { name: '大便', exact: true }).click();
+      await diaper.clock.fastForward(30 * 60 * 1000);
+      assert.equal(await reminder.isVisible(), false);
+      assert.equal(await diaper.locator('#care-form').isVisible(), true);
+      await diaper.locator('#care-cancel').click();
+      await diaper.clock.runFor(1000);
+      await acknowledgeDiaper(diaper);
+      await diaper.getByRole('button', { name: '小便', exact: true }).click();
+      await diaper.getByRole('button', { name: '确认记录', exact: true }).click();
+      assert.equal(await diaper.locator('[data-care-kind="urine"] .care-quick-elapsed').innerText(), '0 分');
+      await diaper.clock.fastForward((3 * 60 * 60 - 2) * 1000);
+      assert.equal(await reminder.isVisible(), false);
+      await diaper.clock.runFor(1000);
+      await reminder.waitFor();
+      await diaper.evaluate(async () => {
+        const { store } = await import('/js/store.js');
+        store.addCare([{ kind: 'urine', date: '2026-12-07', time: '16:00' }]);
+      });
+      await reminder.waitFor({ state: 'hidden' });
+    } finally {
+      await diaperContext.close();
+    }
+  });
+
   await t.test('凌晨记录归到前一周期，08:00 自动切换并支持次日补记', async () => {
     const nightContext = await browser.newContext({ timezoneId: 'Asia/Shanghai' });
     try {
@@ -841,6 +904,7 @@ test('手机喂养页支持喂奶切换、分别补记大小便、快捷用药�
       const nightDay = night.locator('#care-day');
       const nightLog = night.locator('.care-timeline');
       await night.getByRole('heading', { name: '1月31日汇总', exact: true }).waitFor();
+      await acknowledgeDiaper(night);
       assert.equal(await nightDay.inputValue(), '2026-01-31');
       assert.equal(await nightDay.getAttribute('max'), '2026-01-31');
       assert.equal(await night.getByRole('button', { name: '后一天' }).isDisabled(), true);
@@ -874,6 +938,7 @@ test('手机喂养页支持喂奶切换、分别补记大小便、快捷用药�
       assert.deepEqual(await cycleRow.getByRole('cell').allTextContents(), ['3', '110 mL', '1', '1', '—', '1']);
 
       await night.getByRole('button', { name: '记录', exact: true }).click();
+      await acknowledgeDiaper(night);
       assert.equal(await nightDay.inputValue(), '2026-02-01');
       assert.equal(await nightLog.getByRole('button', { name: /次日/ }).count(), 0);
 
