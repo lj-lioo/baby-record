@@ -368,11 +368,9 @@ export const store = {
   },
   getEvent(id) { return state.events.find((e) => e.id === id); },
   upsertEvent(ev) {
-    const e = normalizeEvent(fillWindow({ ...ev, updatedAt: Date.now() }, bdayNow()));
-    const i = state.events.findIndex((x) => x.id === e.id);
-    if (i >= 0) state.events[i] = e; else state.events.push(e);
-    save();
-    return e;
+    const id = ev.id || uid();
+    this.upsertEvents([{ ...ev, id }]);
+    return this.getEvent(id);
   },
   // 批量添加（只保存/刷新一次）；已存在相同 scheduleId 的跳过，返回实际添加的事项
   addEvents(list) {
@@ -391,16 +389,21 @@ export const store = {
   upsertEvents(list) {
     if (!list.length) return;
     const before = state.events;
+    const snoozes = state.snoozes;
+    const moved = new Set();
     const next = [...before];
     for (const ev of list) {
       const i = next.findIndex((x) => x.id === ev.id);
       const updatedAt = Math.max(Date.now(), (next[i]?.updatedAt || 0) + 1);
       const e = normalizeEvent(fillWindow({ ...ev, updatedAt }, bdayNow()));
+      if (i >= 0 && next[i].date !== e.date) moved.add(e.id);
       if (i >= 0) next[i] = e; else next.push(e);
     }
     state.events = next;
+    // 改期后旧日程的「稍后提醒」失效，不能继续按旧日期弹出。
+    if (moved.size) state.snoozes = snoozes.filter((s) => !moved.has(s.eventId));
     try { save(); }
-    catch (error) { state.events = before; throw error; }
+    catch (error) { state.events = before; state.snoozes = snoozes; throw error; }
   },
   // v1.7.0：批量删除（把自费疫苗系列移出计划），云同步会发删除标记
   deleteEvents(ids) {
@@ -450,13 +453,15 @@ export const store = {
     if (!upserts.length && !deletes.length && !photosUpserts.length && !photosDeletes.length && !growthUpserts.length && !growthDeletes.length && !medsUpserts.length && !medsDeletes.length && !profile) return;
     const del = new Set(deletes);
     state.events = state.events.filter((e) => !del.has(e.id));
-    state.snoozes = state.snoozes.filter((x) => !del.has(x.eventId));
+    const clearSnoozes = new Set(del);
     const bday = profile?.babyBirthday || bdayNow();
     for (const ev of upserts) {
       const e = normalizeEvent(fillWindow(ev, bday)); // 旧版本同步来的事项没有窗口字段：本机按 scheduleId 补上（不改 updatedAt）
       const i = state.events.findIndex((x) => x.id === e.id);
+      if (i >= 0 && state.events[i].date !== e.date) clearSnoozes.add(e.id);
       if (i >= 0) state.events[i] = e; else state.events.push(e);
     }
+    state.snoozes = state.snoozes.filter((x) => !clearSnoozes.has(x.eventId));
     const pdel = new Set(photosDeletes);
     if (pdel.size) { state.photos = state.photos.filter((p) => !pdel.has(p.id)); pdel.forEach((id) => deleteThumb(id).catch(() => {})); }
     for (const ph of photosUpserts) {

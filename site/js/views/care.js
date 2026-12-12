@@ -14,11 +14,11 @@ import { careTrend } from './care-trend.js';
 import { feedingAnalysis, renderFeedingAnalysis } from './care-analysis.js';
 import { alarmState, openAlarmBatchSheet, openAlarmSheet } from './actions.js';
 import { openEventDetail } from './home.js';
+import { BATH_TITLE, careSchedule, scheduleRow, bindCareSchedule } from './care-schedule.js';
 import { openBabyProfile } from './settings.js';
 
 const VITAMIN_AD = '维生素AD';
 const PROBIOTICS = '益生菌';
-const BATH_TITLE = '朝朝洗澡';
 const DOSE_SUGGESTIONS = [VITAMIN_AD, PROBIOTICS, VITAMIN_K1];
 const STAT_LABELS = { nursing: '母乳', bottleMl: '奶粉', stool: '大便', urine: '小便', sleepMinutes: '睡眠', dose: '用药' };
 const DAILY_COUNT = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 2 });
@@ -224,7 +224,7 @@ function dailyItemsCard(records, date, onCurrentCycle, scheduleDate, thursdayPla
   const doses = records.filter((record) => record.kind === 'dose' && careDay(record) === date).sort(careNewest);
   const ad = doses.find((record) => record.name === VITAMIN_AD);
   const adStatus = ad ? ['已完成', ad.time].filter(Boolean).join(' ') : '未完成';
-  const events = store.eventsOn(scheduleDate);
+  const { events, extra, arranged } = careSchedule(store.events(), scheduleDate, onCurrentCycle);
   const scheduled = events.filter(isK1Schedule);
   const plan = scheduled.length === 1 ? scheduled[0] : null;
   const plannedDoses = plan ? k1DosesForEvent(records, plan).sort(careNewest) : [];
@@ -239,8 +239,8 @@ function dailyItemsCard(records, date, onCurrentCycle, scheduleDate, thursdayPla
     : existing ? '待完成日程' : scheduleDate === date ? '待服' : '今日待服';
   const bathEvents = events.filter((event) => event.title === BATH_TITLE);
   const bath = bathEvents.find((event) => !event.done) ?? bathEvents[0];
-  const total = 1 + Number(scheduled.length > 0) + Number(!!bath);
-  const completed = Number(!!ad) + Number(!!plan?.done) + Number(!!bath?.done);
+  const total = 1 + Number(scheduled.length > 0) + Number(!!bath) + extra.length;
+  const completed = Number(!!ad) + Number(!!plan?.done) + Number(!!bath?.done) + extra.filter((e) => e.done).length;
   return `<section class="card care-medicine">
     <div class="care-heading"><h2>${onCurrentCycle ? '今日事项' : '当日事项'}</h2>
       <span class="care-meta">已完成 ${completed} / ${total} 项</span></div>
@@ -252,7 +252,11 @@ function dailyItemsCard(records, date, onCurrentCycle, scheduleDate, thursdayPla
       ${dailyItemTile({ key: 'bath', name: BATH_TITLE, kind: 'bath', eventId: bath?.id, disabled: !bath,
         complete: !!bath?.done, state: bath ? 'is-scheduled' : '',
         details: [bath ? bath.time || '全天' : '无洗澡安排', bath?.done ? '已完成' : ''] })}
+      ${extra.map((e) => scheduleRow(e, scheduleDate, onCurrentCycle)).join('')}
     </div>
+    ${arranged.length ? `<section class="care-arranged" aria-label="已安排">
+      <h3>已安排</h3>${arranged.map((e) => scheduleRow(e, scheduleDate, true)).join('')}
+    </section>` : ''}
     ${thursdayPlan && (thursdayPlan.changes.length || thursdayPlan.blocked.length)
       ? '<button type="button" class="care-link" id="care-k1-thursday">K1 改到周四</button>' : ''}
   </section>`;
@@ -443,6 +447,7 @@ export function renderCare(root) {
       ${dailyLog(date, records, historical, editable)}` : renderStats(report, trend.html) + analysis}
   </div>`;
   trend?.bind(root);
+  if (editable && !isStats) bindCareSchedule(root, scheduleDate, onCurrentCycle);
   refreshCareElapsed(root);
   refreshDiaperReminder(root);
   const profile = root.querySelector('#care-profile-edit');

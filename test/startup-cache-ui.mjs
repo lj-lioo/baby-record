@@ -57,7 +57,7 @@ test('打开 App 使用缓存，离线可用，同版本号的发布仍会更新
   });
   const base = 'http://127.0.0.1:' + server.address().port + basePath;
   const url = base + '?entry=start#/care';
-  const care = (page) => page.getByRole('heading', { name: '喂养记录' });
+  const care = (page) => page.getByRole('heading', { name: '今日事项', exact: true });
   const errors = [];
   const newPage = async () => {
     const page = await context.newPage();

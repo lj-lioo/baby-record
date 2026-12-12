@@ -1,0 +1,104 @@
+// 「今日事项」与日程使用同一条记录。预约按自然日切换，喂养日的 08:00 分界不影响它。
+import { isK1Schedule } from '../care.js';
+import { addDays, cnDate, todayStr } from '../dates.js';
+import { replacementHints, seriesOfSid } from '../paidvax.js';
+import { requireEditEvents } from '../roles.js';
+import { store } from '../store.js';
+import { esc, lineIcon, toast } from '../ui.js';
+import { markDone } from './paidcat.js';
+import { openPlannedSheet } from './planned.js';
+
+const appointment = (event) => ['vaccine', 'paidvax', 'checkup'].includes(event.category);
+const byTime = (a, b) => (a.time || '99').localeCompare(b.time || '99');
+export const BATH_TITLE = '朝朝洗澡';
+
+export function careSchedule(all, date, current) {
+  const tomorrow = addDays(date, 1);
+  const replaced = replacementHints(all);
+  const events = [], arranged = [];
+  for (const event of all) {
+    if (!event.date || event.date > tomorrow) continue;
+    // 与日历一致，隐藏已由自费计划替代的未完成剂次。
+    if (!event.done && event.category === 'vaccine' && replaced.has(event.scheduleId)) continue;
+    if (event.date === date) {
+      events.push(event);
+    } else if (current && !event.done && appointment(event) && event.title !== BATH_TITLE && !isK1Schedule(event)
+        && (event.date === tomorrow || event.date < date)) {
+      arranged.push(event);
+    }
+  }
+  events.sort(byTime);
+  const extra = events.filter((event) => event.title !== BATH_TITLE && !isK1Schedule(event));
+  // 明天的预约在前，其次为最近错过的预约。待确认没有自动过期时间。
+  arranged.sort((a, b) => b.date.localeCompare(a.date) || byTime(a, b));
+  return { events, extra, arranged };
+}
+
+export function scheduleRow(event, date, current) {
+  const due = event.date === date;
+  const late = event.date < date;
+  const day = cnDate(event.date, event.date.slice(0, 4) !== date.slice(0, 4));
+  const original = event.date.slice(0, 7) === date.slice(0, 7) ? Number(event.date.slice(8)) + '日' : day;
+  const status = due ? [event.time, event.done ? '已完成' : '未完成'].filter(Boolean).join(' · ')
+    : late ? `原约${original} · 待确认` : `明天 · ${day}${event.time ? ' ' + event.time : ''}`;
+  const title = esc(event.title);
+  const check = `<span class="care-med-check${event.done ? ' is-filled' : ''}" aria-hidden="true">${event.done ? lineIcon('check') : ''}</span>`;
+  const copy = `<span class="care-plan-copy"><strong>${title}</strong><small>${esc(status)}</small></span>`;
+  const action = late ? '补记' : event.done ? '取消完成' : '完成';
+  return `<div class="care-plan${due ? ' is-scheduled' : late ? ' is-late' : ''}" data-plan-id="${esc(event.id)}" data-plan-version="${esc(event.updatedAt)}">
+    ${due || late ? `<button type="button" class="care-plan-main" data-plan-action="${late ? 'confirm' : 'toggle'}"
+      aria-label="${action}，${title}，${esc(status)}">${check}${copy}</button>`
+      : `<div class="care-plan-main"><span class="care-plan-icon">${lineIcon('cal')}</span>${copy}</div>`}
+    ${current && appointment(event) && !event.done ? `<button type="button" class="care-link" data-plan-action="move" aria-label="改期，${title}">改期</button>` : ''}
+  </div>`;
+}
+
+function saveChange(event) {
+  try { store.upsertEvent(event); return true; }
+  catch { toast('本机保存失败，请重试'); return false; }
+}
+
+// 保存会同步刷新首页。仅对还未再次变动、也没有联动后续剂次的记录提供快速撤销。
+function offerUndo(root, before, saved) {
+  const card = root.querySelector('.care-medicine');
+  if (!card || seriesOfSid(before.scheduleId)) return;
+  card.querySelector('.care-plan-undo')?.remove();
+  const bar = document.createElement('div');
+  bar.className = 'care-plan-undo';
+  bar.innerHTML = `<span>${esc(before.title)} · ${saved.done ? '已补记' : '已改至' + cnDate(saved.date)}</span><button type="button" class="care-link">撤销</button>`;
+  const version = saved.updatedAt;
+  bar.querySelector('button').onclick = () => {
+    if (!requireEditEvents()) return;
+    const latest = store.getEvent(before.id);
+    if (!latest || latest.updatedAt !== version || latest.date !== saved.date || latest.done !== saved.done) {
+      bar.remove(); toast('日程已更新，请重新查看'); return;
+    }
+    if (saveChange(before)) {
+      window.dispatchEvent(new CustomEvent('select-date', { detail: before.date }));
+      toast('已撤销');
+    }
+  };
+  card.append(bar);
+  setTimeout(() => bar.remove(), 5000);
+}
+
+export function bindCareSchedule(root, date, current) {
+  root.querySelectorAll('[data-plan-action]').forEach((button) => {
+    button.onclick = () => {
+      if (!requireEditEvents()) return;
+      const row = button.closest('[data-plan-id]');
+      const event = store.getEvent(row.dataset.planId);
+      if (!event || String(event.updatedAt) !== row.dataset.planVersion || (current && date !== todayStr())) {
+        toast('日程已更新，请重新查看'); return;
+      }
+      const onSaved = (saved) => offerUndo(root, event, saved);
+      switch (button.dataset.planAction) {
+        case 'move': openPlannedSheet(event, { fromCare: true, onSaved }); break;
+        case 'confirm': markDone(event.id, { confirmDate: true, onSaved }); break;
+        case 'toggle':
+          if (event.date === date) saveChange({ ...event, done: !event.done });
+          break;
+      }
+    };
+  });
+}

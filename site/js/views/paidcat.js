@@ -248,17 +248,20 @@ export function maybeCascade(id) {
 }
 
 // ———————————————— 标记已完成（系列剂次可填实际接种日） ————————————————
-export function markDone(id) {
+export function markDone(id, { confirmDate = false, onSaved } = {}) {
   const ev = store.getEvent(id);
+  if (!ev || ev.done || !requireEditEvents()) return;
+  const version = ev.updatedAt;
   const s = ev && seriesOfSid(ev.scheduleId);
   const later = s ? famEvents(s.family).filter((e) => !e.done && nOf(e) > s.n) : [];
-  if (!later.length) { store.setDone(id, true); toast('已标记为已完成 ✅'); return; }
+  if (!later.length && !confirmDate) { store.setDone(id, true); toast('已标记为已完成 ✅'); return; }
   const today = todayStr();
   openSheet(`
     <h3>✅ 标记已完成</h3>
     <p style="margin:0 0 8px;font-weight:700">${esc(ev.title)}</p>
-    <div class="field"><label for="dn-date">实际接种日期</label><input id="dn-date" type="date" class="input" value="${ev.date <= today ? ev.date : today}" max="${today}"></div>
-    <p class="small muted" style="margin:-4px 0 10px">计划日是 ${esc(fmt(ev.date))}。实际接种日和计划日不同的话，会提示把后面 ${later.length} 剂一起顺延。</p>
+    <div class="field"><label for="dn-date">${confirmDate ? '实际完成日期' : '实际接种日期'}</label>
+      <input id="dn-date" type="date" class="input" value="${esc(ev.date <= today ? ev.date : today)}" ${confirmDate ? `min="${esc(ev.date)}"` : ''} max="${today}" required></div>
+    ${later.length ? `<p class="small muted" style="margin:-4px 0 10px">计划日是 ${esc(fmt(ev.date))}。实际接种日和计划日不同的话，会提示把后面 ${later.length} 剂一起顺延。</p>` : ''}
     <div class="btn-row">
       <button type="button" class="btn ghost" id="dn-cancel">取消</button>
       <button type="button" class="btn" id="dn-ok">确认已完成</button>
@@ -266,12 +269,20 @@ export function markDone(id) {
     sh.dataset.kind = 'done';
     sh.querySelector('#dn-cancel').onclick = closeSheet;
     sh.querySelector('#dn-ok').onclick = () => {
-      const date = sh.querySelector('#dn-date').value || ev.date;
+      const input = sh.querySelector('#dn-date');
+      if (!requireEditEvents() || !input.reportValidity()) return;
+      const date = input.value;
       const cur = store.getEvent(id);
-      store.upsertEvent({ ...cur, done: true, date });
+      if (!cur || cur.done || cur.updatedAt !== version) {
+        closeSheet(); toast('日程已更新，请重新查看'); return;
+      }
+      let saved;
+      try { saved = store.upsertEvent({ ...cur, done: true, date }); }
+      catch { toast('本机保存失败，请重试'); return; }
       closeSheet();
       toast('已标记为已完成 ✅');
-      if (date !== cur.date) maybeCascade(id);
+      if (date !== cur.date && maybeCascade(id)) return;
+      onSaved?.(saved);
     };
   });
 }
