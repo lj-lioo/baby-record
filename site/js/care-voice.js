@@ -1,4 +1,4 @@
-import { FEEDING_DAY_START, careCalendarDate, feedingCycleDate, validateCare } from './care.js';
+import { careCalendarDate, validateCare } from './care.js';
 import { addDays, pad, parseYmd, toLocalInput, ymd } from './dates.js';
 
 const DIGITS = '零〇一二两三四五六七八九';
@@ -235,8 +235,7 @@ export function interpretCareSpeech(raw, { now, day, medicines = [], pending = [
       }
       const previous = drafts.at(-1);
       const currentTime = latest.slice(11);
-      const cycle = !info.date && (previous ? previous.cycle :
-        day || (info.time && currentTime < FEEDING_DAY_START ? feedingCycleDate(today, currentTime) : ''));
+      const cycle = !info.date && (previous ? previous.cycle : day);
       const date = info.date || (cycle ? careCalendarDate(cycle, info.time) : previous?.date || today);
       const defaultTime = date === today && !info.vague && (!previous || info.date || previous.time === currentTime) ? currentTime : '';
       drafts.push({

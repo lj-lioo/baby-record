@@ -10,11 +10,11 @@ import { feedingAnalysis } from '../site/js/views/care-analysis.js';
 import { newSyncKey } from '../site/js/sync-core.js';
 import worker from '../sync/worker/src/index.js';
 
-test('健康评估按周五早八点换周，按中国标准对照已有数据且保留未知量', () => {
+test('健康评估按周五零点换周，按中国标准对照已有数据且保留未知量', () => {
   const bottle = (date, ml, time = '09:00') => ({ kind: 'bottle', date, time, ml, milk: 'formula' });
   const records = [
-    bottle('2026-11-26', 80), bottle('2026-11-27', 90), bottle('2026-12-04', 110, '07:59'),
-    bottle('2026-12-04', 400, '08:00'),
+    bottle('2026-11-26', 80), bottle('2026-11-27', 90), bottle('2026-12-03', 110, '23:59'),
+    bottle('2026-12-04', 400, '00:00'),
     { kind: 'nursing', date: '2026-12-03', time: '12:00', ml: null },
     ...Array.from({ length: 6 }, () => ({ kind: 'urine', date: '2026-12-01', time: '16:00' })),
     { kind: 'stool', date: '2026-12-01', time: '16:00', stool: 'soft' },
@@ -119,7 +119,7 @@ test('日均按每项大于零的日期计数，按奶类和用药分别计数',
   assert.deepEqual(partiallyRecordedDay.dosesByName, [['示例甲', 2, 1], ['示例乙', 1, 1]]);
 });
 
-test('有时间的照护记录以早上八点换日', () => {
+test('纸本和电子记录按实际日期统计，早上八点不换日', () => {
   const base = { kind: 'bottle', date: '2024-03-01', ml: 50 };
   const report = summarizeCare([
     { ...base, time: '07:59', paper: true },
@@ -134,10 +134,10 @@ test('有时间的照护记录以早上八点换日', () => {
     { kind: 'dose', date: '2024-03-01', time: '', name: '示例补充剂', paper: true },
   ], [{ date: '2024-03-01' }], '2024-03-01', 2);
   assert.deepEqual(report.daily.map((day) => [day.nursing, day.bottle, day.bottleMl, day.stool, day.urine, day.dose, day.legacyDose]),
-    [[1, 2, 100, 1, 1, 1, 0], [0, 2, 80, 0, 1, 1, 1]]);
+    [[0, 0, 0, 0, 0, 0, 0], [1, 4, 180, 1, 2, 2, 1]]);
 });
 
-test('睡眠跨 08:00 分段统计，重叠记录只计一次', () => {
+test('睡眠跨 00:00 分段统计，重叠记录只计一次', () => {
   const overnight = { id: 'test-sleep', updatedAt: 1, kind: 'sleep', date: '2024-02-29', time: '22:00',
     endDate: '2024-03-01', endTime: '08:30' };
   assert.equal(validateCare(overnight), '');
@@ -152,12 +152,12 @@ test('睡眠跨 08:00 分段统计，重叠记录只计一次', () => {
     { ...overnight, date: '2024-03-01', time: '16:00', endDate: '', endTime: '' },
     { ...overnight, date: '2024-03-01', time: '18:00', endTime: '20:00', deleted: true },
   ], [], '2024-03-01', 3);
-  assert.deepEqual(report.daily.map((day) => day.sleepMinutes), [0, 600, 90]);
+  assert.deepEqual(report.daily.map((day) => day.sleepMinutes), [0, 120, 570]);
   assert.equal(report.totals.sleepMinutes, 690);
   assert.equal(report.daysWithValues.sleepMinutes, 2);
   assert.equal(report.recordedDays, 2);
   assert.ok(sleepOnDay(overnight, '2024-03-01'));
-  assert.ok(!sleepOnDay({ ...overnight, endTime: '08:00' }, '2024-03-01'));
+  assert.ok(!sleepOnDay({ ...overnight, endTime: '00:00' }, '2024-03-01'));
 });
 
 test('原 Worker 可用原配对协议同步照护记录，重复拉取和旧备份保留历史', async (t) => {

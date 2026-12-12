@@ -354,7 +354,9 @@ button.care-row { cursor: pointer; }
 .care-med-tile { display: grid; align-content: start; justify-items: start; gap: 5px; cursor: pointer; min-width: 0;
   --check-fill: var(--med); padding: 10px 8px; text-align: left; border: 0; border-radius: 15px;
   background: var(--tile); color: var(--ink); white-space: nowrap; }
-.care-med-tile.is-daily { background: var(--med-s); color: var(--brand-d); }
+.care-med-tile.is-complete, .care-plan.is-complete {
+  background: #e4f4eb; --check-fill: #328161; color: #225d45; box-shadow: inset 0 0 0 1px #c2e6d2;
+}
 .care-med-tile.is-scheduled, .care-plan.is-scheduled { --check-fill: #946817; background: #fff3cd; color: #6f4c0d; box-shadow: inset 0 0 0 1px #efd27f; }
 .care-med-tile:disabled { cursor: default; }
 .care-med-tile:disabled:not(.is-scheduled) { color: var(--ink2); }
@@ -370,7 +372,7 @@ button.care-row { cursor: pointer; }
 .care-arranged { border-top: 1px solid var(--line); margin-top: 15px; padding-top: 12px; }
 .care-arranged h3 { margin: 0 0 6px; font-size: 13px; font-weight: 600; color: var(--ink2); }
 .care-plan, .care-plan-undo { display: flex; gap: 6px; align-items: center; min-width: 0; }
-.care-plan.is-scheduled { grid-column: 1 / -1; border-radius: 15px; padding: 7px 10px; }
+.care-plan.is-scheduled, .care-plan.is-complete { grid-column: 1 / -1; border-radius: 15px; padding: 7px 10px; }
 .care-plan-main { min-height: 44px; display: flex; flex: 1; gap: 10px; align-items: center; min-width: 0;
   font: inherit; color: inherit; border: 0; background: transparent; text-align: left; padding: 0; }
 button.care-plan-main { cursor: pointer; }
@@ -379,18 +381,22 @@ button.care-plan-main { cursor: pointer; }
 .care-plan-copy { display: grid; gap: 2px; min-width: 0; white-space: normal; overflow-wrap: anywhere; }
 .care-plan-copy strong { font-size: 14px; font-weight: 700; }
 .care-plan-copy small { font-size: 12px; color: var(--brand-d); }
-.care-plan.is-late small { color: #97501b; }
+.care-plan.is-late, .care-plan.is-tomorrow { padding: 5px 9px; border-radius: 14px; }
+.care-plan.is-late { color: #914c1d; background: #ffecdc; }
+.care-plan.is-tomorrow { background: var(--card); box-shadow: inset 0 0 0 1px var(--line); }
+.care-plan.is-late small, .care-plan.is-complete small, .care-med-tile.is-complete small,
+.care-med-tile.is-scheduled small { color: inherit; }
 .care-plan .care-link, .care-plan-undo .care-link { min-width: 44px; min-height: 44px; justify-content: center; font-size: 13px; }
 .care-plan.is-scheduled small, .care-plan.is-scheduled .care-link { color: inherit; }
 .care-arranged .care-plan + .care-plan { margin-top: 7px; }
 .care-plan-undo { justify-content: space-between; color: var(--ink2); font-size: 12px; overflow-wrap: anywhere; }
 .care-day-totals { grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 0; background: var(--tile); border-radius: 17px; padding: 10px 2px; }
-.care-day-totals > div { display: grid; justify-items: center; align-content: start; min-width: 0; padding: 0 1px; text-align: center; background: transparent; border-radius: 0; }
-.care-day-totals > div + div { border-left: 1px solid var(--line); }
+.care-day-totals > button { display: grid; justify-items: center; align-content: start; min-width: 0; padding: 0 1px; text-align: center; background: transparent; border: 0; color: inherit; border-radius: 0; cursor: pointer; }
+.care-day-totals > button + button { border-left: 1px solid var(--line); }
 .care-day-totals strong { color: var(--ink); font-size: clamp(14px, 4.4vw, 20px); line-height: 1.2; white-space: nowrap; }
 .care-day-totals .care-average-unit { font-size: 10px; }
-.care-day-totals > div > span { margin-top: 3px; color: var(--ink2); white-space: nowrap; font-size: 11px; }
-.care-day-totals > div > span::before { content: ""; display: inline-block; width: 6px; height: 6px; border-radius: 50%; background: var(--tone); margin-right: 4px; vertical-align: 1px; }
+.care-day-totals > button > span { margin-top: 3px; color: var(--ink2); white-space: nowrap; font-size: 11px; }
+.care-day-totals > button > span::before { content: ""; display: inline-block; width: 6px; height: 6px; border-radius: 50%; background: var(--tone); margin-right: 4px; vertical-align: 1px; }
 .care-timeline li + li { border: 0; }
 .care-timeline .care-row { position: relative; grid-template-columns: 38px 32px minmax(0, 1fr) 16px; align-items: start; gap: 8px; padding: 8px 0; min-height: 49px; }
 .care-timeline .care-row > .care-icon { z-index: 1; width: 32px; height: 32px; }
@@ -481,3 +487,35 @@ button.care-plan-main { cursor: pointer; }
 
 .care-voice-button { touch-action: manipulation; }
 .care-voice-button > * { pointer-events: none; }
+
+/* Natural-day log */
+.care-page .care-topbar { gap: 7px; margin-bottom: 9px; }
+.care-profile { flex: 1; min-width: 0; }
+.care-profile h1 { font-size: 21px; }
+.care-topbar .care-profile .sub { font-size: 11px; }
+.care-page .care-date-nav { margin: 0 0 12px; padding: 4px 6px; border-radius: 17px; }
+.care-cycle-guide { margin: -6px 3px 6px; justify-content: flex-end; }
+.care-day-totals { padding: 5px; }
+.care-day-totals > button { padding: 7px 0; align-content: center; min-height: 52px; }
+.care-day-totals > button[aria-pressed="true"] {
+  border-radius: 13px; background: var(--card); border-color: transparent; box-shadow: var(--shadow), inset 0 0 0 1.5px var(--tone);
+}
+.care-day-totals > button[aria-pressed="true"] + button { border-left-color: transparent; }
+.care-day-totals strong { font-size: clamp(14px, 4.1vw, 19px); }
+.care-day-totals > button[data-care-filter="bottle"] strong { letter-spacing: -.035em; }
+.care-log-links { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; margin-top: 8px; }
+.care-quick-grid > .care-state-tile { grid-template-columns: minmax(0,1fr); }
+.care-quick-grid .care-tile-meta { min-width: 0; font-size: clamp(10px, 2.85vw, 12px); white-space: normal; overflow-wrap: anywhere; line-height: 1.45; }
+.care-quick-grid .care-tile-value { white-space: nowrap; }
+.care-med-tile small { white-space: normal; }
+.care-amounts { display: grid; grid-template-columns: repeat(4, minmax(0,1fr)); gap: 7px; margin: -3px 0 16px; }
+.care-amounts button { min-height: 42px; padding: 3px; border: 1px solid var(--tile-b); border-radius: 13px; font-size: 14px; font-weight: 650; color: var(--ink); background: var(--card); }
+.care-amounts button[aria-pressed="true"] { background: var(--brand-s); border-color: var(--brand); color: var(--brand-d); }
+@media(max-width: 365px) {
+  .care-profile img { display: none; }
+  .care-profile h1 { font-size: 19px; }
+  .care-day-totals { grid-template-columns: 1fr 1.24fr 1fr 1fr 1fr; padding-inline: 1px; }
+  .care-day-totals strong { font-size: 13px; }
+  .care-amounts button { font-size: 12px; }
+  .care-quick-grid .care-tile-meta { letter-spacing: -.03em; }
+}

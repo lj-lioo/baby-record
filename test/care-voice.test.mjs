@@ -30,17 +30,18 @@ test('自然语言识别时间、奶量、亲喂时长和用药用量', () => {
   ]);
 });
 
-test('语音补记凌晨时按所选周期换算实际日期', () => {
+test('语音补记使用自然日，未指明日期时不会把未来时间挪到昨天', () => {
   const when = (result) => result.records.map((record) => [record.date, record.time, careDay(record)]);
   const day = '2026-11-22';
-  assert.deepEqual(when(say('凌晨三点瓶喂了五十毫升', { day })), [['2026-11-23', '03:00', day]]);
+  assert.deepEqual(when(say('凌晨三点瓶喂了五十毫升', { day })), [[day, '03:00', day]]);
   assert.deepEqual(when(say('早上八点瓶喂了五十毫升', { day })), [[day, '08:00', day]]);
-  assert.deepEqual(when(say('昨天凌晨三点瓶喂了五十毫升', { day })), [[day, '03:00', '2026-11-21']]);
+  assert.deepEqual(when(say('昨天凌晨三点瓶喂了五十毫升', { day })), [[day, '03:00', day]]);
   const { pending } = say('瓶喂了五十毫升', { day });
-  assert.deepEqual(when(say('凌晨三点', { day, pending })), [['2026-11-23', '03:00', day]]);
+  assert.deepEqual(when(say('凌晨三点', { day, pending })), [[day, '03:00', day]]);
   const overnight = new Date(2026, 10, 23, 3, 15).getTime();
-  assert.deepEqual(when(say('晚上十点亲喂了', { now: overnight })), [[day, '22:00', day]]);
-  assert.deepEqual(when(say('凌晨三点拉了软便', { now: overnight })), [['2026-11-23', '03:00', day]]);
+  assert.match(say('晚上十点亲喂了', { now: overnight }).question, /还没到/);
+  assert.deepEqual(when(say('昨晚十点亲喂了', { now: overnight })), [[day, '22:00', day]]);
+  assert.deepEqual(when(say('凌晨三点拉了软便', { now: overnight })), [['2026-11-23', '03:00', '2026-11-23']]);
 });
 
 test('对话补充瓶喂奶量、喂养方式和补记时间', () => {

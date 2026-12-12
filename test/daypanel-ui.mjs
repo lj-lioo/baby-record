@@ -51,7 +51,7 @@ await day('2026-10-30').scrollIntoViewIfNeeded(); const y0 = await page.evaluate
 await day('2026-10-30').evaluate((b) => b.click()); await page.waitForTimeout(400);
 check('10/30 首点出现小框', await page.locator('#dayPanel').isVisible());
 check('小框 2 条（K1+13价）', await page.locator('#dayPanel .dp-row').count() === 2);
-check('首点不展开待完成', await page.locator('#pendBody').isHidden());
+check('首点保留待完成展开状态', await page.locator('#pendBody').isVisible());
 { const y1 = await page.evaluate(() => window.scrollY); check(`首点不滚动 ${y0}->${y1}`, Math.abs(y1 - y0) < 30); }
 await shot('61-daypanel-1030.png');
 { const ds = await page.locator('#dayPanel .dp-row .dot').evaluateAll((a) => a.map((d) => { const r = d.getBoundingClientRect(); return { c: d.className, w: r.width, bg: getComputedStyle(d).backgroundColor }; }));

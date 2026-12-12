@@ -45,7 +45,7 @@ await page.evaluate(async (all) => {
 await page.reload(); await page.waitForTimeout(900);
 
 await check(`版本 ${APP_V}`, /^1\.12\.\d+$/.test(APP_V));
-await check('待完成默认收起', await page.locator('#pendBody').isHidden());
+await check('待完成默认展开', await page.locator('#pendBody').isVisible());
 await check('已完成默认收起', await page.locator('#doneFoldBody').isHidden());
 // 点日历有待完成的一天 → 自动展开待完成
 await page.locator('.day.selected, .day.today').first().click(); await page.waitForTimeout(400);
@@ -54,8 +54,9 @@ await page.evaluate(() => window.dispatchEvent(new CustomEvent('select-date', { 
 await page.waitForTimeout(500);
 await check('点日历/跳到有事项的天会展开待完成', await page.locator('#pendBody').isVisible());
 await page.reload(); await page.waitForTimeout(800);
-await check('刷新后待完成再次默认收起（不记忆）', await page.locator('#pendBody').isHidden());
+await check('刷新后待完成再次默认展开', await page.locator('#pendBody').isVisible());
 
+if (await page.locator('.schedule-plans:not([open])').count()) await page.click('.schedule-plans > summary');
 const free = page.locator('#freeVaxCard');
 const paid = page.locator('#paidCard');
 await check('有免费疫苗卡', await free.count() === 1);
@@ -94,6 +95,7 @@ if (hasPenta) {
     }
   });
   await page.reload(); await page.waitForTimeout(800);
+if (await page.locator('.schedule-plans:not([open])').count()) await page.click('.schedule-plans > summary');
   await page.locator('#freeVaxCard #fvToggle').click(); await page.waitForTimeout(400);
   const pol = page.locator('#freeVaxCard .fv-item', { hasText: '脊灰疫苗' }).first();
   await pol.locator('summary').click(); await page.waitForTimeout(200);

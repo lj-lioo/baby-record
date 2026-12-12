@@ -3,6 +3,7 @@ import { daysBetween, todayStr } from './dates.js';
 import { addMonths } from './vaccines.js';
 import { store } from './store.js';
 import { smoothPath } from './ui.js';
+import { infantGrowthRange } from './infant-growth-reference.js';
 
 export const HEIGHT_MIN = 30, HEIGHT_MAX = 150;
 export const WEIGHT_MIN = 1, WEIGHT_MAX = 50;
@@ -74,7 +75,23 @@ export function deltaTip(rec, allSortedDesc) {
  * 画折线 SVG。metric: 'height'|'weight'|'head'
  * points: [{date, value}] 按日期升序
  */
-export function chartSvg(points, { unit = '', color = 'var(--brand)', w = 340, h = 220 } = {}) {
+export function growthBand(points, metric, birthday, sex) {
+  if (!points.length || !birthday || !['male', 'female'].includes(sex) || !['height', 'weight', 'head'].includes(metric)) return [];
+  // 横轴使用实际测量日期。按满月日期连接参考上下界，未覆盖的月龄不外推。
+  const dates = Array.from({ length: 25 }, (_, i) => addMonths(birthday, i));
+  const start = points[0].date, end = points.at(-1).date;
+  if (start < birthday || end >= dates[24]) return [];
+  return [start, ...dates.filter((d) => d > start && d < end), end].map((date) => {
+    const month = dates.findIndex((d) => d > date) - 1;
+    const a = infantGrowthRange(sex, metric, month);
+    const b = infantGrowthRange(sex, metric, month + 1) || a;
+    const ratio = daysBetween(dates[month], date) / daysBetween(dates[month], dates[month + 1]);
+    const [low, high] = a.map((value, i) => value + (b[i] - value) * ratio);
+    return { date, low, high };
+  });
+}
+
+export function chartSvg(points, { unit = '', color = 'var(--brand)', w = 340, h = 220, band = [] } = {}) {
   if (!points.length) {
     return `<svg viewBox="0 0 ${w} ${h}" width="100%" role="img" aria-label="暂无数据">
       <text x="${w / 2}" y="${h / 2}" text-anchor="middle" fill="var(--ink2)" font-size="14">暂无数据，点右上角添加</text>
@@ -82,7 +99,7 @@ export function chartSvg(points, { unit = '', color = 'var(--brand)', w = 340, h
   }
   const padL = 30, padR = 15, padT = 18, padB = 36;
   const iw = w - padL - padR, ih = h - padT - padB, base = padT + ih;
-  const values = points.map((p) => p.value);
+  const values = [...points.map((p) => p.value), ...band.flatMap(({ low, high }) => [low, high])];
   const minimum = Math.min(...values), maximum = Math.max(...values);
   const interval = Math.max(.1, (maximum - minimum) / 3);
   const factor = 10 ** Math.floor(Math.log10(interval));
@@ -96,6 +113,12 @@ export function chartSvg(points, { unit = '', color = 'var(--brand)', w = 340, h
     x: padL + (span ? daysBetween(firstDate, p.date) / span * iw : iw / 2),
     y: yAt(p.value),
   }));
+  const reference = band.map(({ date, low, high }, i) => ({
+    x: padL + (span ? daysBetween(firstDate, date) / span : i) * iw,
+    top: yAt(high), bottom: yAt(low),
+  }));
+  const polygon = reference.map((p) => p.x + ',' + p.top).concat(
+    [...reference].reverse().map((p) => p.x + ',' + p.bottom)).join(' ');
   const first = positions[0], last = positions.at(-1);
   const runs = [[first]];
   const gaps = [];
@@ -128,8 +151,9 @@ export function chartSvg(points, { unit = '', color = 'var(--brand)', w = 340, h
     `<text x="${positions[i].x}" y="${h - 10}" text-anchor="middle" font-size="11" fill="var(--ink2)">${points[i].date.slice(5).replace('-', '/')}</text>`).join('');
   return `<svg viewBox="0 0 ${w} ${h}" width="100%" role="img" aria-label="生长曲线" style="color:${color}">
     <defs><linearGradient id="growth-area" x2="0" y2="1"><stop stop-color="currentColor" stop-opacity=".20"/><stop offset="100%" stop-color="currentColor" stop-opacity="0"/></linearGradient></defs>
+    ${polygon ? `<polygon class="gr-ref-band" points="${polygon}" fill="var(--med)" opacity=".15"/>` : ''}
     ${ticks}
-    ${area ? `<path d="${area}" fill="url(#growth-area)"/>` : ''}
+    ${area && !polygon ? `<path d="${area}" fill="url(#growth-area)"/>` : ''}
     ${dense.length ? `<path d="${dense.map(({ path }) => path).join(' ')}" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"/>` : ''}
     ${gaps.length ? `<path class="gr-chart-gap" d="${gaps.join(' ')}" fill="none" stroke="currentColor" stroke-width="1.6" stroke-dasharray="4 5" opacity=".45"/>` : ''}
     ${positions.map(({ x, y }) => `<circle class="gr-chart-point" cx="${x}" cy="${y}" r="3.3" fill="var(--card)" stroke="currentColor" stroke-width="2"/>`).join('')}
@@ -174,7 +198,7 @@ export function medsSorted(list = store.meds(), today = todayStr()) {
   return { active: all.filter((m) => medActive(m, today)).sort(byFreq), past: all.filter((m) => !medActive(m, today)).sort(by) };
 }
 // v1.12.3 药丸进度：药品 series 关联日历里 scheduleId 为「series:序号」的事项；总数＝事项数，已用＝已完成数
-export function medDoses(m, events = store.events()) {
+export function medDoses(m, events = store.displayEvents()) {
   if (!m || !m.series) return null;
   const pre = m.series + ':';
   const list = events.filter((e) => String(e.scheduleId || '').startsWith(pre))

@@ -621,3 +621,31 @@ body { font-variant-numeric: tabular-nums; }
 
 .gr-tab.on::after { content: none; }
 .grp.grp-overdue { box-shadow: 0 0 0 6px var(--danger-s); }
+
+/* 日程与生长 */
+.remind-head, .appearance-head { display: flex; align-items: center; gap: 9px; margin: 0 0 6px; }
+.remind-head h2, .appearance-head h2 { margin: 0 auto 0 0; }
+.remind-head .theme-quick { order: 2; }
+#remindCard { padding-block: 10px 12px; margin-bottom: 12px; }
+#remindCard .ritem { padding: 8px; gap: 7px; margin-top: 6px; }
+#remindCard .ritem .ricon { width: 33px; height: 33px; font-size: 17px; }
+#remindCard .ritem .rmeta { font-size: 12px; line-height: 1.45; }
+#remindCard .ritem .rtitle { font-size: 15px; }
+#remindCard .ritem .pill { font-size: 11px; padding-inline: 6px; }
+#remindCard .ritem .mini-btn { min-height: 36px; }
+.schedule-plans > summary { padding: 15px 16px; margin: 0 0 14px; border-radius: 18px; background: var(--card); font-weight: 700; cursor: pointer; box-shadow: var(--shadow); }
+.schedule-plans > summary span { margin-left: 8px; font-weight: 500; }
+.item .iactions .chip-btn { min-height: 37px; }
+.item .iactions .item-more { flex: none; min-width: 44px; font-size: 18px; line-height: 1; margin-left: auto; }
+.item .iactions .item-more[aria-expanded="true"] { background: var(--brand); color: var(--card); }
+.item .idetails { margin-top: 6px; }
+.gr-ref-label { display: flex; align-items: center; justify-content: center; gap: 4px; flex-wrap: wrap; }
+.gr-ref-label i { width: 14px; height: 9px; border-radius: 3px; background: var(--med); opacity: .4; }
+.agy-gr-minis .gr-mini-date { margin: 3px 0 0; font-size: 11px; }
+.agy-med-count small { display: block; }
+.md-guide { margin: 8px 0 12px; }
+@media (max-width: 360px) {
+  #remindCard .ritem .ricon { display: none; }
+  .agy-gr-minis { gap: 6px; }
+  .agy-gr-minis > div { padding-inline: 8px; }
+}

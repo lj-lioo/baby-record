@@ -3,7 +3,7 @@ import { addDays, atLocal, cnDate, parseYmd, weekday, ymd } from './dates.js';
 export const MILK_TYPES = { breast: '母乳', formula: '配方奶', mixed: '混合', unknown: '未标注' };
 export const STOOL_TYPES = { soft: '软便', loose: '稀便', formed: '成形', hard: '偏硬' };
 export const CARE_LABELS = { nursing: '母乳亲喂', bottle: '瓶喂', stool: '大便', urine: '小便', dose: '用药', sleep: '睡眠' };
-export const FEEDING_DAY_START = '08:00';
+export const FEEDING_DAY_START = '00:00';
 export const VITAMIN_K1 = '维生素K1';
 
 function dateValid(date) {
@@ -117,16 +117,29 @@ export function k1ThursdayPlan(events, records, today) {
   return { changes, blocked };
 }
 
-export function feedingCycleDate(date, time) {
-  return time && time < FEEDING_DAY_START ? addDays(date, -1) : date;
+// 保留旧接口供补录和语音使用。只读原始日期，不写回、不迁移历史条目。
+export const feedingCycleDate = (date) => date;
+export const careDay = (record) => record.date;
+export const careCalendarDate = (day) => day;
+
+export function doseKey(name) {
+  if (isK1DoseName(name)) return 'k1';
+  const title = String(name || '').normalize('NFKC').replace(/\s/g, '');
+  return /^(?:💊)?(?:口服)?(?:(?:维生素|维他命))?AD(?:滴剂)?(?:第[\d一二三四五六七八九十]+次)?$/i.test(title) ? 'ad' : '';
 }
 
-export function careDay(record) {
-  return feedingCycleDate(record.date, record.time);
+export function eventDoseKey(event) {
+  if (isK1Schedule(event)) return 'k1';
+  return event.category === 'other' && doseKey(event.title) === 'ad' ? 'ad' : '';
 }
 
-export function careCalendarDate(cycle, time) {
-  return time && time < FEEDING_DAY_START ? addDays(cycle, 1) : cycle;
+// 相同日期、相同分钟视作一顿。保持两类明细独立。
+export function feedDescription(records, latest) {
+  const meal = records.filter((r) => !r.deleted && r.date === latest.date && r.time === latest.time);
+  const breast = meal.some((r) => r.kind === 'nursing');
+  const bottles = meal.filter((r) => r.kind === 'bottle');
+  const ml = bottles.reduce((sum, r) => sum + Math.round(Number(r.ml) * 10), 0) / 10;
+  return [breast && '亲喂', bottles.length && `瓶喂${ml}mL`].filter(Boolean).join('＋');
 }
 
 export function careNewest(a, b) {
@@ -148,15 +161,17 @@ export function formatSleepMinutes(minutes) {
   return hours ? hours + ' 小时' + (remainder ? ' ' + remainder + ' 分钟' : '') : remainder + ' 分钟';
 }
 
-export function sleepOnDay(record, date) {
-  const start = careDay(record);
-  return start === date || (start < date && !!record.endDate &&
-    record.endDate + 'T' + record.endTime > date + 'T' + FEEDING_DAY_START);
+export function sleepOnDay(record, date, today = ymd(new Date())) {
+  if (record.deleted || record.date > date) return false;
+  if (record.date === date) return true;
+  return record.endDate ? record.endDate + 'T' + record.endTime > date + 'T00:00' : date <= today;
 }
 
-function completedSleep(records) {
-  const intervals = records.filter((record) => record.kind === 'sleep' && !record.deleted && record.endDate)
-    .map(sleepBounds).sort((a, b) => a[0] - b[0]);
+// 仅首页传入 now。历史统计等待醒来，合并重叠区间后按当地午夜拆分。
+function mergedSleep(records, now) {
+  const intervals = records.filter((r) => r.kind === 'sleep' && !r.deleted && (r.endDate || now != null))
+    .map((r) => r.endDate ? sleepBounds(r) : [atLocal(r.date, r.time).getTime(), Math.floor(now / 60000) * 60000])
+    .filter(([start, end]) => start < end).sort((a, b) => a[0] - b[0]);
   const merged = [];
   for (const [start, end] of intervals) {
     const previous = merged.at(-1);
@@ -164,6 +179,17 @@ function completedSleep(records) {
     else merged.push([start, end]);
   }
   return merged;
+}
+
+function minutesWithin(intervals, date) {
+  const from = atLocal(date).getTime();
+  const to = atLocal(addDays(date, 1)).getTime();
+  return intervals.reduce((sum, [start, end]) =>
+    sum + Math.max(0, Math.min(to, end) - Math.max(from, start)), 0) / 60000;
+}
+
+export function liveSleepMinutes(records, date, now) {
+  return minutesWithin(mergedSleep(records, now), date);
 }
 
 export function careDetail(record) {
@@ -234,13 +260,10 @@ export function summarizeCare(records, legacyDoses, lastDay, days) {
     day.legacyDose++;
     totals.legacyDose++;
   }
-  const sleep = completedSleep(records);
+  const sleep = mergedSleep(records);
   if (sleep.length) {
     for (const day of daily) {
-      const from = atLocal(day.date, FEEDING_DAY_START).getTime();
-      const to = atLocal(addDays(day.date, 1), FEEDING_DAY_START).getTime();
-      day.sleepMinutes = sleep.reduce((sum, [start, end]) =>
-        sum + Math.max(0, Math.min(to, end) - Math.max(from, start)), 0) / 60000;
+      day.sleepMinutes = minutesWithin(sleep, day.date);
       totals.sleepMinutes += day.sleepMinutes;
     }
   }

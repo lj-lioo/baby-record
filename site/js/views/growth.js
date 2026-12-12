@@ -5,7 +5,7 @@ import { openBabyProfile } from './settings.js';
 import { canEditGrowth, requireEditEvents } from '../roles.js';
 import { cnDate, daysBetween, todayStr } from '../dates.js';
 import {
-  ageOnDate, growthSorted, medsSorted, medPeriod, medDoses, deltaTip, validateGrowth, chartSvg, seriesFor,
+  ageOnDate, growthSorted, medsSorted, medPeriod, medDoses, deltaTip, validateGrowth, chartSvg, seriesFor, growthBand,
   HEIGHT_MIN, HEIGHT_MAX, WEIGHT_MIN, WEIGHT_MAX, HEAD_MIN, HEAD_MAX,
 } from '../growth.js';
 
@@ -92,29 +92,36 @@ function renderList(list, bday) {
 
 function renderChart(metric, points) {
   const meta = METRICS[metric];
-  const first = points[0];
   const latest = points.at(-1);
-  const change = first && latest ? Math.round((latest.value - first.value) * 100) / 100 : 0;
-  const heights = seriesFor('height');
-  const days = heights.length > 1 ? daysBetween(heights[0].date, heights.at(-1).date) : 0;
-  const rate = days > 0 ? Math.round((heights.at(-1).value - heights[0].value) * 70 / days) / 10 : null;
-  const mini = [
-    ['体重', seriesFor('weight').at(-1)?.value, 'kg'],
-    ['头围', seriesFor('head').at(-1)?.value, 'cm'],
-    ['身高增速', rate, 'cm/周'],
-  ];
+  const prev = points.at(-2);
+  const { babyBirthday, babySex } = store.state.settings;
+  const band = growthBand(points, metric, babyBirthday, babySex);
+  const changeText = (a, b, unit) => {
+    const diff = Math.round((b.value - a.value) * 100) / 100;
+    return diff === 0 ? '持平' : (diff > 0 ? '+' : '') + diff + ' ' + unit;
+  };
+  const measurements = Object.fromEntries(Object.keys(METRICS).map((key) => [key, key === metric ? points : seriesFor(key)]));
+  const mini = Object.entries(METRICS).map(([key, m]) => {
+    const rows = measurements[key];
+    const last = rows.at(-1);
+    const change = rows.length > 1 ? changeText(rows.at(-2), last, m.unit) : '';
+    return `<div><span>${m.label}</span><strong>${last?.value ?? '—'}</strong>${last ? ` <small>${m.unit}</small>
+      <span class="gr-mini-date">${cnDate(last.date)}</span><small>${change ? '较上次 ' + change : '首次测量'}</small>` : ''}</div>`;
+  });
   return `<section class="card gr-chart-card">
     <div class="agy-growth-chart-head"><h2>当前${meta.label} <span>${latest ? '· ' + cnDate(latest.date) : ''}</span></h2>
       ${points.length ? `<span class="agy-gr-badge">共 ${points.length} 次测量</span>` : ''}</div>
     ${latest ? `<div class="agy-gr-main"><strong>${latest.value}</strong><small>${meta.unit}</small></div>
-      ${points.length > 1 ? `<p class="agy-gr-compare">较 ${cnDate(first.date)} <strong>${change >= 0 ? '+' : ''}${change} ${meta.unit}</strong></p>` : ''}` : ''}
-    <div class="gr-chart">${chartSvg(points, { unit: meta.unit })}
+      <p class="agy-gr-compare">${prev ? `较上次（${cnDate(prev.date)}）<strong>${changeText(prev, latest, meta.unit)}</strong>` : '首次测量'}
+        ${babyBirthday ? ` · ${esc(ageOnDate(babyBirthday, latest.date))}` : ''}</p>` : ''}
+    <div class="gr-chart">${chartSvg(points, { unit: meta.unit, band })}
       ${latest ? `<input class="gr-chart-picker" type="range" min="0" max="${points.length - 1}" step="1" value="${points.length - 1}" aria-label="查看${meta.label}测量记录">` : ''}
     </div>
     ${latest ? '<p class="gr-chart-readout" aria-hidden="true"></p>' : ''}
-    <p class="agy-gr-note">曲线与增减仅供记录参考</p>
+    ${band.length ? `<p class="agy-gr-note gr-ref-label"><i></i>${babySex === 'male' ? '男童' : '女童'}月龄参考带（±2 SD） · <a href="https://www.nhc.gov.cn/wjw/c100311/202211/923e7646561d4b88b72da9097d4da4d5.shtml" target="_blank" rel="noopener noreferrer">WS/T 423—2022</a></p>`
+      : latest ? `<p class="agy-gr-note">${!babyBirthday || !babySex ? '在设置里补全生日、性别后可查看月龄参考带。' : '参考带适用于出生至未满 24 月龄的测量记录。'}</p>` : ''}
   </section>
-  ${latest ? `<div class="agy-gr-minis">${mini.map(([name, value, unit]) => `<div><span>${name}</span><strong>${value ?? '—'}</strong>${value != null ? ` <small>${unit}</small>` : ''}</div>`).join('')}</div>` : ''}`;
+  ${Object.values(measurements).some((rows) => rows.length) ? `<div class="agy-gr-minis">${mini.join('')}</div>` : ''}`;
 }
 
 function bindChart(card, points, unit) {
@@ -127,7 +134,8 @@ function bindChart(card, points, unit) {
   const select = (index) => {
     const { date, value } = points[index];
     const { x, y } = coords[index];
-    const label = `${cnDate(date, true)} · ${value} ${unit}`;
+    const age = ageOnDate(store.state.settings.babyBirthday, date);
+    const label = [cnDate(date, true), age, value + ' ' + unit].filter(Boolean).join(' · ');
     input.value = index;
     input.setAttribute('aria-valuetext', label);
     readout.textContent = label;
@@ -232,23 +240,24 @@ function medRow(m, on) {
       ${pillsHtml(doses)}
       ${m.note ? `<div class="md-note">${esc(m.note)}</div>` : ''}
     </div>
-    <span class="agy-med-count" aria-label="${doses ? '已用' : '记录跨度'} ${count} ${unit}"><b>${count}</b> ${unit}</span>
+    <span class="agy-med-count" aria-label="${doses ? '日程完成' : '计划跨度'} ${count} ${unit}"><small>${doses ? '日程完成' : '已历'}</small><b>${count}</b> ${unit}</span>
   </div>`;
 }
 function pillsHtml(d) {
   if (!d) return '';
-  return `<div class="md-pills" aria-label="已用 ${d.done}/共 ${d.total} 次">
-    <span class="md-pill-row">${d.list.map((e) => `<span class="md-pill${e.done ? ' on' : ''}" title="${esc(e.date)}${e.done ? ' 已用' : ''}"></span>`).join('')}</span>
-    <span class="md-pill-txt">已用 ${d.done}/共 ${d.total} 次</span></div>`;
+  return `<div class="md-pills" aria-label="日程完成 ${d.done}/共 ${d.total} 次">
+    <span class="md-pill-row">${d.list.map((e) => `<span class="md-pill${e.done ? ' on' : ''}" title="${esc(e.date)}${e.done ? ' 日程完成' : ''}"></span>`).join('')}</span>
+    <span class="md-pill-txt">日程完成 ${d.done}/共 ${d.total} 次</span></div>`;
 }
 function renderMeds() {
   const { active, past } = medsSorted();
   return `<section class="card md-card" id="medsCard">
-    <div class="md-head"><h2>用药记录 ${active.length ? `<small>在用 ${active.length}</small>` : ''}</h2>
+    <div class="md-head"><h2>长期用药计划 ${active.length ? `<small>在用 ${active.length}</small>` : ''}</h2>
       ${canEditGrowth() ? '<button class="btn secondary" id="btnAddMed" aria-label="添加用药">＋ 添加</button>' : ''}</div>
-    ${!active.length && !past.length ? '<p class="small muted" style="margin:8px 0 0">还没有用药记录，点「添加」记下药品、剂量和开始日期。</p>' : ''}
+    <p class="small muted md-guide">这里管理用药频次和起止日期。每次实际用药请到<a href="#/care">喂养页记录</a>。</p>
+    ${!active.length && !past.length ? '<p class="small muted">暂无用药计划</p>' : ''}
     ${active.length ? `${active.map((m) => medRow(m, true)).join('')}` : ''}
-    ${past.length ? `<div class="md-sec">已停用 / 单次 · ${past.length}</div>${past.map((m) => medRow(m, false)).join('')}` : ''}
+    ${past.length ? `<div class="md-sec">已结束的计划 · ${past.length}</div>${past.map((m) => medRow(m, false)).join('')}` : ''}
   </section>`;
 }
 
@@ -257,7 +266,7 @@ function openMedEditor(id, growthRoot) {
   const existing = id ? store.getMed(id) : null;
   const m = existing || { name: '', dose: '', start: todayStr(), end: '', note: '' };
   openSheet(`
-    <h3>${existing ? '编辑用药' : '添加用药'}</h3>
+    <h3>${existing ? '编辑用药计划' : '添加用药计划'}</h3>
     <div class="field"><label for="md-name">药品</label>
       <input id="md-name" class="input" maxlength="60" value="${esc(m.name)}" placeholder="例如 维生素AD"></div>
     <div class="field"><label for="md-dose">剂量 / 用法</label>
@@ -278,7 +287,7 @@ function openMedEditor(id, growthRoot) {
   `, (sh) => {
     const v = (s) => sh.querySelector(s).value;
     const save = (patch = {}) => {
-      const p = { id: existing?.id, createdAt: existing?.createdAt, series: existing?.series || '', name: v('#md-name'), dose: v('#md-dose'), start: v('#md-start'), end: v('#md-end'), note: v('#md-note'), ...patch };
+      const p = { id: existing?.id, planOnly: !existing || existing.planOnly, createdAt: existing?.createdAt, series: existing?.series || '', name: v('#md-name'), dose: v('#md-dose'), start: v('#md-start'), end: v('#md-end'), note: v('#md-note'), ...patch };
       const errEl = sh.querySelector('#mdErr');
       const err = !p.name.trim() ? '请填写药品' : !/^\d{4}-\d{2}-\d{2}$/.test(p.start) ? '请选择开始日期' : (p.end && p.end < p.start ? '结束日期不能早于开始日期' : '');
       if (err) { errEl.hidden = false; errEl.textContent = err; return; }

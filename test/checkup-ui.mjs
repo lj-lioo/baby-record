@@ -18,6 +18,7 @@ await page.goto(BASE);
 await page.evaluate(() => localStorage.setItem('babyrecord.hideBanner', '1'));
 await page.reload(); await page.waitForTimeout(800);
 
+if (await page.locator('.schedule-plans:not([open])').count()) await page.click('.schedule-plans > summary');
 ok('首页入口同时显示「疫苗计划」「体检计划」', await page.locator('#vaxGo').isVisible() && await page.locator('#chkGo').isVisible());
 ok('版本号 ≥ 1.3.0', /^1\.([3-9]|\d{2,})\./.test(await page.evaluate(() => window.BABY_CONFIG.appVersion)));
 await page.waitForTimeout(400);

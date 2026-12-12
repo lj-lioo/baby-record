@@ -1,6 +1,6 @@
-// 「今日事项」与日程使用同一条记录。预约按自然日切换，喂养日的 08:00 分界不影响它。
-import { isK1Schedule } from '../care.js';
-import { addDays, cnDate, todayStr } from '../dates.js';
+// 今日事项和喂养页按同一自然日显示。
+import { eventDoseKey, isK1Schedule } from '../care.js';
+import { addDays, cnDate, todayStr, toLocalInput } from '../dates.js';
 import { replacementHints, seriesOfSid } from '../paidvax.js';
 import { requireEditEvents } from '../roles.js';
 import { store } from '../store.js';
@@ -28,10 +28,17 @@ export function careSchedule(all, date, current) {
     }
   }
   events.sort(byTime);
-  const extra = events.filter((event) => event.title !== BATH_TITLE && !isK1Schedule(event));
+  const extra = events.filter((event) => event.title !== BATH_TITLE && !eventDoseKey(event));
   // 明天的预约在前，其次为最近错过的预约。待确认没有自动过期时间。
   arranged.sort((a, b) => b.date.localeCompare(a.date) || byTime(a, b));
   return { events, extra, arranged };
+}
+
+export function completionText(event) {
+  if (!event?.done) return '';
+  if (!event.completedAt) return '已完成';
+  const [day, time] = toLocalInput(event.completedAt).split('T');
+  return '已完成 ' + (day === event.date ? time : cnDate(day) + ' ' + time);
 }
 
 export function scheduleRow(event, date, current) {
@@ -39,13 +46,13 @@ export function scheduleRow(event, date, current) {
   const late = event.date < date;
   const day = cnDate(event.date, event.date.slice(0, 4) !== date.slice(0, 4));
   const original = event.date.slice(0, 7) === date.slice(0, 7) ? Number(event.date.slice(8)) + '日' : day;
-  const status = due ? [event.time, event.done ? '已完成' : '未完成'].filter(Boolean).join(' · ')
+  const status = due ? event.done ? completionText(event) : [event.time, '未完成'].filter(Boolean).join(' · ')
     : late ? `原约${original} · 待确认` : `明天 · ${day}${event.time ? ' ' + event.time : ''}`;
   const title = esc(event.title);
   const check = `<span class="care-med-check${event.done ? ' is-filled' : ''}" aria-hidden="true">${event.done ? lineIcon('check') : ''}</span>`;
   const copy = `<span class="care-plan-copy"><strong>${title}</strong><small>${esc(status)}</small></span>`;
   const action = late ? '补记' : event.done ? '取消完成' : '完成';
-  return `<div class="care-plan${due ? ' is-scheduled' : late ? ' is-late' : ''}" data-plan-id="${esc(event.id)}" data-plan-version="${esc(event.updatedAt)}">
+  return `<div class="care-plan${due ? (event.done ? ' is-complete' : ' is-scheduled') : late ? ' is-late' : ' is-tomorrow'}" data-plan-id="${esc(event.id)}" data-plan-version="${esc(event.updatedAt)}">
     ${due || late ? `<button type="button" class="care-plan-main" data-plan-action="${late ? 'confirm' : 'toggle'}"
       aria-label="${action}，${title}，${esc(status)}">${check}${copy}</button>`
       : `<div class="care-plan-main"><span class="care-plan-icon">${lineIcon('cal')}</span>${copy}</div>`}

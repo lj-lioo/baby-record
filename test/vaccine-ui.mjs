@@ -18,6 +18,7 @@ await page.goto(BASE);
 await page.evaluate(() => localStorage.setItem('babyrecord.hideBanner', '1'));
 await page.reload(); await page.waitForTimeout(800);
 
+if (await page.locator('.schedule-plans:not([open])').count()) await page.click('.schedule-plans > summary');
 ok('首页显示「一键生成疫苗计划」提示', await page.locator('#vaxGo').isVisible());
 await page.click('#vaxGo');
 await page.waitForSelector('#vp-bday');

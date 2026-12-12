@@ -18,7 +18,7 @@ import {
   ROLES, ADMIN_ROLES, ELDER_ROLES, roleCapabilityText, openRolePicker, copyInviteFor,
 } from '../roles.js';
 // 本组 JS 文件的版本（每次发布与 config.js 的 appVersion、sw.js 的 VERSION 一起改）；两者不一致说明 JS 还是旧缓存
-export const APP_BUILD = '1.18.1';
+export const APP_BUILD = '1.19.0';
 
 const HELP_ENTRY = `<button class="card settings-help-entry" type="button" id="openSettingsHelp" aria-haspopup="dialog">
   <span class="settings-help-icon" aria-hidden="true">📖</span>
@@ -92,6 +92,7 @@ export function renderSettings(root) {
     // 老人：只看身份说明 + 少量无害项
     root.innerHTML = `
       <header class="topbar"><h1>设置</h1></header>
+    ${window.babyTheme?.controls() || ''}
       ${familyCard}
       <section class="card">
         <h2>🔧 其他</h2>
@@ -108,6 +109,7 @@ export function renderSettings(root) {
 
   root.innerHTML = `
     <header class="topbar"><h1>设置</h1></header>
+    ${window.babyTheme?.controls() || ''}
 
     ${familyCard}
 

@@ -24,6 +24,7 @@ const hideToast = () => page.evaluate(() => { document.activeElement?.blur(); co
 const selectDate = (d) => page.evaluate((d) => window.dispatchEvent(new CustomEvent('select-date', { detail: d })), d);
 
 // 生成免费疫苗 / 体检计划；自费疫苗（v1.7.0 起默认待定）从「💰 自费疫苗（待定）」加入：RSV 10-17，13价、五价轮状第1剂 11-17
+if (await page.locator('.schedule-plans:not([open])').count()) await page.click('.schedule-plans > summary');
 await page.click('#vaxGo'); await page.waitForSelector('.vp-item'); await page.click('#vp-ok'); await page.waitForTimeout(500);
 await page.goto(BASE + '#/settings'); await page.waitForTimeout(400);
 await page.click('#btnChk'); await page.waitForSelector('.vp-item'); await page.click('#vp-ok'); await page.waitForTimeout(500);

@@ -112,7 +112,9 @@ function openCareVoice() {
       thread.scrollTop = thread.scrollHeight;
     };
     message(EXAMPLE);
-    const receive = (raw) => {
+    let saving = false;
+    const receive = async (raw) => {
+      if (saving) return;
       clearTimeout(dictationTimer);
       const text = raw.trim();
       if (!text || !thread.isConnected || document.hidden || !requireEditEvents()) return;
@@ -129,11 +131,14 @@ function openCareVoice() {
         mic.textContent = '🎙️ 继续听写';
         return;
       }
+      saving = true;
       try {
-        lastSaved = store.addCare(result.records);
-      } catch {
-        message('本机保存失败，请保留这句话后重试。');
+        lastSaved = await store.recordCare(result.records);
+      } catch (error) {
+        message(error.careConflict ? error.message : '本机保存失败，请保留这句话后重试。');
         return;
+      } finally {
+        saving = false;
       }
       pending = [];
       input.value = '';
@@ -142,8 +147,7 @@ function openCareVoice() {
       const lines = lastSaved.map((record) => {
         const title = record.kind === 'dose' ? record.name : CARE_LABELS[record.kind];
         const day = careDay(record);
-        const time = day === record.date ? record.time : '次日 ' + record.time;
-        return [(cnDate(day) + '周期'), time, title, careDetail(record)].filter(Boolean).join(' · ');
+        return [cnDate(day), record.time, title, careDetail(record)].filter(Boolean).join(' · ');
       });
       message(`已记录 ${lines.length} 条\n${lines.join('\n')}`);
       mic.textContent = '🎙️ 再记一条';

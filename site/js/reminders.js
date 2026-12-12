@@ -73,8 +73,9 @@ export function notifyBody(ev, fireAt, label) {
 // 列出所有提醒实例（含稍后提醒）
 export function allReminderInstances() {
   const st = store.state;
+  const events = store.displayEvents();
   const out = [];
-  for (const ev of st.events) {
+  for (const ev of events) {
     if (ev.done) continue;
     for (const r of ev.reminders || []) {
       const fireAt = fireAtOf(ev, r);
@@ -83,7 +84,7 @@ export function allReminderInstances() {
     }
   }
   for (const s of st.snoozes) {
-    const ev = st.events.find((e) => e.id === s.eventId);
+    const ev = events.find((e) => e.id === s.eventId);
     if (!ev || ev.done) continue;
     out.push({ rid: s.id, eventId: ev.id, fireAt: s.fireAt, label: s.label || '稍后提醒' });
   }

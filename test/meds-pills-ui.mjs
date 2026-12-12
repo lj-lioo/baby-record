@@ -67,7 +67,7 @@ await check('在用顺序 AD→益生菌→K1口服 ' + order.join('/'), order.j
 const k1row = page.locator('.md-row', { hasText: '维生素K1（口服）' });
 await check('10 颗药丸', await k1row.locator('.md-pill').count() === 10);
 await check('亮 3 颗', await k1row.locator('.md-pill.on').count() === 3);
-await check('文案 已用 3/共 10 次', (await k1row.innerText()).includes('已用 3/共 10 次'));
+await check('文案 日程完成 3/共 10 次', (await k1row.innerText()).includes('日程完成 3/共 10 次'));
 await check('注射 K1 无药丸', await page.locator('.md-row', { hasText: '注射' }).locator('.md-pill').count() === 0);
 const f = await page.evaluate(async () => {
   const g = await import('./js/growth.js');

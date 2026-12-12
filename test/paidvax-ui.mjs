@@ -24,6 +24,7 @@ const paidEvs = async (fam) => (await events()).filter((e) => fam ? (e.scheduleI
 const hideToast = () => page.evaluate(() => { document.activeElement?.blur(); document.getElementById('toast').hidden = true; });
 const sheetKind = () => page.evaluate(() => { const s = document.getElementById('sheet'); return s.hidden ? '' : (s.dataset.kind || 'other'); });
 async function openCard() {
+  if (await page.locator('.schedule-plans:not([open])').count()) await page.click('.schedule-plans > summary');
   if (!(await page.locator('#paidCard .pc-wrap').count())) { await page.click('#pcToggle'); await page.waitForTimeout(250); }
 }
 async function openEntry(fam, root = '#paidCard') {
@@ -41,6 +42,7 @@ async function addSeries(fam, date = null) {
 const brief = (list) => list.map((e) => `${e.scheduleId.slice(5)}:${e.date}${e.earliest !== e.date ? `(E${e.earliest})` : ''}${e.latest ? `[L${e.latest}]` : ''}`).join(' ');
 
 // 先生成免费疫苗计划
+if (await page.locator('.schedule-plans:not([open])').count()) await page.click('.schedule-plans > summary');
 await page.click('#vaxGo'); await page.waitForSelector('.vp-item'); await page.click('#vp-ok'); await page.waitForTimeout(500);
 
 // —— 1. 设置页：版本、入口按钮 ——

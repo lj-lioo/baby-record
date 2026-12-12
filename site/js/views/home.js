@@ -16,16 +16,33 @@ import { renderFreeVaxCard } from './freevax.js';
 import { replacementHints, priceBriefOfSid } from '../paidvax.js';
 import { bindCareVoice } from './care-voice.js';
 
-const ui = { month: null, selected: null, focus: null, scrollTo: null, pendOpen: false, doneOpen: false, dayOpen: null, details: new Set() }; // v1.12.7：待完成/已完成每次打开默认收起，不记忆
+import { eventDoseKey } from '../care.js';
+import { openScheduledDose } from './care.js';
+
+const ui = { month: null, selected: null, focus: null, scrollTo: null, pendOpen: true, doneOpen: false,
+  dayOpen: null, showAll: false, plansOpen: false, details: new Set() };
+
+function completeEvent(id) {
+  const e = store.getEvent(id);
+  if (!e || e.done || !requireEditEvents()) return;
+  if (eventDoseKey(e)) openScheduledDose(e);
+  else markDone(id);
+}
 let repHints = new Map(); // v1.7.0：已计划的自费疫苗可替代的免费剂次
 // v1.12.9：被自费替代的免费剂次在日历/小框/近期提醒/月列表里完全不显示（只在免费疫苗合集卡里显示）
 const isRep = (e) => e.category === 'vaccine' && !e.done && !!repHints.get(e.scheduleId);
-const visEvents = () => store.events().filter((e) => !isRep(e));
-const visOn = (d) => store.eventsOn(d).filter((e) => !isRep(e));
+const visEvents = () => store.displayEvents().filter((e) => !isRep(e));
+const visOn = (d) => visEvents().filter((e) => e.date === d);
 
 export function renderHome(root) {
   const today = todayStr();
-  if (!ui.selected) ui.selected = today;
+  if (!ui.selected || ui.lastToday && ui.selected === ui.lastToday && ui.month === ui.lastToday.slice(0, 7) && today !== ui.lastToday) {
+    ui.selected = today;
+    ui.month = today.slice(0, 7);
+    ui.dayOpen = null;
+    ui.focus = null;
+  }
+  ui.lastToday = today;
   if (!ui.month) ui.month = ui.selected.slice(0, 7);
 
   root.innerHTML = `
@@ -34,10 +51,15 @@ export function renderHome(root) {
       <span class="care-mic">${lineIcon('mic')}</span><span>语音听写，快速记录</span><small>“刚喂了60毫升”</small>
     </button>` : ''}
     <section class="card" id="calCard"></section>
-    <div id="vaxCta"></div>
     <section class="card" id="dayCard"></section>
-    <section class="card paid-card free-card" id="freeVaxCard"></section>
-    <section class="card paid-card" id="paidCard"></section>`;
+    <details class="schedule-plans" ${ui.plansOpen ? 'open' : ''}>
+      <summary>疫苗与体检 <span class="small muted">计划与接种目录</span></summary>
+      <div id="vaxCta"></div>
+      <section class="card paid-card free-card" id="freeVaxCard"></section>
+      <section class="card paid-card" id="paidCard"></section>
+    </details>`;
+  const plans = root.querySelector('.schedule-plans');
+  plans.ontoggle = () => { if (plans.isConnected) ui.plansOpen = plans.open; };
 
   const voice = root.querySelector('#btnVoice');
   if (voice) bindCareVoice(voice);
@@ -64,22 +86,36 @@ function renderReminderCard(el) {
   const overdueFrom = addDays(today, -30);
   const items = visEvents()
     .filter((e) => (e.date >= today && e.date <= end && !e.done) || (e.date < today && e.date >= overdueFrom && !e.done && e.category !== 'other'))
-    .sort((a, b) => (a.date + (a.time || '99')).localeCompare(b.date + (b.time || '99')));
+    .sort((a, b) => {
+      const priority = (e) => e.date === today ? 0 : e.date < today ? 1 : 2;
+      return priority(a) - priority(b) || (a.date < today && a.date !== b.date
+        ? b.date.localeCompare(a.date) : (a.date + (a.time || '99')).localeCompare(b.date + (b.time || '99')));
+    });
+  if (ui.remindDay !== today || items.length <= 3) ui.showAll = false;
+  ui.remindDay = today;
+  const visible = ui.showAll ? items : items.slice(0, 3);
   const urgent = items.some((e) => e.date <= today);
   el.classList.toggle('has-urgent', urgent);
   el.innerHTML = `
-    <h2>🔔 近期提醒 <span class="muted small" style="font-weight:500">今天 ~ 未来7天</span></h2>
-    ${items.length ? `<ul class="rlist">${items.map((e) => {
+    <div class="remind-head"><h2>近期提醒</h2>
+      <button type="button" class="theme-quick" data-theme-toggle aria-label="切换日间或夜间模式">${lineIcon('moon')}${lineIcon('sun')}</button>
+      ${items.length > 3 ? `<button type="button" class="care-link" id="showReminders" aria-expanded="${ui.showAll}">${ui.showAll ? '收起' : '查看全部 ' + items.length + ' 项'}</button>` : ''}
+    </div>
+    ${items.length ? `<ul class="rlist">${visible.map((e) => {
       const c = CATEGORIES[e.category], cd = countdown(e.date);
       const past = e.date < today;
       return `<li class="ritem lvl-${cd.level}" data-id="${e.id}">
         <div class="ricon" style="background:var(--${e.category}-soft)">${c.icon}</div>
         <div class="rbody"><div class="rtitle">${esc(e.title)}</div>
-          <div class="rmeta">${cnDate(e.date)} ${weekday(e.date)}${e.time ? ' ' + e.time : ''} · ${c.label}${nextRemText(e)}${!past ? alarmMini(e) : ''}</div></div>
+          <div class="rmeta">${cnDate(e.date)} ${weekday(e.date)}${e.time ? ' ' + esc(e.time) : ''} · ${c.label}${ui.showAll ? nextRemText(e) + (!past ? alarmMini(e) : '') : ''}</div></div>
         ${canEditEvents() && (past || cd.level === 'today') ? `<button class="mini-btn" data-done="${e.id}">${past ? '已完成?' : '完成'}</button>` : ''}
         <span class="pill lvl-${cd.level}">${cd.text}</span>
       </li>`;
-    }).join('')}</ul>` : '<div class="empty">🎈 未来7天没有安排，好好陪宝宝玩吧～</div>'}`;
+    }).join('')}</ul>` : '<div class="empty">未来 7 天暂无安排</div>'}`;
+  el.querySelector('#showReminders')?.addEventListener('click', () => {
+    ui.showAll = !ui.showAll;
+    renderReminderCard(el);
+  });
   el.querySelectorAll('.ritem').forEach((li) => {
     li.onclick = (ev) => {
       if (ev.target.closest('[data-done]')) return;
@@ -88,12 +124,13 @@ function renderReminderCard(el) {
     };
   });
   el.querySelectorAll('[data-done]').forEach((b) => {
-    b.onclick = () => { if (!requireEditEvents()) return; markDone(b.dataset.done); };
+    b.onclick = () => { if (!requireEditEvents()) return; completeEvent(b.dataset.done); };
   });
 }
 
 // v1.12.4：近期提醒点开 → 底部详情面板（完整信息 + 已完成 / 设为闹钟提醒；不放改日期）
 export function openEventDetail(e) {
+  if (eventDoseKey(e)) e = store.displayEvents().find((item) => item.id === e.id) || e;
   const c = CATEGORIES[e.category];
   const bday = store.state.settings.babyBirthday;
   const w = windowOf(e, bday);
@@ -117,7 +154,7 @@ export function openEventDetail(e) {
     </div></div>`, (sh) => {
     sh.querySelector('#evdClose').onclick = closeSheet;
     const d = sh.querySelector('#evdDone'), a = sh.querySelector('#evdAlarm');
-    if (d) d.onclick = () => { if (!requireEditEvents()) return; closeSheet(); markDone(e.id); };
+    if (d) d.onclick = () => { if (!requireEditEvents()) return; closeSheet(); completeEvent(e.id); };
     if (a) a.onclick = () => { if (!requireAlarm()) return; closeSheet(); openAlarmSheet(store.getEvent(e.id)); };
   });
 }
@@ -293,15 +330,19 @@ function itemCard(e, today, bday) {
     ${e.category === 'paidvax' && priceBriefOfSid(e.scheduleId) ? `<div class="iprice">💰 襄阳参考价 ${esc(priceBriefOfSid(e.scheduleId))}（以当地门诊为准）</div>` : ''}
     ${out === 'early' ? `<div class="iwarn">⚠️ 计划日早于最早${noun}日，请改计划日</div>` : out === 'late' ? `<div class="iwarn">⚠️ 计划日晚于最迟日期（逾期补种）</div>` : ''}
     ${w && ui.focus === e.id && w.note ? `<div class="inote">ℹ️ ${esc(w.note)}</div>` : ''}
-    <div class="imeta">${rems.length ? `⏰ ${rems.map((x) => esc(x.label)).join('、')}` : '⏰ 未设置提醒'}</div>
-    ${details ? `<button type="button" class="det-toggle" data-act="details" aria-expanded="${dOpen}">${dOpen ? '收起 ▴' : '显示详情 ▾'}</button>
-    <div class="idetails" ${dOpen ? '' : 'hidden'}>${details}</div>` : ''}
     <div class="iactions">
-      ${canEditEvents() && !e.done ? alarmBtn(e) : ''}
-      ${canEditEvents() && !e.done && (w || e.category !== 'other') ? `<button class="chip-btn" data-act="plan">📆 改计划日</button>` : ''}
-      ${canEditEvents() ? '<button class="chip-btn" data-act="edit">✏️ 编辑</button>' : ''}
-      <button class="chip-btn" data-act="ics">📅 苹果日历</button>
-      ${canEditEvents() ? (e.done ? '<button class="chip-btn" data-act="undone">↩︎ 取消完成</button>' : '<button class="chip-btn done-btn" data-act="done">✅ 已完成</button>') : ''}
+      ${canEditEvents() ? (e.done ? '<button class="chip-btn" data-act="undone">取消完成</button>' : '<button class="chip-btn done-btn" data-act="done">完成</button>') : ''}
+      ${canEditEvents() && !e.done ? '<button class="chip-btn" data-act="plan">改期</button>' : ''}
+      <button type="button" class="chip-btn item-more" data-act="details" aria-label="更多操作" aria-expanded="${dOpen}">···</button>
+    </div>
+    <div class="idetails" ${dOpen ? '' : 'hidden'}>
+      <div class="imeta">${rems.length ? rems.map((x) => esc(x.label)).join('、') : '未设置提醒'}</div>
+      ${details}
+      <div class="iactions">
+        ${canEditEvents() && !e.done ? alarmBtn(e) : ''}
+        ${canEditEvents() ? '<button class="chip-btn" data-act="edit">编辑</button>' : ''}
+        <button class="chip-btn" data-act="ics">苹果日历</button>
+      </div>
     </div>
   </div>`;
 }
@@ -388,8 +429,15 @@ function renderMonthList(el) {
           rerender();
           if (ui.focus) document.getElementById('calCard')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
         }
-        else if (act === 'done') { if (!requireEditEvents()) return; markDone(id); }
-        else if (act === 'undone') { if (!requireEditEvents()) return; store.setDone(id, false); }
+        else if (act === 'done') completeEvent(id);
+        else if (act === 'undone') {
+          if (!requireEditEvents()) return;
+          if (store.care().some((r) => r.doseEventId === id) || (!e.done && eventDoseKey(e))) {
+            toast('已关联实际用药，请在喂养明细中核对或撤销记录');
+            return;
+          }
+          store.setDone(id, false);
+        }
       };
     });
   });

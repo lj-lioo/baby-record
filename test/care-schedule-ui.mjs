@@ -100,10 +100,10 @@ test('今日事项和日程共用同一预约，跨日、补记、改期及完�
   assert.match(await v.innerText(), /明天 · 12月15日 10:30/);
   assert.equal(await status(), '已完成 0 / 1 项');
   await set(a, 15, '00:01:00');
-  assert.equal(await a.locator('#care-day').inputValue(), day(14));
+  assert.equal(await a.locator('#care-day').inputValue(), day(15));
   assert.equal(await arranged(a).count(), 0);
   assert.equal(await status(), '已完成 0 / 4 项');
-  assert.equal(await v.evaluate((e) => getComputedStyle(e).backgroundColor), 'rgb(255, 243, 205)');
+  assert.equal(await v.evaluate((e) => e.classList.contains('is-scheduled')), true);
   assert.equal(await aRow('replaced').count(), 0);
   await aRow('other').locator('button').click();
   assert.equal(await status(), '已完成 1 / 4 项');

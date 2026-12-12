@@ -1,7 +1,7 @@
 // 数据层：元数据保存在本机 localStorage，缩略图在 IndexedDB，无需登录。
 import { fillWindow } from './windows.js';
 import { readThumb, writeThumb, hasStoredThumb, deleteThumb } from './thumbs.js';
-import { activeSleep, isK1DoseName, isK1Schedule, k1DosesForEvent, normalizeCare } from './care.js';
+import { activeSleep, doseKey, eventDoseKey, normalizeCare } from './care.js';
 const KEY = 'babyrecord.v1';
 const SCHEMA_VERSION = 1;
 export const CATEGORY_KEYS = ['vaccine', 'paidvax', 'checkup', 'other'];
@@ -80,6 +80,7 @@ export function normalizeEvent(e) {
     category: normCategory(e),
     note: e.note || '',
     done: !!e.done,
+    ...(e.done && Number.isSafeInteger(e.completedAt) && e.completedAt > 0 ? { completedAt: e.completedAt } : {}),
     reminders: Array.isArray(e.reminders) ? e.reminders : [],
     alarmAdded: !!e.alarmAdded,     // 是否已通过快捷指令设为 iPhone 闹钟提醒（避免重复添加）
     alarmSig: e.alarmSig || '',     // 设置时的提醒时间签名；之后改了时间会提示重新设置
@@ -149,6 +150,7 @@ export function normalizeMed(m) {
     name: String(m.name || '').trim().slice(0, 60),
     dose: String(m.dose || '').trim().slice(0, 80),
     start, end,
+    ...(m.planOnly === true ? { planOnly: true } : {}),
     note: String(m.note || '').trim().slice(0, 200),
     // v1.12.3 关联日历事项系列（scheduleId 前缀，例如 vitk → vitk:1…vitk:N），用于药丸进度
     series: String(m.series || '').trim().slice(0, 40),
@@ -223,6 +225,26 @@ export const store = {
   get state() { return state; },
   subscribe(fn) { listeners.add(fn); return () => listeners.delete(fn); },
   events() { return state.events; },
+  // 旧版听写、纸本记录不一定带有关联编号。只对唯一匹配的同日用药推导完成状态，
+  // 不写回原始日程，也不修改同步版本。遇到冲突，留给家人核对。
+  displayEvents() {
+    const plans = new Map();
+    for (const event of state.events) {
+      const kind = eventDoseKey(event);
+      if (!kind) continue;
+      const key = kind + event.date;
+      plans.set(key, plans.has(key) ? null : event);
+    }
+    if (!plans.size) return state.events;
+    const matches = new Map();
+    for (const record of state.care) {
+      if (record.deleted || record.kind !== 'dose') continue;
+      const event = plans.get(doseKey(record.name) + record.date);
+      if (!event || event.done || (record.doseEventId && record.doseEventId !== event.id)) continue;
+      matches.set(event.id, (matches.get(event.id) || 0) + 1);
+    }
+    return state.events.map((e) => matches.get(e.id) === 1 ? { ...e, done: true } : e);
+  },
   photos() { return state.photos; },
   getPhoto(id) { return state.photos.find((p) => p.id === id); },
   upsertPhoto(ph) {
@@ -274,29 +296,63 @@ export const store = {
     commitCare(mergeCare(state.care, records));
     return records;
   },
-  async recordScheduledK1(input, plan, originalUpdatedAt) {
-    if (input.kind !== 'dose' || !isK1DoseName(input.name)) return null;
-    const id = input.id || 'k1-' + Array.from(new Uint8Array(
-      await crypto.subtle.digest('SHA-256', new TextEncoder().encode(plan.id)),
-    ).slice(0, 16), (byte) => byte.toString(16).padStart(2, '0')).join('');
-    const event = this.getEvent(plan.id);
-    if (!event || event.done || event.updatedAt !== plan.updatedAt || event.date !== input.date ||
-        event.time !== plan.time || !isK1Schedule(event) || this.eventsOn(event.date).filter(isK1Schedule).length !== 1) return null;
-
-    const matches = k1DosesForEvent(this.care(), event);
-    const match = matches[0];
-    if (matches.length > 1 || (match?.id || '') !== (input.id || '')) return null;
-    if (match && (match.updatedAt !== originalUpdatedAt || match.date !== event.date ||
-        match.doseEventId && match.doseEventId !== event.id)) return null;
-    const prior = state.care.find((record) => record.id === id);
-    if (!match && prior && !prior.deleted) return null;
-
-    const updatedAt = Math.max(Date.now(), event.updatedAt + 1, (prior?.updatedAt || 0) + 1);
-    const record = normalizeCare({ ...input, id, updatedAt, doseEventId: event.id, doseEventCompletedAt: updatedAt });
-    if (!record) throw new Error('请检查记录内容');
-    const events = state.events.map((item) => item.id === event.id ? { ...item, done: true, updatedAt } : item);
-    commitCare(mergeCare(state.care, [record]), events);
-    return record;
+  // 手动与语音共用一次事务。先校验整批，再一起保存记录和对应日程。
+  async recordCare(inputs, { plan, originalUpdatedAt } = {}) {
+    const reject = (message) => { throw Object.assign(new Error(message), { careConflict: true }); };
+    const drafts = await Promise.all(inputs.map(async (input) => {
+      const key = input.kind === 'dose' && doseKey(input.name);
+      if (!key) return { input, id: uid() };
+      const plans = this.eventsOn(input.date).filter((e) => eventDoseKey(e) === key);
+      if (plans.length > 1) reject(input.name + ' 有多条同日日程，请先核对。本次未保存。');
+      const selected = plans[0];
+      if (plan && (!selected || selected.id !== plan.id || selected.updatedAt !== plan.updatedAt ||
+          selected.time !== plan.time || selected.date !== plan.date)) {
+        reject(input.name + '的日程或记录已更新，请关闭后重新查看');
+      }
+      const event = selected && { ...selected };
+      // 同一日程沿用旧版稳定编号，避免两台设备各建一条。
+      const id = input.id || (event ? key + '-' + Array.from(new Uint8Array(
+        await crypto.subtle.digest('SHA-256', new TextEncoder().encode(event.id)),
+      ).slice(0, 16), (byte) => byte.toString(16).padStart(2, '0')).join('') : key + '-' + input.date);
+      return { input, id, key, event };
+    }));
+    const events = [...state.events];
+    const care = new Map(state.care.map((r) => [r.id, r]));
+    const saved = [];
+    for (const { input, id, key, event } of drafts) {
+      const prior = care.get(id);
+      let updatedAt = Math.max(Date.now(), (prior?.updatedAt || 0) + 1);
+      let link;
+      if (key) {
+        const plans = events.filter((e) => e.date === input.date && eventDoseKey(e) === key);
+        const current = plans[0];
+        if (plans.length > 1 || current?.id !== event?.id || current?.updatedAt !== event?.updatedAt) {
+          reject(input.name + '的日程或记录已更新，请关闭后重新查看');
+        }
+        const matches = [...care.values()].filter((r) => !r.deleted && r.kind === 'dose' &&
+          ((r.date === input.date && doseKey(r.name) === key) || (event && r.doseEventId === event.id)));
+        const first = matches[0];
+        if (first && !input.id) {
+          reject(`${input.name} 在 ${first.date}${first.time ? ' ' + first.time : ''} 已有记录。本次未保存，请在喂养明细中核对。`);
+        }
+        if (matches.length > 1 || (input.id && (!first || first.id !== id || first.updatedAt !== originalUpdatedAt ||
+            first.date !== input.date || (first.doseEventId && first.doseEventId !== event?.id))) ||
+            (!input.id && prior && !prior.deleted) || current?.done) {
+          reject(input.name + '的日程或记录已更新，请在喂养页核对。本次未保存。');
+        }
+        if (current) {
+          updatedAt = Math.max(updatedAt, current.updatedAt + 1);
+          link = { doseEventId: current.id, doseEventCompletedAt: updatedAt };
+          events[events.indexOf(current)] = { ...current, done: true, completedAt: Date.now(), updatedAt };
+        }
+      }
+      const record = normalizeCare({ ...input, id, updatedAt, ...link });
+      if (!record) throw new Error('请检查记录内容');
+      care.set(id, record);
+      saved.push(record);
+    }
+    if (saved.length) commitCare(care, events);
+    return saved;
   },
   appendImportedCare(inputs) {
     const next = new Map(state.care.map((record) => [record.id, record]));
@@ -353,7 +409,8 @@ export const store = {
     const events = linked.size ? state.events.map((event) => {
       const record = linked.get(event.id);
       if (!record || !event.done || event.updatedAt !== record.doseEventCompletedAt) return event;
-      return { ...event, done: false, updatedAt: Math.max(now, event.updatedAt + 1) };
+      const { completedAt, ...rest } = event;
+      return { ...rest, done: false, updatedAt: Math.max(now, event.updatedAt + 1) };
     }) : state.events;
     commitCare(mergeCare(state.care, entries), events);
   },
@@ -395,7 +452,8 @@ export const store = {
     for (const ev of list) {
       const i = next.findIndex((x) => x.id === ev.id);
       const updatedAt = Math.max(Date.now(), (next[i]?.updatedAt || 0) + 1);
-      const e = normalizeEvent(fillWindow({ ...ev, updatedAt }, bdayNow()));
+      const completedAt = ev.done ? (next[i]?.done ? next[i].completedAt : Date.now()) : undefined;
+      const e = normalizeEvent(fillWindow({ ...ev, completedAt, updatedAt }, bdayNow()));
       if (i >= 0 && next[i].date !== e.date) moved.add(e.id);
       if (i >= 0) next[i] = e; else next.push(e);
     }
@@ -424,7 +482,7 @@ export const store = {
   },
   setDone(id, done) {
     const e = this.getEvent(id);
-    if (e) { e.done = done; e.updatedAt = Date.now(); save(); }
+    if (e) this.upsertEvent({ ...e, done });
   },
   addSnooze(s) { state.snoozes.push(s); save(); },
   markFired(rid) {

@@ -5,7 +5,7 @@ import { infantGrowthRange } from '../infant-growth-reference.js';
 import { esc } from '../ui.js';
 import { addMonths } from '../vaccines.js';
 
-const REPORT_WEEKDAY = 5; // 周五 08:00，最近完成的周期为周四
+const REPORT_WEEKDAY = 5; // 周五 00:00，最近完成的日期为周四
 const SEX_LABELS = { male: '男宝', female: '女宝' };
 const ml = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 1 });
 const measurement = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 2 });
@@ -93,7 +93,7 @@ function assessMilk(week, previous, months) {
     const dailyMean = (totals.bottleMl + totals.nursingMl) / days.length;
     const position = reference && (dailyMean < reference[0] ? '低于' : dailyMean > reference[1] ? '高于' : '在');
     result = position ? `已记录的日均奶量${position}${position === '在' ? '参考范围内' : '参考范围'}` : '本期有实测奶量';
-    observations.unshift(`${days.length} 个有喂养记录的周期平均 ${number(dailyMean)} mL/天。只有全天奶量都已记录时，才可用这个数判断实际总摄入。`);
+    observations.unshift(`${days.length} 个有喂养记录的日期平均 ${number(dailyMean)} mL/天。只有全天奶量都已记录时，才可用这个数判断实际总摄入。`);
   }
   return { title: '奶量够不够', context, result, observations, sources: [...sources] };
 }

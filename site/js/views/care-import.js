@@ -43,7 +43,7 @@ function review(records, onSaved, message = '') {
   const paperDays = [...new Set(rows.filter(({ record }) => record.paper).map(({ record }) => careDay(record)))];
   openSheet(`<h3>核对补录记录</h3>
     <p class="small" aria-live="polite" id="care-import-summary"></p>
-    ${paperDays.length ? `<p class="small muted">纸本共 ${paperDays.length} 页，每页 08:00 至次日 08:00。</p>` : ''}
+    ${paperDays.length ? `<p class="small muted">纸本记录涉及 ${paperDays.length} 个日期，按实际日期归入每日明细。</p>` : ''}
     ${skipped ? `<p class="small muted">已处理的 ${skipped} 条已跳过。</p>` : ''}
     ${duplicates ? `<p class="small muted">有 ${duplicates} 条可能重复，默认跳过。确认是不同记录时可勾选。</p>` : ''}
     <p class="small care-error" id="care-import-error" role="alert" ${message ? '' : 'hidden'}>${esc(message)}</p>
@@ -57,7 +57,7 @@ function review(records, onSaved, message = '') {
       const time = record.time || '时间未记';
       const detail = [careDetail(record), record.note, possibleDuplicate && '可能重复'].filter(Boolean);
       return `<li><label><input type="checkbox" value="${esc(record.id)}" ${possibleDuplicate ? '' : 'checked'}>
-        <span>${[day, day !== record.date ? '次日 ' + time : time, title, ...detail].map(esc).join(' · ')}</span></label></li>`;
+        <span>${[day, time, title, ...detail].map(esc).join(' · ')}</span></label></li>`;
     }).join('')}</ul>`, (sheet) => {
     sheet.querySelector('#care-import-cancel').onclick = closeSheet;
     const save = sheet.querySelector('#care-import-save');
