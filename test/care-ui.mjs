@@ -9,6 +9,7 @@ import { chromium } from 'playwright';
 const nursingReminder = (page) => page.getByRole('dialog', { name: '记得抹乳头膏哦！', exact: true });
 const diaperReminder = (page) => page.getByRole('dialog', { name: '该换尿布了', exact: true });
 const acknowledgeDiaper = (page) => diaperReminder(page).getByRole('button', { name: '现在就去换', exact: true }).click();
+const tileBackground = (tile) => tile.evaluate((button) => getComputedStyle(button).backgroundColor);
 async function acknowledgeNursing(page) {
   const reminder = nursingReminder(page);
   await reminder.getByRole('button', { name: '现在去抹！', exact: true }).click();
@@ -52,6 +53,7 @@ test('手机喂养页支持喂奶切换、分别补记大小便、快捷用药�
           { id: 'old-bottle', kind: 'bottle', date: '2024-02-29', time: '08:15', ml: 65, milk: 'breast', updatedAt: 1 },
           { id: 'old-nursing', kind: 'nursing', date: '2024-02-29', time: '07:30', ml: 42, minutes: 9, updatedAt: 1 },
           { id: 'old-dose', kind: 'dose', date: '2024-03-01', time: '08:40', name: '示例旧补充剂', dose: '2 滴', updatedAt: 1 },
+          { id: 'old-probiotics', kind: 'dose', date: '2024-03-01', time: '08:50', name: '益生菌', dose: '1', updatedAt: 1 },
         ],
         settings: { memberRole: '爸爸', babyName: '演示宝宝' },
       }));
@@ -204,36 +206,34 @@ test('手机喂养页支持喂奶切换、分别补记大小便、快捷用药�
   await acknowledgeDiaper(page);
 
   const readStore = () => page.evaluate(() => JSON.parse(localStorage.getItem('babyrecord.v1')));
-  const medicineNames = ['维生素AD', '益生菌', '维生素K1'];
-  assert.deepEqual(await medicines.getByRole('button').evaluateAll((list) => list.map((button) => button.getAttribute('aria-label'))), medicineNames);
+  assert.equal(await medicines.getByRole('heading', { name: '今日事项', exact: true }).isVisible(), true);
+  assert.deepEqual(await medicines.getByRole('button').evaluateAll((list) => list.map((button) => button.getAttribute('aria-label'))),
+    ['维生素AD', '维生素K1', '朝朝洗澡']);
+  const ad = medicines.getByRole('button', { name: '维生素AD' });
   const k1 = medicines.getByRole('button', { name: '维生素K1' });
+  const bath = medicines.getByRole('button', { name: '朝朝洗澡' });
   assert.equal(await k1.isDisabled(), true);
   assert.match(await k1.innerText(), /无用药安排/);
-  const probiotics = medicines.getByRole('button', { name: '益生菌' });
-  const count = probiotics.locator('.care-med-count');
-  assert.equal(await count.innerText(), '已服 0 / 2 次');
-  for (const name of medicineNames.slice(0, 2)) {
-    await medicines.getByRole('button', { name, exact: true }).click();
-    await page.getByRole('heading', { name: '记录' + name, exact: true }).waitFor();
-    assert.equal(await page.locator('#care-name, #care-dose, [data-dose-name]').count(), 0);
-    assert.equal(await page.locator('#care-date').inputValue(), '2024-03-01');
-    assert.equal(await page.locator('#care-time').inputValue(), '09:10');
-    await page.locator('#care-note').fill('示例备注');
-    await save();
-    const entries = (await readStore()).care.filter((record) => record.kind === 'dose' && record.name === name);
-    assert.equal(entries.length, 1);
-    assert.equal(entries[0].dose, '1');
-    assert.equal(entries[0].note, '示例备注');
-  }
-  assert.equal(await count.innerText(), '已服 1 / 2 次');
-  assert.equal(await probiotics.locator('.care-med-check.is-filled').count(), 1);
-  assert.match(await probiotics.innerText(), /09:10 已服/);
-  await probiotics.click();
-  await page.locator('#care-time').fill('08:30');
+  assert.equal(await bath.isDisabled(), true);
+  assert.equal(await tileBackground(bath), await tileBackground(k1));
+  assert.match(await bath.innerText(), /无洗澡安排/);
+  assert.match(await ad.innerText(), /未完成/);
+  assert.equal(await tileBackground(ad), 'rgb(226, 242, 235)');
+  await ad.click();
+  await page.getByRole('heading', { name: '记录维生素AD', exact: true }).waitFor();
+  assert.equal(await page.locator('#care-name, #care-dose, [data-dose-name]').count(), 0);
+  assert.equal(await page.locator('#care-date').inputValue(), '2024-03-01');
+  assert.equal(await page.locator('#care-time').inputValue(), '09:10');
+  await page.locator('#care-note').fill('示例备注');
   await save();
-  assert.equal(await count.innerText(), '已服 2 / 2 次');
-  assert.equal(await probiotics.locator('.care-med-check.is-filled').count(), 2);
-  assert.match(await probiotics.innerText(), /08:30 已服\s+09:10 已服/);
+  const adEntries = (await readStore()).care.filter((record) => record.kind === 'dose' && record.name === '维生素AD');
+  assert.equal(adEntries.length, 1);
+  assert.equal(adEntries[0].dose, '1');
+  assert.equal(adEntries[0].note, '示例备注');
+  assert.equal(await ad.locator('.care-med-check.is-filled').count(), 1);
+  assert.match(await ad.innerText(), /已完成 09:10/);
+  assert.equal(await tileBackground(ad), 'rgb(226, 242, 235)');
+  assert.equal(await timeline.getByRole('button', { name: /08:50.*益生菌/ }).count(), 1);
   const oldDose = timeline.getByRole('button', { name: /示例旧补充剂/ });
   await oldDose.click();
   assert.equal(await page.locator('#care-dose').inputValue(), '2 滴');
@@ -643,7 +643,7 @@ test('手机喂养页支持喂奶切换、分别补记大小便、快捷用药�
     }
   });
 
-  await t.test('K1 批量改到周四，按日程启用并只完成对应事项', async () => {
+  await t.test('K1 批量改到周四，K1 和洗澡按日程启用并只完成对应事项', async () => {
     const k1Context = await browser.newContext({ timezoneId: 'Asia/Shanghai', viewport: { width: 390, height: 844 } });
     try {
       await k1Context.addInitScript(() => {
@@ -664,6 +664,7 @@ test('手机喂养页支持喂奶切换、分别补记大小便、快捷用药�
             dose('k1week8', '2026-12-01', 8),
             dose('k1week9', '2026-12-08', 9, nextAlarm),
             { id: 'buy', date: '2026-12-03', time: '09:30', title: '购买维生素K1', category: 'other', updatedAt: 1 },
+            { id: 'bath', date: '2026-12-03', time: '21:00', title: '朝朝洗澡', category: 'other', updatedAt: 1 },
           ],
           meds: [{ id: 'k1course', name: '维生素K1', series: 'vitk', updatedAt: 1 }],
           settings: { memberRole: '爸爸' },
@@ -673,7 +674,9 @@ test('手机喂养页支持喂奶切换、分别补记大小便、快捷用药�
       await k1Page.clock.setFixedTime(new Date('2026-12-02T09:10:00+08:00'));
       await k1Page.goto(base + '/#/care');
       const k1Tile = k1Page.locator('.care-medicine').getByRole('button', { name: '维生素K1', exact: true });
+      const bathTile = k1Page.locator('.care-medicine').getByRole('button', { name: '朝朝洗澡', exact: true });
       assert.equal(await k1Tile.isDisabled(), true);
+      assert.equal(await bathTile.isDisabled(), true);
       await k1Page.locator('#care-k1-thursday').click();
       assert.match(await k1Page.locator('#sheet').innerText(), /12月1日 周二\s+→\s+12月3日 周四/);
       assert.match(await k1Page.locator('#sheet').innerText(), /12月8日 周二\s+→\s+12月10日 周四/);
@@ -700,6 +703,20 @@ test('手机喂养页支持喂奶切换、分别补记大小便、快捷用药�
       await k1Page.reload();
       assert.equal(await k1Page.locator('#care-day').inputValue(), '2026-12-02');
       assert.equal(await k1Tile.isEnabled(), true);
+      assert.equal(await tileBackground(k1Tile), 'rgb(255, 243, 205)');
+      assert.equal(await tileBackground(bathTile), await tileBackground(k1Tile));
+      assert.match(await bathTile.innerText(), /21:00/);
+      await k1Page.evaluate(async () => {
+        const { store } = await import('/js/store.js');
+        store.upsertEvent({ ...store.getEvent('bath'), time: '20:30' });
+      });
+      assert.match(await bathTile.innerText(), /20:30/);
+      await bathTile.click();
+      assert.match(await k1Page.locator('#sheet').innerText(), /12月3日 周四 20:30/);
+      await k1Page.locator('#evdDone').click();
+      assert.equal(current(await read(), 'bath').done, true);
+      assert.match(await bathTile.innerText(), /已完成/);
+      assert.equal(await tileBackground(bathTile), 'rgb(255, 243, 205)');
       await k1Tile.click();
       assert.equal(await k1Page.locator('#care-date').inputValue(), '2026-12-03');
       assert.equal(await k1Page.locator('#care-date').getAttribute('readonly'), '');
@@ -730,6 +747,7 @@ test('手机喂养页支持喂奶切换、分别补记大小便、快捷用药�
       assert.equal(saved.care[0].time, '06:30');
       assert.match(await k1Tile.innerText(), /06:30 已服/);
       assert.equal(await k1Tile.isDisabled(), true);
+      assert.equal(await tileBackground(k1Tile), 'rgb(255, 243, 205)');
       assert.equal(await k1Page.locator('.care-timeline li').filter({ hasText: '维生素K1' }).count(), 1);
       await k1Page.locator('#tabbar [data-tab="home"]').click();
       await k1Page.locator('#doneFold').click();
@@ -753,6 +771,12 @@ test('手机喂养页支持喂奶切换、分别补记大小便、快捷用药�
       assert.equal((await read()).care.every((record) => record.deleted), true);
       await k1Page.locator('#care-cancel').click();
       assert.equal(await k1Tile.isDisabled(), true);
+      await k1Page.evaluate(async () => {
+        const { store } = await import('/js/store.js');
+        store.upsertEvent({ ...store.getEvent('bath'), date: '2026-12-04' });
+      });
+      assert.equal(await bathTile.isDisabled(), true);
+      assert.equal(await tileBackground(bathTile), 'rgb(242, 244, 243)');
     } finally {
       await k1Context.close();
     }

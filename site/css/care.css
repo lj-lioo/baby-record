@@ -353,18 +353,18 @@ button.care-row { cursor: pointer; }
 .care-average-empty { color: var(--ink3); }
 .care-medicine-actions { margin-top: 0; gap: 8px; }
 .care-med-tile { display: grid; align-content: start; justify-items: start; gap: 5px; cursor: pointer; min-width: 0;
-  padding: 10px 8px; text-align: left; border: 0; border-radius: 15px; background: var(--tile); color: var(--ink); white-space: nowrap; }
-.care-med-tile.is-due { box-shadow: inset 0 0 0 1px var(--med); }
-.care-med-tile.is-taken { background: var(--med-s); color: var(--brand-d); }
+  --check-fill: var(--med); padding: 10px 8px; text-align: left; border: 0; border-radius: 15px;
+  background: var(--tile); color: var(--ink); white-space: nowrap; }
+.care-med-tile.is-daily { background: var(--med-s); color: var(--brand-d); }
+.care-med-tile.is-scheduled { --check-fill: #946817; background: #fff3cd; color: #6f4c0d; box-shadow: inset 0 0 0 1px #efd27f; }
 .care-med-tile:disabled { cursor: default; }
-.care-med-tile:disabled:not(.is-taken) { color: var(--ink2); }
-.care-med-tile:disabled:not(.is-taken) .care-med-check:not(.is-filled) { background: transparent; }
-.care-med-tile:disabled:not(.is-taken) .care-med-check.is-filled { background: var(--ink2); }
+.care-med-tile:disabled:not(.is-scheduled) { color: var(--ink2); }
+.care-med-tile:disabled:not(.is-scheduled) .care-med-check { background: transparent; }
 .care-med-progress { display: flex; gap: 4px; margin-bottom: 3px; }
 .care-med-check { display: grid; place-items: center; width: 22px; height: 22px; border: 1.5px solid var(--disabled); border-radius: 50%; background: var(--card); }
-.care-med-check.is-filled { background: var(--med); color: var(--card); border-color: transparent; font-size: 13px; }
+.care-med-tile.is-scheduled .care-med-check:not(.is-filled) { border-color: #c89d43; }
+.care-med-check.is-filled { background: var(--check-fill); color: var(--card); border-color: transparent; font-size: 13px; }
 .care-med-details { display: grid; gap: 2px; }
-.care-med-count { font-size: 11px; font-weight: 750; color: var(--brand-d); }
 .care-medicine > .care-link { margin-top: 8px; }
 .care-med-tile strong { font-size: clamp(12px, 3.4vw, 14px); font-weight: 700; white-space: nowrap; }
 .care-med-tile small { color: var(--ink2); font-size: 11px; white-space: nowrap; }

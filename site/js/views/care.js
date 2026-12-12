@@ -13,10 +13,12 @@ import { openCareImport } from './care-import.js';
 import { careTrend } from './care-trend.js';
 import { feedingAnalysis, renderFeedingAnalysis } from './care-analysis.js';
 import { alarmState, openAlarmBatchSheet, openAlarmSheet } from './actions.js';
+import { openEventDetail } from './home.js';
 import { openBabyProfile } from './settings.js';
 
 const VITAMIN_AD = '维生素AD';
 const PROBIOTICS = '益生菌';
+const BATH_TITLE = '朝朝洗澡';
 const DOSE_SUGGESTIONS = [VITAMIN_AD, PROBIOTICS, VITAMIN_K1];
 const STAT_LABELS = { nursing: '母乳', bottleMl: '奶粉', stool: '大便', urine: '小便', sleepMinutes: '睡眠', dose: '用药' };
 const DAILY_COUNT = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 2 });
@@ -203,54 +205,53 @@ function sleepCard(minutes, active, lastWake, editable, onCurrentCycle) {
   </${tag}>`;
 }
 
-function medicineTile({ key, name, entries, target = 1, disabled = false, complete = entries.length >= target, summary, plan, existing }) {
-  const slots = Array.from({ length: target }, (_, index) => {
-    const checked = complete || index < entries.length;
-    return `<span class="care-med-check${checked ? ' is-filled' : ''}">${checked ? lineIcon('check') : ''}</span>`;
-  }).join('');
+function dailyItemTile({ key, name, kind = 'dose', complete, state = '', details, eventId, existingDoseId, disabled = false }) {
   const statusId = 'care-med-status-' + key;
-  const entryTimes = entries.slice(0, target).reverse()
-    .map((entry) => `<small>${entry.time ? esc(entry.time) + ' 已服' : '时间未记'}</small>`).join('');
-  const state = complete ? ' is-taken' : plan && !disabled ? ' is-due' : '';
-  return `<button type="button" class="care-med-tile${state}" data-care-kind="dose"
-    data-care-medicine="${esc(name)}" ${plan && !disabled ? `data-care-event-id="${esc(plan.id)}"` : ''}
-    ${existing && !disabled ? `data-care-existing-dose="${esc(existing.id)}"` : ''} aria-label="${esc(name)}"
+  return `<button type="button" class="care-med-tile ${state}" data-care-kind="${kind}"
+    ${kind === 'dose' ? `data-care-medicine="${esc(name)}"` : ''}
+    ${eventId ? `data-care-event-id="${esc(eventId)}"` : ''}
+    ${existingDoseId ? `data-care-existing-dose="${esc(existingDoseId)}"` : ''} aria-label="${esc(name)}"
     aria-describedby="${statusId}" ${disabled ? 'disabled' : ''}>
-    <span class="care-med-progress" aria-hidden="true">${slots}</span>
+    <span class="care-med-progress" aria-hidden="true"><span class="care-med-check${complete ? ' is-filled' : ''}">${complete ? lineIcon('check') : ''}</span></span>
     <strong>${esc(name)}</strong>
     <span class="care-med-details" id="${statusId}">
-      ${target > 1 ? `<span class="care-med-count">已服 ${entries.length} / ${target} 次</span>` : ''}
-      ${entryTimes || (summary || target > 1 ? '' : '<small>未记录</small>')}
-      ${summary ? `<small>${summary}</small>` : ''}
+      ${details.filter(Boolean).map((detail) => `<small>${esc(detail)}</small>`).join('')}
     </span>
   </button>`;
 }
 
-function medicineCard(records, date, onCurrentCycle, scheduleDate, thursdayPlan) {
+function dailyItemsCard(records, date, onCurrentCycle, scheduleDate, thursdayPlan) {
   const doses = records.filter((record) => record.kind === 'dose' && careDay(record) === date).sort(careNewest);
-  const ad = doses.filter((record) => record.name === VITAMIN_AD);
-  const probiotics = doses.filter((record) => record.name === PROBIOTICS);
-  const scheduled = store.eventsOn(scheduleDate).filter(isK1Schedule);
+  const ad = doses.find((record) => record.name === VITAMIN_AD);
+  const adStatus = ad ? ['已完成', ad.time].filter(Boolean).join(' ') : '未完成';
+  const events = store.eventsOn(scheduleDate);
+  const scheduled = events.filter(isK1Schedule);
   const plan = scheduled.length === 1 ? scheduled[0] : null;
   const plannedDoses = plan ? k1DosesForEvent(records, plan).sort(careNewest) : [];
   const existing = plannedDoses[0];
   const ambiguous = scheduled.length > 1 || plannedDoses.length > 1 ||
     !!(existing && (existing.date !== plan.date || existing.doseEventId && existing.doseEventId !== plan.id));
-  const k1 = plannedDoses.length ? plannedDoses : doses.filter((record) => isK1DoseName(record.name));
+  const k1 = existing || doses.find((record) => isK1DoseName(record.name));
+  const k1Time = k1 && (k1.time ? `${k1.time} 已服` : '时间未记');
   const k1Summary = ambiguous ? '请核对日程'
-    : plan?.done ? (k1.length ? '' : '日程已完成')
-    : !plan ? (k1.length ? '' : '无用药安排')
+    : plan?.done ? (k1 ? '' : '日程已完成')
+    : !plan ? (k1 ? '' : '无用药安排')
     : existing ? '待完成日程' : scheduleDate === date ? '待服' : '今日待服';
-  const total = 2 + Number(scheduled.length > 0);
-  const completed = Number(ad.length > 0) + Number(probiotics.length >= 2) + Number(!!plan?.done);
+  const bathEvents = events.filter((event) => event.title === BATH_TITLE);
+  const bath = bathEvents.find((event) => !event.done) ?? bathEvents[0];
+  const total = 1 + Number(scheduled.length > 0) + Number(!!bath);
+  const completed = Number(!!ad) + Number(!!plan?.done) + Number(!!bath?.done);
   return `<section class="card care-medicine">
-    <div class="care-heading"><h2>${onCurrentCycle ? '今日用药' : '当日用药'}</h2>
+    <div class="care-heading"><h2>${onCurrentCycle ? '今日事项' : '当日事项'}</h2>
       <span class="care-meta">已完成 ${completed} / ${total} 项</span></div>
     <div class="care-medicine-actions">
-      ${medicineTile({ key: 'ad', name: VITAMIN_AD, entries: ad })}
-      ${medicineTile({ key: 'probiotics', name: PROBIOTICS, entries: probiotics, target: 2 })}
-      ${medicineTile({ key: 'k1', name: VITAMIN_K1, entries: k1, plan, existing,
-        disabled: !plan || plan.done || ambiguous, complete: !!plan && (plan.done || k1.length > 0), summary: k1Summary })}
+      ${dailyItemTile({ key: 'ad', name: VITAMIN_AD, complete: !!ad, state: 'is-daily', details: [adStatus] })}
+      ${dailyItemTile({ key: 'k1', name: VITAMIN_K1, eventId: plan?.id, existingDoseId: existing?.id,
+        disabled: !plan || plan.done || ambiguous, complete: !!plan && (plan.done || !!k1),
+        state: scheduled.length ? 'is-scheduled' : '', details: [k1Time, k1Summary] })}
+      ${dailyItemTile({ key: 'bath', name: BATH_TITLE, kind: 'bath', eventId: bath?.id, disabled: !bath,
+        complete: !!bath?.done, state: bath ? 'is-scheduled' : '',
+        details: [bath ? bath.time || '全天' : '无洗澡安排', bath?.done ? '已完成' : ''] })}
     </div>
     ${thursdayPlan && (thursdayPlan.changes.length || thursdayPlan.blocked.length)
       ? '<button type="button" class="care-link" id="care-k1-thursday">K1 改到周四</button>' : ''}
@@ -436,7 +437,7 @@ export function renderCare(root) {
       ${date !== defaultDate ? `<button type="button" class="care-link" id="care-today">${isStats ? '最近一期' : currentCycle === today ? '今天' : '当前周期'}</button>` : ''}
     </div>
     ${section === 'log' ? `${editable ? quickActions(onCurrentCycle, canUndo(), recent, sleep, date) : `<div class="card">${sleep}</div>`}
-      ${editable ? medicineCard(records, date, onCurrentCycle, scheduleDate, thursdayPlan) : ''}
+      ${editable ? dailyItemsCard(records, date, onCurrentCycle, scheduleDate, thursdayPlan) : ''}
       <section class="card"><div class="care-heading"><h2>${date === today ? '今天' : cnDate(date)}汇总</h2>
         <button type="button" class="care-link" aria-label="查看统计" data-care-section="stats">统计 ${lineIcon('r')}</button></div>${dailySummaryTiles(report.totals)}</section>
       ${dailyLog(date, records, historical, editable)}` : renderStats(report, trend.html) + analysis}
@@ -517,6 +518,10 @@ export function renderCare(root) {
     button.onclick = () => {
       const { careKind, careMedicine, careEventId, careExistingDose } = button.dataset;
       const event = careEventId && store.getEvent(careEventId);
+      if (careKind === 'bath') {
+        if (event) openEventDetail(event);
+        return;
+      }
       const existing = careExistingDose ? store.getCare(careExistingDose) : null;
       if (careMedicine === VITAMIN_K1 && (!event || careExistingDose && !existing)) {
         renderCare(root);
