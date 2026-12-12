@@ -21,7 +21,23 @@ const LISTEN_ERRORS = new Map([
   ['aborted', '听写已中断，可以重试或用键盘听写'],
 ]);
 
-export function openCareVoice({ day, onSaved }) {
+export function bindCareVoice(voice) {
+  voice.onclick = openCareVoice;
+  let touchStart;
+  voice.addEventListener('touchstart', (event) => {
+    touchStart = event.touches.length === 1 ? event.touches[0] : null;
+  }, { passive: true });
+  voice.addEventListener('touchend', (event) => {
+    const touch = event.changedTouches[0];
+    if (!touchStart || !touch || event.touches.length || touch.identifier !== touchStart.identifier
+        || Math.hypot(touch.clientX - touchStart.clientX, touch.clientY - touchStart.clientY) > 10) return;
+    event.preventDefault();
+    openCareVoice();
+  }, { passive: false });
+}
+
+function openCareVoice() {
+  if (document.querySelector('#care-voice-thread')) return;
   if (!requireEditEvents('当前身份可以查看喂养记录')) return;
   const Recognition = window.SpeechRecognition || window.webkitSpeechRecognition;
   const preferSystemKeyboard = isIOS();
@@ -102,7 +118,8 @@ export function openCareVoice({ day, onSaved }) {
       if (!text || !thread.isConnected || document.hidden || !requireEditEvents()) return;
       if (text.length > 500) { message('请把内容分成几句，每次说短一点。'); return; }
       showNotice('');
-      const result = interpretCareSpeech(text, { day, now: Date.now(), medicines: store.meds().map((m) => m.name), pending });
+      // 由听写内容和当前时间决定记录日期，不继承日历所选日期或上一次补记日期。
+      const result = interpretCareSpeech(text, { now: Date.now(), medicines: store.meds().map((m) => m.name), pending });
       message(text, true);
       if (result.question) {
         pending = result.pending;
@@ -119,7 +136,6 @@ export function openCareVoice({ day, onSaved }) {
         return;
       }
       pending = [];
-      day = lastSaved[0].date;
       input.value = '';
       reset.hidden = true;
       undo.hidden = false;
@@ -131,7 +147,7 @@ export function openCareVoice({ day, onSaved }) {
       });
       message(`已记录 ${lines.length} 条\n${lines.join('\n')}`);
       mic.textContent = '🎙️ 再记一条';
-      onSaved(lastSaved);
+      window.dispatchEvent(new CustomEvent('select-care-day', { detail: careDay(lastSaved[0]) }));
     };
     const listener = careListener(Recognition, {
       onState: (state) => {
@@ -225,7 +241,7 @@ export function openCareVoice({ day, onSaved }) {
     undo.onclick = () => {
       if (!lastSaved.length || !requireEditEvents()) return;
       if (lastSaved.some((record) => store.getCare(record.id)?.updatedAt !== record.updatedAt)) {
-        message('本次记录已有变化，请在记录页逐条查看。');
+        message('本次记录已有变化，请到「喂养」的「记录明细」中查看。');
         return;
       }
       try { store.deleteCareBatch(lastSaved.map((record) => record.id)); }

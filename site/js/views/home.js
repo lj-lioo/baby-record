@@ -3,7 +3,7 @@ import { store } from '../store.js';
 import { CATEGORIES } from '../categories.js';
 import { todayStr, addDays, ymd, parseYmd, cnDate, weekday, countdown, pad } from '../dates.js';
 import { fireAtOf, reminderLabel } from '../reminders.js';
-import { esc, toast, openSheet, closeSheet } from '../ui.js';
+import { esc, toast, openSheet, closeSheet, lineIcon } from '../ui.js';
 import { openEditor } from './editor.js';
 import { canEditEvents, requireEditEvents, requireAlarm } from '../roles.js';
 import { openAlarmSheet, alarmState } from './actions.js';
@@ -14,7 +14,7 @@ import { windowOf, windowStatus, planOutside } from '../windows.js';
 import { renderPaidCard, markDone } from './paidcat.js';
 import { renderFreeVaxCard } from './freevax.js';
 import { replacementHints, priceBriefOfSid } from '../paidvax.js';
-import { openVoice } from './voice.js';
+import { bindCareVoice } from './care-voice.js';
 
 const ui = { month: null, selected: null, focus: null, scrollTo: null, pendOpen: false, doneOpen: false, dayOpen: null, details: new Set() }; // v1.12.7：待完成/已完成每次打开默认收起，不记忆
 let repHints = new Map(); // v1.7.0：已计划的自费疫苗可替代的免费剂次
@@ -30,14 +30,17 @@ export function renderHome(root) {
 
   root.innerHTML = `
     <section class="card remind-card" id="remindCard"></section>
-    <button type="button" class="voice-cta" id="btnVoice">🎤 说一句话记事<span>如「11月5号买奶粉」</span></button>
+    ${canEditEvents() ? `<button type="button" class="btn block care-voice-button" id="btnVoice" aria-label="语音听写">
+      <span class="care-mic">${lineIcon('mic')}</span><span>语音听写，快速记录</span><small>“刚喂了60毫升”</small>
+    </button>` : ''}
     <section class="card" id="calCard"></section>
     <div id="vaxCta"></div>
     <section class="card" id="dayCard"></section>
     <section class="card paid-card free-card" id="freeVaxCard"></section>
     <section class="card paid-card" id="paidCard"></section>`;
 
-  root.querySelector('#btnVoice').onclick = () => openVoice();
+  const voice = root.querySelector('#btnVoice');
+  if (voice) bindCareVoice(voice);
   repHints = replacementHints(store.events()); // 日历针标红叉也要用，须在 renderCalendar 之前
   renderReminderCard(root.querySelector('#remindCard'));
   renderCalendar(root.querySelector('#calCard'));

@@ -110,9 +110,9 @@ a { color: var(--primary-dark); }
 .cal-head .month { font-size: 18px; font-weight: 800; }
 .icon-btn { border: 0; background: var(--peach); color: var(--primary-dark); width: 38px; height: 38px; border-radius: 12px; font-size: 20px; font-weight: 800; }
 .today-btn { border: 0; background: transparent; color: var(--primary-dark); font-weight: 700; font-size: 14px; }
-.weekdays, .days { display: grid; grid-template-columns: repeat(7, 1fr); }
+.weekdays, .days { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); }
 .weekdays div { text-align: center; font-size: 12px; color: var(--muted); padding: 4px 0; }
-.day { position: relative; aspect-ratio: 1 / 1.08; border: 0; background: transparent; border-radius: 14px; display: flex; flex-direction: column; align-items: center; justify-content: flex-start; padding-top: 6px; font-size: 16px; }
+.day { position: relative; width: 100%; min-width: 0; min-height: 48px; aspect-ratio: 1 / 1.08; border: 0; background: transparent; border-radius: 14px; display: flex; flex-direction: column; align-items: center; justify-content: flex-start; padding: 6px 0 1px; font-size: 16px; }
 .day.other-month { color: #CDBFC3; }
 .day.today .num { background: var(--primary); color: #fff; }
 .day.selected { background: var(--peach); }
@@ -462,20 +462,6 @@ summary { font-weight: 700; cursor: pointer; }
 /* v1.10.1 名字后括号总天数 */
 .topbar h1 .title-days { font-size: 0.5em; font-weight: 600; margin-left: 2px; vertical-align: baseline; opacity: .85; }
 
-/* v1.11.0 一句话记事 */
-.voice-cta { display: flex; align-items: center; justify-content: center; gap: 8px; width: calc(100% - 24px); margin: 6px 12px 10px; padding: 14px; border: 0; border-radius: 16px; background: linear-gradient(135deg, #FF8F7A, #F0705A); color: #fff; font-size: 18px; font-weight: 800; box-shadow: 0 6px 16px rgba(240,112,90,0.35); }
-.voice-cta span { font-size: 13px; font-weight: 500; opacity: .9; }
-.v-text { width: 100%; font-size: 18px; min-height: 84px; resize: vertical; }
-.v-tip { margin: 6px 0 10px; }
-.v-hold { width: 100%; margin-bottom: 10px; user-select: none; -webkit-user-select: none; touch-action: none; }
-.v-hold { -webkit-touch-callout: none; }
-.v-hold.on { background: #E03131; color: #fff; animation: vpulse 1s ease-in-out infinite; }
-@keyframes vpulse { 0%,100% { box-shadow: 0 0 0 0 rgba(224,49,49,.55); } 50% { box-shadow: 0 0 0 10px rgba(224,49,49,0); } }
-.v-hold-tip { color: #E03131; margin: -4px 0 10px; }
-.v-card { border: 1px solid #F3D9D2; border-radius: 14px; padding: 10px; margin: 8px 0; background: #FFF8F5; }
-.v-row { display: flex; gap: 8px; align-items: center; margin: 4px 0; }
-.v-row .input { flex: 1; min-width: 0; }
-.v-meta .v-when { flex: 1; text-align: right; }
 /* v1.12.0 用药记录 */
 .md-card { margin-top: 14px; }
 .md-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
@@ -582,9 +568,8 @@ body { font-variant-numeric: tabular-nums; }
 .tabbar a.active { color: var(--brand); }
 .tabbar .ti { display: flex; }
 .tabbar .ti svg { inline-size: 24px; block-size: 24px; }
-.btn, .voice-cta { box-shadow: var(--brand-shadow); }
+.btn { box-shadow: var(--brand-shadow); }
 .btn.secondary, .btn.ghost { box-shadow: none; }
-.voice-cta { background: var(--brand-gradient); }
 .remind-card, .remind-card.has-urgent { background: var(--notice-bg); border-color: var(--notice-line); }
 .ritem.lvl-today { box-shadow: inset 0 0 0 2px var(--notice-today); }
 .ritem.lvl-overdue { box-shadow: inset 0 0 0 2px var(--notice-overdue); }

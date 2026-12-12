@@ -192,7 +192,6 @@ button.care-row { cursor: pointer; }
 .care-dose-options { margin: -3px 0 10px; }
 .care-error { color: var(--danger); font-weight: 700; }
 .care-delete { margin-top: 8px; }
-.care-voice-button { margin-bottom: 9px; min-height: 46px; }
 .care-import-link { margin-top: 4px; }
 .care-import-list { margin: 8px 0; padding: 0; list-style: none; }
 .care-import-list label { display: flex; align-items: flex-start; gap: 8px; padding: 8px 0; border-bottom: 1px solid var(--line); }
@@ -322,7 +321,7 @@ button.care-row { cursor: pointer; }
 .care-heading h2 { font-size: 18px; margin: 0; font-weight: 800; }
 .care-meta, .care-tile-meta { font-size: 12px; font-weight: 500; color: var(--ink2); }
 .care-link { color: var(--brand-d); min-height: 28px; padding: 4px 0; gap: 2px; white-space: nowrap; }
-.care-voice-button { display: flex; gap: 10px; min-height: 55px; margin: 0 0 12px; padding: 8px 10px; border-radius: 17px;
+.care-voice-button { display: flex; gap: 10px; min-height: 55px; margin: 0 0 16px; padding: 8px 10px; border-radius: 17px;
   justify-content: flex-start; font-size: clamp(14px, 4vw, 16px); font-weight: 700; background: var(--brand-gradient); box-shadow: var(--brand-shadow); }
 .care-voice-button small { font-size: 11px; font-weight: 500; margin-left: auto; opacity: .88; white-space: nowrap; }
 .care-mic { display: grid; place-items: center; flex: none; width: 34px; height: 34px; border-radius: 12px; background: rgba(255,255,255,.18); font-size: 19px; }

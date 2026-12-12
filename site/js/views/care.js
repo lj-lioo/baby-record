@@ -8,7 +8,6 @@ import { ageOnDate, medDoses } from '../growth.js';
 import { canEditGrowth, canEditProfile, requireEditEvents } from '../roles.js';
 import { store } from '../store.js';
 import { closeSheet, confirmSheet, esc, lineIcon, openSheet, toast } from '../ui.js';
-import { openCareVoice } from './care-voice.js';
 import { openCareImport } from './care-import.js';
 import { careTrend } from './care-trend.js';
 import { feedingAnalysis, renderFeedingAnalysis } from './care-analysis.js';
@@ -54,6 +53,14 @@ let diaperPromptSince;
 let diaperAcknowledgment;
 try { diaperAcknowledgment = JSON.parse(localStorage.getItem(DIAPER_REMINDER_KEY)); }
 catch { /* 本机存储不可用时，继续使用当前页面的计时 */ }
+
+// 在其他页面保存记录后，下次打开喂养时显示对应的记录周期。
+window.addEventListener('select-care-day', ({ detail }) => {
+  const [today, time] = toLocalInput(Date.now()).split('T');
+  selectedDate = detail === feedingCycleDate(today, time) ? '' : detail;
+  section = 'log';
+  undoRecords = [];
+});
 
 function oldDoseEntries(records) {
   const entries = new Map();
@@ -176,9 +183,6 @@ function quickActions(onCurrentCycle, canUndo, recent, sleep, cycle) {
   return `<section class="card care-quick">
     <div class="care-heading"><h2>${onCurrentCycle ? '快捷记录' : '补记当天'}</h2>
       <button type="button" class="care-link care-import-link" id="care-import">批量补录 ${lineIcon('r')}</button></div>
-    <button type="button" class="btn block care-voice-button" id="care-voice" aria-label="语音听写">
-      <span class="care-mic">${lineIcon('mic')}</span><span>语音听写，快速记录</span><small>“刚喂了60毫升”</small>
-    </button>
     <div class="care-quick-grid">
       ${quickTile('feed', '喂奶', recent.feed, onCurrentCycle, cycle)}
       ${sleep}
@@ -280,7 +284,7 @@ function dailyLog(date, records, historical, editable) {
       ? `<button type="button" class="care-row" data-care-id="${esc(record.id)}">${content}<span class="care-edit"><span class="agy-sr">编辑</span>${lineIcon('more')}</span></button>`
       : `<div class="care-row">${content}</div>`}</li>`;
   };
-  return `<section class="card care-timeline"><div class="care-heading"><h2>当天记录</h2><span class="care-meta">共 ${rows.length} 条</span></div>
+  return `<section class="card care-timeline"><div class="care-heading"><h2>记录明细</h2><span class="care-meta">共 ${rows.length} 条</span></div>
     ${rows.length ? `<ul>${rows.filter((record) => !record.paper).map(renderRow).join('')}
       ${paper.length ? `<li><details class="care-paper-page">
         <summary>纸本记录 <span class="small muted">08:00 至次日 08:00 · ${paper.length} 项</span></summary>
@@ -440,10 +444,11 @@ export function renderCare(root) {
       <p>${lineIcon('clock')}${isStats ? `每天 ${FEEDING_DAY_START} 纳入刚结束的喂养周期` : `${cnDate(date)} ${FEEDING_DAY_START} 至次日 ${FEEDING_DAY_START} · 凌晨归入本周期`}</p>
       ${date !== defaultDate ? `<button type="button" class="care-link" id="care-today">${isStats ? '最近一期' : currentCycle === today ? '今天' : '当前周期'}</button>` : ''}
     </div>
-    ${section === 'log' ? `${editable ? quickActions(onCurrentCycle, canUndo(), recent, sleep, date) : `<div class="card">${sleep}</div>`}
-      ${editable ? dailyItemsCard(records, date, onCurrentCycle, scheduleDate, thursdayPlan) : ''}
+    ${section === 'log' ? `
       <section class="card"><div class="care-heading"><h2>${date === today ? '今天' : cnDate(date)}汇总</h2>
         <button type="button" class="care-link" aria-label="查看统计" data-care-section="stats">统计 ${lineIcon('r')}</button></div>${dailySummaryTiles(report.totals)}</section>
+      ${editable ? quickActions(onCurrentCycle, canUndo(), recent, sleep, date) : `<div class="card">${sleep}</div>`}
+      ${editable ? dailyItemsCard(records, date, onCurrentCycle, scheduleDate, thursdayPlan) : ''}
       ${dailyLog(date, records, historical, editable)}` : renderStats(report, trend.html) + analysis}
   </div>`;
   trend?.bind(root);
@@ -490,28 +495,6 @@ export function renderCare(root) {
     const active = activeSleep(store.care());
     openEditor('sleep', date, active, showSleep, { sleepAction: active ? 'wake' : 'start' });
   };
-  const voice = root.querySelector('#care-voice');
-  if (voice) {
-    const openVoice = () => {
-      if (document.querySelector('#care-voice-thread')) return;
-      openCareVoice({ day: selectedDate, onSaved: (records) => {
-        undoRecords = [];
-        setDate(careDay(records[0]));
-      } });
-    };
-    voice.onclick = openVoice;
-    let touchStart;
-    voice.addEventListener('touchstart', (event) => {
-      touchStart = event.touches.length === 1 ? event.touches[0] : null;
-    }, { passive: true });
-    voice.addEventListener('touchend', (event) => {
-      const touch = event.changedTouches[0];
-      if (!touchStart || !touch || event.touches.length || touch.identifier !== touchStart.identifier
-          || Math.hypot(touch.clientX - touchStart.clientX, touch.clientY - touchStart.clientY) > 10) return;
-      event.preventDefault();
-      openVoice();
-    }, { passive: false });
-  }
   const thursday = root.querySelector('#care-k1-thursday');
   if (thursday) thursday.onclick = () => openK1ThursdaySheet(thursdayPlan);
   const importButton = root.querySelector('#care-import');

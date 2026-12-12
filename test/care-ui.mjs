@@ -81,7 +81,10 @@ test('手机喂养页支持喂奶切换、分别补记大小便、快捷用药�
   const summary = page.locator('.care-day-totals');
   assert.deepEqual(await summary.locator(':scope > div > span').allTextContents(), ['母乳', '瓶喂', '大便', '小便', '用药']);
 
-  assert.deepEqual(await page.locator('#care-voice + .care-quick-grid [data-care-kind]').evaluateAll((buttons) =>
+  assert.deepEqual(await page.locator('.care-page > section.card > .care-heading h2').allTextContents(),
+    ['今天汇总', '快捷记录', '今日事项', '记录明细']);
+  assert.equal(await page.locator('#care-voice, #btnVoice, .care-voice-button').count(), 0);
+  assert.deepEqual(await page.locator('.care-quick-grid [data-care-kind]').evaluateAll((buttons) =>
     buttons.map((button) => [button.dataset.careKind, button.getAttribute('aria-label')])),
   [['feed', '喂奶'], ['stool', '大便'], ['urine', '小便']]);
   assert.equal(await page.locator('.care-quick-grid .care-add-dot').count(), 0);
@@ -325,7 +328,13 @@ test('手机喂养页支持喂奶切换、分别补记大小便、快捷用药�
   assert.equal(await page.locator('#care-day').inputValue(), '2024-02-29');
 
   await page.getByRole('button', { name: '记录', exact: true }).click();
+  const savedCare = async (kind) => (await readStore()).care.filter((r) => !r.deleted && r.kind === kind);
+  const calendarBefore = (await readStore()).events;
+  await page.locator('#tabbar [data-tab=home]').click();
   const voice = page.getByRole('button', { name: /语音听写/ });
+  await voice.waitFor();
+  assert.equal(await page.locator('#remindCard + #btnVoice + #calCard').count(), 1);
+  assert.equal(await page.getByText(/说一句话记事/).count(), 0);
   await voice.click();
   const conversation = page.getByRole('log', { name: '喂养记录对话' });
   const mic = page.locator('#care-voice-mic');
@@ -355,14 +364,14 @@ test('手机喂养页支持喂奶切换、分别补记大小便、快捷用药�
   await emitSpeech('用瓶子味的喝了30毫升', true);
   await conversation.getByText(/已记录 1 条.*08:00.*瓶喂.*30 mL/s).waitFor();
   assert.equal(await conversation.getByText(/母乳亲喂，还是用奶瓶喂/).count(), 1);
-  assert.equal(await timeline.getByText('30 mL', { exact: true }).count(), 1);
+  assert.equal((await savedCare('bottle')).filter((r) => r.ml === 30).length, 1);
   await page.getByRole('button', { name: '撤销本次记录' }).click();
-  assert.equal(await timeline.getByText('30 mL', { exact: true }).count(), 0);
+  assert.equal((await savedCare('bottle')).filter((r) => r.ml === 30).length, 0);
   await mic.click();
   await emitSpeech('上午八点瓶喂了一百毫升', true);
   await page.getByRole('button', { name: '取消听写' }).click();
   assert.equal(await page.evaluate(() => window.careRecognizer.aborted), true);
-  assert.equal(await timeline.getByText('100 mL', { exact: true }).count(), 0);
+  assert.equal((await savedCare('bottle')).filter((r) => r.ml === 100).length, 0);
 
   await mic.click();
   await startCapture();
@@ -418,13 +427,13 @@ test('手机喂养页支持喂奶切换、分别补记大小便、快捷用药�
   await dictation.fill('早上八点亲喂了十二分钟');
   await dictation.fill('早上八点亲喂了十二分钟，然后刚刚拉了一次软便');
   await conversation.getByText(/已记录 2 条/).waitFor();
-  assert.equal(await timeline.getByText('12 分钟', { exact: true }).count(), 1);
+  assert.equal((await savedCare('nursing')).filter((r) => r.minutes === 12).length, 1);
 
   await page.getByRole('button', { name: '打字' }).click();
   await dictation.fill('晚点喂70毫升配方奶');
   await page.getByRole('button', { name: '发送' }).click();
   await conversation.getByText(/疑问、否定或计划/).waitFor();
-  assert.equal(await timeline.getByText(/70 mL/).count(), 0);
+  assert.equal((await savedCare('bottle')).filter((r) => r.ml === 70).length, 0);
   await page.getByRole('button', { name: '完成', exact: true }).click();
 
   await page.evaluate(() => {
@@ -465,8 +474,13 @@ test('手机喂养页支持喂奶切换、分别补记大小便、快捷用药�
   assert.equal(await processText.isVisible(), true);
   await dictation.fill('刚才小便了');
   await conversation.getByText(/已记录 1 条.*小便/s).waitFor();
-  assert.equal(await timeline.getByRole('button', { name: /09:10.*小便/ }).count(), 1);
   await page.getByRole('button', { name: '完成', exact: true }).click();
+  assert.deepEqual((await readStore()).events, calendarBefore);
+  await page.locator('#tabbar [data-tab=care]').click();
+  await timeline.waitFor();
+  assert.equal(await timeline.getByRole('button', { name: /09:10.*小便/ }).count(), 1);
+  assert.equal(await timeline.getByText('12 分钟', { exact: true }).count(), 1);
+  assert.equal(await voice.count(), 0);
 
   const importButton = page.getByRole('button', { name: '批量补录', exact: true });
   const importFile = page.locator('#care-import-file');
@@ -528,9 +542,12 @@ test('手机喂养页支持喂奶切换、分别补记大小便、快捷用药�
   assert.equal(await timeline.getByRole('button').count(), 0);
   await page.setViewportSize({ width: 320, height: 700 });
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 320);
+  await page.locator('#tabbar [data-tab=home]').click();
+  await page.locator('#calCard').waitFor();
+  assert.equal(await voice.count(), 0);
   assert.deepEqual(errors, []);
 
-  await t.test('整张睡眠卡可点击，状态标签切换，时间可在当天记录编辑', async () => {
+  await t.test('整张睡眠卡可点击，状态标签切换，时间可在记录明细编辑', async () => {
     const sleepContext = await browser.newContext({ timezoneId: 'Asia/Shanghai' });
     try {
       await sleepContext.addInitScript(() => {
