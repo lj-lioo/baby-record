@@ -8,7 +8,7 @@ import { esc, lineIcon, toast } from '../ui.js';
 import { markDone } from './paidcat.js';
 import { openPlannedSheet } from './planned.js';
 
-const appointment = (event) => ['vaccine', 'paidvax', 'checkup'].includes(event.category);
+const appointment = (event) => ['vaccine', 'paidvax', 'checkup'].includes(event.category) || isK1Schedule(event);
 const byTime = (a, b) => (a.time || '99').localeCompare(b.time || '99');
 export const BATH_TITLE = '朝朝洗澡';
 
@@ -22,7 +22,7 @@ export function careSchedule(all, date, current) {
     if (!event.done && event.category === 'vaccine' && replaced.has(event.scheduleId)) continue;
     if (event.date === date) {
       events.push(event);
-    } else if (current && !event.done && appointment(event) && event.title !== BATH_TITLE && !isK1Schedule(event)
+    } else if (current && !event.done && appointment(event) && event.title !== BATH_TITLE
         && (event.date === tomorrow || event.date < date)) {
       arranged.push(event);
     }
@@ -89,7 +89,7 @@ function offerUndo(root, before, saved) {
   setTimeout(() => bar.remove(), 5000);
 }
 
-export function bindCareSchedule(root, date, current) {
+export function bindCareSchedule(root, date, current, openDose) {
   root.querySelectorAll('[data-plan-action]').forEach((button) => {
     button.onclick = () => {
       if (!requireEditEvents()) return;
@@ -101,7 +101,10 @@ export function bindCareSchedule(root, date, current) {
       const onSaved = (saved) => offerUndo(root, event, saved);
       switch (button.dataset.planAction) {
         case 'move': openPlannedSheet(event, { fromCare: true, onSaved }); break;
-        case 'confirm': markDone(event.id, { confirmDate: true, onSaved }); break;
+        case 'confirm':
+          if (isK1Schedule(event)) openDose(event);
+          else markDone(event.id, { confirmDate: true, onSaved });
+          break;
         case 'toggle':
           if (event.date === date) saveChange({ ...event, done: !event.done });
           break;

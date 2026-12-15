@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { atLocal } from '../site/js/dates.js';
+import { atLocal, todayStr } from '../site/js/dates.js';
+import { faceProgress } from '../site/js/care.js';
 import { careDay, feedDescription, liveSleepMinutes, sleepOnDay, summarizeCare } from '../site/js/care.js';
 import { interpretCareSpeech } from '../site/js/care-voice.js';
 
@@ -17,6 +18,30 @@ const day = '2026-12-03';
 const prev = '2026-12-02';
 const at = (time) => atLocal(day, time).getTime();
 const row = (kind, time, data = {}) => ({ kind, date: day, time, ...data });
+
+test('擦脸逐次计数，满四次停止，撤销和换日独立，不改变喂养汇总', () => {
+  store.resetAll();
+  const today = todayStr();
+  const oldDay = '2020-01-02';
+  store.addCare([{kind:'face', date:oldDay, time:'23:59'}]);
+  const progress = () => faceProgress(store.careForSync(), today);
+  assert.equal(progress().remaining, 4);
+  assert.equal(store.recordFaceWipe(oldDay), null);
+  const before = summarizeCare(store.care(), [], today, 1);
+  for (const n of [3, 2, 1, 0]) {
+    assert.ok(store.recordFaceWipe(today));
+    assert.equal(progress().remaining, n);
+  }
+  assert.equal(store.recordFaceWipe(today), null);
+  assert.equal(progress().count, 4);
+  assert.deepEqual(summarizeCare(store.care(), [], today, 1), before);
+  store.deleteCare(progress().last.id);
+  assert.equal(progress().remaining, 1);
+  assert.equal(faceProgress(store.care(), oldDay).count, 1);
+  assert.ok(store.recordFaceWipe(today));
+  assert.equal(progress().remaining, 0);
+  assert.equal(store.events().length, 0);
+});
 
 test('零点只改变汇总，不改纸本、无时间用药或原始时间戳', () => {
   const rows = [row('bottle', '23:59', { date: prev, ml: 30 }), row('bottle', '00:00', { ml: 60, paper: true }),

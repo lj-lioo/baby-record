@@ -98,19 +98,21 @@ test('今日事项和日程共用同一预约，跨日、补记、改期及完�
   await set(a, 14);
   assert.equal(await arranged(a).locator('.care-plan').count(), 1);
   assert.match(await v.innerText(), /明天 · 12月15日 10:30/);
-  assert.equal(await status(), '已完成 0 / 1 项');
+  assert.equal(await status(), '已完成 0 / 2 项');
+  assert.equal(await aRow('k1').count(), 0);
   await set(a, 15, '00:01:00');
   assert.equal(await a.locator('#care-day').inputValue(), day(15));
   assert.equal(await arranged(a).count(), 0);
-  assert.equal(await status(), '已完成 0 / 4 项');
+  assert.equal(await status(), '已完成 0 / 5 项');
   assert.equal(await v.evaluate((e) => e.classList.contains('is-scheduled')), true);
   assert.equal(await aRow('replaced').count(), 0);
   await aRow('other').locator('button').click();
-  assert.equal(await status(), '已完成 1 / 4 项');
+  assert.equal(await status(), '已完成 1 / 5 项');
   await set(a, 16);
   assert.match(await v.innerText(), /原约15日 · 待确认/);
-  assert.equal(await status(), '已完成 0 / 1 项');
-  assert.equal(await arranged(a).locator('.care-plan').count(), 1);
+  assert.equal(await status(), '已完成 0 / 2 项');
+  assert.equal(await arranged(a).locator('.care-plan').count(), 2);
+  assert.match(await aRow('k1').innerText(), /明天 · 12月17日/);
   // 本机写入失败不能让旧预约或旧提醒消失。
   await a.evaluate(() => {
     const original = Storage.prototype.setItem;
@@ -126,11 +128,14 @@ test('今日事项和日程共用同一预约，跨日、补记、改期及完�
   assert.equal(await a.evaluate(async () => (await import('/js/store.js')).store.getEvent('v').date), day(15));
   assert.equal(await a.evaluate(async () => (await import('/js/store.js')).store.state.snoozes.length), 2);
   await a.locator('#pd-save').click();
-  assert.equal(await arranged(a).count(), 0);
+  assert.equal(await v.count(), 0);
+  assert.equal(await aRow('k1').count(), 1);
   await a.locator('.care-plan-undo button').click();
   await set(a, 17);
   assert.match(await v.innerText(), /原约15日 · 待确认/);
-  assert.equal(await status(), '已完成 0 / 2 项');
+  assert.equal(await status(), '已完成 0 / 3 项');
+  assert.equal(await aRow('k1').count(), 0);
+  assert.equal(await card(a).getByRole('button', { name:'维生素K1', exact:true }).count(), 1);
   await a.locator('#care-back').click();
   assert.equal(await arranged(a).count(), 0);
   await a.locator('#care-today').click();
@@ -151,6 +156,15 @@ test('今日事项和日程共用同一预约，跨日、补记、改期及完�
   await a.locator('#g-2026-12-21 .item[data-id=v]').waitFor();
   assert.equal(await a.locator('#g-2026-12-15 .item[data-id=v]').count(), 0);
   await a.locator('[data-tab=care]').click();
+  await set(a, 18);
+  assert.match(await aRow('k1').innerText(), /原约17日 · 待确认/);
+  await aRow('k1').locator('[data-plan-action=confirm]').click();
+  assert.equal(await a.locator('#care-date').inputValue(), day(17));
+  await a.locator('#care-time').fill('08:30');
+  await a.locator('#care-form button[type=submit]').click();
+  await a.locator('#care-form').waitFor({state:'detached'});
+  await sync(a); await sync(b);
+  assert.ok((await data(b)).care.some((r) => r.date === day(17) && r.doseEventId === 'k1'));
   for (const n of [18, 19]) {
     await set(a, n);
     assert.equal(await arranged(a).count(), 0);
@@ -162,7 +176,7 @@ test('今日事项和日程共用同一预约，跨日、补记、改期及完�
   assert.match(await arranged(b).innerText(), /明天 · 12月21日/);
   await set(a, 21); await set(b, 21);
   await v.locator('[data-plan-action=toggle]').click();
-  assert.equal(await status(), '已完成 1 / 2 项');
+  assert.equal(await status(), '已完成 1 / 3 项');
   await sync(a); await sync(b);
   assert.match(await card(b).locator('[data-plan-id=v]').innerText(), /已完成/);
   await set(a, 22);

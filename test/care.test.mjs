@@ -297,4 +297,20 @@ test('原 Worker 可用原配对协议同步照护记录，重复拉取和旧备
   assert.deepEqual(a.store.getCare(sleep.id), complete);
   assert.equal(complete.time, '23:30');
   assert.equal(complete.endTime, '08:20');
+
+  // 两台家庭设备各点一次，按记录合并。撤销后不会被旧响应恢复。
+  const wipe = { kind: 'face', date: '2024-03-02', time: '09:00' };
+  const [wipeA] = a.store.addCare([wipe]);
+  const [wipeB] = b.store.addCare([wipe]);
+  await a.run();
+  await b.run();
+  await a.run();
+  assert.deepEqual(a.store.getCare(wipeB.id), wipeB);
+  assert.deepEqual(b.store.getCare(wipeA.id), wipeA);
+  a.store.deleteCare(wipeA.id);
+  await a.run();
+  await b.run();
+  b.store.applyRemoteCare([wipeA]);
+  assert.equal(b.store.getCare(wipeA.id), undefined);
+  assert.deepEqual(b.store.getCare(wipeB.id), wipeB);
 });

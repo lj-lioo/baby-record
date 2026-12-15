@@ -2,7 +2,15 @@ import { addDays, atLocal, cnDate, parseYmd, weekday, ymd } from './dates.js';
 
 export const MILK_TYPES = { breast: '母乳', formula: '配方奶', mixed: '混合', unknown: '未标注' };
 export const STOOL_TYPES = { soft: '软便', loose: '稀便', formed: '成形', hard: '偏硬' };
-export const CARE_LABELS = { nursing: '母乳亲喂', bottle: '瓶喂', stool: '大便', urine: '小便', dose: '用药', sleep: '睡眠' };
+export const CARE_LABELS = { nursing: '母乳亲喂', bottle: '瓶喂', stool: '大便', urine: '小便', dose: '用药', sleep: '睡眠', face: '朝朝擦脸' };
+export const FACE_GOAL = 4;
+
+// 每次擦脸独立同步。相同分钟内的两次操作也各自保留。
+export function faceProgress(records, date) {
+  const taps = records.filter((r) => !r.deleted && r.kind === 'face' && r.date === date);
+  const count = taps.length;
+  return { count, remaining: Math.max(0, FACE_GOAL - count), last: taps.sort(careNewest)[0] };
+}
 export const FEEDING_DAY_START = '00:00';
 export const VITAMIN_K1 = '维生素K1';
 
@@ -235,7 +243,7 @@ export function summarizeCare(records, legacyDoses, lastDay, days) {
   const milk = new Map();
   for (const r of records) {
     const day = byDate.get(careDay(r));
-    if (!day || r.deleted || r.kind === 'sleep') continue;
+    if (!day || r.deleted || r.kind === 'sleep' || r.kind === 'face') continue;
     day[r.kind]++;
     totals[r.kind]++;
     if (r.kind === 'bottle') {

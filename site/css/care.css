@@ -508,6 +508,22 @@ button.care-plan-main { cursor: pointer; }
 .care-quick-grid .care-tile-meta { min-width: 0; font-size: clamp(10px, 2.85vw, 12px); white-space: normal; overflow-wrap: anywhere; line-height: 1.45; }
 .care-quick-grid .care-tile-value { white-space: nowrap; }
 .care-med-tile small { white-space: normal; }
+.care-face { position: relative; display: grid; min-width: 0; }
+.care-face .care-med-tile { width: 100%; touch-action: manipulation; }
+.care-face .care-med-tile.is-complete:disabled { color: #225d45; }
+.care-face-bars { display: flex; gap: 3px; align-items: center; height: 22px; margin-bottom: 3px; }
+.care-face-bars i { width: clamp(5px, 1.7vw, 8px); height: 10px; border-radius: 3px; background: currentColor; opacity: .22; }
+.care-face-bars i.filled { opacity: 1; }
+.care-face [data-face-undo] { position: absolute; right: 0; top: 0; width: 36px; height: 36px;
+  border: 0; border-radius: 12px; padding: 0; color: var(--ink2); background: transparent; font-size: 20px; }
+.care-face [data-face-undo]:active { background: var(--tile); }
+[data-theme="dark"] .care-face .care-med-tile.is-complete:disabled { color: #b2e1c7; }
+[data-theme="dark"] .care-face [data-face-undo] { color: var(--ink); }
+.care-medicine-actions > [data-care-medicine="维生素K1"] {
+  grid-column: 1 / -1; display: flex; align-items: center; gap: 10px; padding: 10px; min-height: 52px;
+}
+.care-medicine-actions > [data-care-medicine="维生素K1"] .care-med-progress { margin: 0; }
+.care-medicine-actions > [data-care-medicine="维生素K1"] .care-med-details { margin-left: auto; }
 .care-amounts { display: grid; grid-template-columns: repeat(4, minmax(0,1fr)); gap: 7px; margin: -3px 0 16px; }
 .care-amounts button { min-height: 42px; padding: 3px; border: 1px solid var(--tile-b); border-radius: 13px; font-size: 14px; font-weight: 650; color: var(--ink); background: var(--card); }
 .care-amounts button[aria-pressed="true"] { background: var(--brand-s); border-color: var(--brand); color: var(--brand-d); }

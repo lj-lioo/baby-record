@@ -1,7 +1,7 @@
 import {
   CARE_LABELS as LABEL, STOOL_TYPES, VITAMIN_K1, activeSleep, careDay, doseKey, eventDoseKey,
   careDetail, careNewest, feedingCycleDate, formatSleepMinutes, feedDescription, liveSleepMinutes,
-  k1ThursdayPlan, sleepOnDay, summarizeCare, validateCare,
+  FACE_GOAL, faceProgress, k1ThursdayPlan, sleepOnDay, summarizeCare, validateCare,
 } from '../care.js';
 import { addDays, atLocal, cnDate, daysBetween, humanDuration, todayStr, toLocalInput, weekday } from '../dates.js';
 import { ageOnDate, medDoses } from '../growth.js';
@@ -239,9 +239,23 @@ function dailyItemTile({ key, name, kind = 'dose', complete, state = '', details
   </button>`;
 }
 
+function faceTile({ count, remaining, last }, current) {
+  const status = remaining ? `还剩 ${remaining} 次` : `已完成 ${count} 次`;
+  const bars = Array.from({ length: FACE_GOAL }, (_, i) => `<i${i < count ? ' class="filled"' : ''}></i>`).join('');
+  return `<div class="care-face">
+    <button type="button" id="care-face" class="care-med-tile ${remaining ? 'is-scheduled' : 'is-complete'}"
+      aria-label="朝朝擦脸" aria-describedby="care-face-status" ${current && remaining ? '' : 'disabled'}>
+      <span class="care-face-bars" aria-hidden="true">${bars}</span>
+      <strong>朝朝擦脸</strong><small id="care-face-status" aria-live="polite">${status}</small>
+    </button>
+    ${last && current ? `<button type="button" data-face-undo="${esc(last.id)}" aria-label="撤销上一次擦脸">↶</button>` : ''}
+  </div>`;
+}
+
 function dailyItemsCard(records, date, onCurrentCycle, scheduleDate, thursdayPlan) {
   const doses = records.filter((record) => record.kind === 'dose' && careDay(record) === date).sort(careNewest);
-  const { events, extra, arranged } = careSchedule(store.events(), scheduleDate, onCurrentCycle);
+  const { events, extra, arranged } = careSchedule(store.displayEvents(), scheduleDate, onCurrentCycle);
+  const face = faceProgress(records, date);
   const medicine = (key, name) => {
     const plans = events.filter((e) => eventDoseKey(e) === key);
     const plan = plans.length === 1 ? plans[0] : null;
@@ -250,7 +264,7 @@ function dailyItemsCard(records, date, onCurrentCycle, scheduleDate, thursdayPla
     const ambiguous = plans.length > 1 || matches.length > 1 ||
       (plan && records.some((r) => r.doseEventId === plan.id && r.date !== date)) ||
       (record?.doseEventId && plan && record.doseEventId !== plan.id);
-    const scheduled = key === 'ad' || plans.length > 0 || !!record;
+    const scheduled = key === 'ad' || plans.length > 0;
     const complete = !ambiguous && !!(plan?.done || record);
     const status = ambiguous ? '请核对记录' : record
       ? (key === 'k1' ? (record.time ? record.time + ' 已服' : '已服 · 时间未记') : '已完成 ' + record.time)
@@ -265,30 +279,33 @@ function dailyItemsCard(records, date, onCurrentCycle, scheduleDate, thursdayPla
   const k1 = medicine('k1', VITAMIN_K1);
   const bathEvents = events.filter((event) => event.title === BATH_TITLE);
   const bath = bathEvents.find((event) => !event.done) ?? bathEvents[0];
-  const total = 1 + Number(k1.scheduled) + Number(!!bath) + extra.length;
-  const completed = Number(ad.complete) + Number(k1.complete) + Number(!!bath?.done) + extra.filter((e) => e.done).length;
+  const total = 2 + Number(k1.scheduled) + Number(!!bath) + extra.length;
+  const completed = Number(ad.complete) + Number(!face.remaining) + Number(k1.scheduled && k1.complete) +
+    Number(!!bath?.done) + extra.filter((e) => e.done).length;
   return `<section class="card care-medicine">
     <div class="care-heading"><h2>${onCurrentCycle ? '今日事项' : '当日事项'}</h2>
       <span class="care-meta">已完成 ${completed} / ${total} 项</span></div>
     <div class="care-medicine-actions">
       ${ad.html}
-      ${k1.html}
+      ${faceTile(face, onCurrentCycle)}
       ${dailyItemTile({ key: 'bath', name: BATH_TITLE, kind: 'bath', eventId: bath?.id, disabled: !bath,
         complete: !!bath?.done, state: bath?.done ? 'is-complete' : bath ? 'is-scheduled' : '',
         details: [bath?.done ? completionText(bath) : bath ? bath.time || '全天' : '无洗澡安排'] })}
+      ${k1.scheduled ? k1.html : ''}
       ${extra.map((e) => scheduleRow(e, scheduleDate, onCurrentCycle)).join('')}
     </div>
     ${arranged.length ? `<section class="care-arranged" aria-label="已安排">
       <h3>已安排</h3>${arranged.map((e) => scheduleRow(e, scheduleDate, true)).join('')}
     </section>` : ''}
-    ${thursdayPlan && (thursdayPlan.changes.length || thursdayPlan.blocked.length)
+    ${thursdayPlan && (k1.scheduled || arranged.some((event) => eventDoseKey(event) === 'k1')) &&
+      (thursdayPlan.changes.length || thursdayPlan.blocked.length)
       ? '<button type="button" class="care-link" id="care-k1-thursday">K1 改到周四</button>' : ''}
   </section>`;
 }
 
 function dailyLog(date, records, historical, editable) {
   const rows = [...records, ...historical].filter((record) =>
-    (!logFilter || (record.kind || 'dose') === logFilter) &&
+    record.kind !== 'face' && (!logFilter || (record.kind || 'dose') === logFilter) &&
     (record.kind === 'sleep' ? sleepOnDay(record, date) : careDay(record) === date)).sort(careNewest);
   const paper = rows.filter((record) => record.paper);
   const renderRow = (record) => {
@@ -488,7 +505,7 @@ export function renderCare(root) {
       ${logFilter ? '' : log}` : renderStats(report, trend.html) + analysis}
   </div>`;
   trend?.bind(root);
-  if (editable && !isStats) bindCareSchedule(root, scheduleDate, onCurrentCycle);
+  if (editable && !isStats) bindCareSchedule(root, scheduleDate, onCurrentCycle, openScheduledDose);
   refreshCareElapsed(root, records, date);
   root.querySelectorAll('[data-care-filter]').forEach((button) => {
     button.onclick = () => {
@@ -537,6 +554,25 @@ export function renderCare(root) {
   if (sleepTile) sleepTile.onclick = () => {
     const active = activeSleep(store.care());
     openEditor('sleep', date, active, showSleep, { sleepAction: active ? 'wake' : 'start' });
+  };
+  const face = root.querySelector('#care-face');
+  if (face && onCurrentCycle) face.onclick = () => {
+    if (!requireEditEvents()) return;
+    try {
+      if (!store.recordFaceWipe(date)) renderCare(root);
+    } catch { toast('擦脸记录未保存，请重试'); }
+  };
+  const undoFace = root.querySelector('[data-face-undo]');
+  if (undoFace) undoFace.onclick = () => {
+    if (!requireEditEvents()) return;
+    const last = faceProgress(store.care(), date).last;
+    if (date !== todayStr() || last?.id !== undoFace.dataset.faceUndo) {
+      renderCare(root);
+      toast('记录已更新，请重新核对');
+      return;
+    }
+    try { store.deleteCare(last.id); toast('已撤销一次擦脸'); }
+    catch { toast('撤销未保存，请重试'); }
   };
   const thursday = root.querySelector('#care-k1-thursday');
   if (thursday) thursday.onclick = () => openK1ThursdaySheet(thursdayPlan);

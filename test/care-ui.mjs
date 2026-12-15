@@ -211,14 +211,26 @@ test('手机喂养页支持喂奶切换、分别补记大小便、快捷用药�
   const readStore = () => page.evaluate(() => JSON.parse(localStorage.getItem('babyrecord.v1')));
   assert.equal(await medicines.getByRole('heading', { name: '今日事项', exact: true }).isVisible(), true);
   assert.deepEqual(await medicines.getByRole('button').evaluateAll((list) => list.map((button) => button.getAttribute('aria-label'))),
-    ['维生素AD', '维生素K1', '朝朝洗澡']);
+    ['维生素AD', '朝朝擦脸', '朝朝洗澡']);
   const ad = medicines.getByRole('button', { name: '维生素AD' });
-  const k1 = medicines.getByRole('button', { name: '维生素K1' });
+  const face = medicines.getByRole('button', { name: '朝朝擦脸', exact: true });
   const bath = medicines.getByRole('button', { name: '朝朝洗澡' });
-  assert.equal(await k1.isDisabled(), true);
-  assert.match(await k1.innerText(), /无用药安排/);
+  assert.match(await face.innerText(), /还剩 4 次/);
+  for (const remaining of [3, 2, 1]) {
+    await face.click();
+    assert.ok((await face.innerText()).includes('还剩 ' + remaining + ' 次'));
+  }
+  await face.click();
+  assert.match(await face.innerText(), /已完成 4 次/);
+  assert.equal(await face.isDisabled(), true);
+  assert.equal(await tileBackground(face), 'rgb(228, 244, 235)');
+  assert.equal(await timeline.getByText('朝朝擦脸').count(), 0);
+  const undoFace = medicines.getByRole('button', { name: '撤销上一次擦脸' });
+  for (let i = 0; i < 4; i++) await undoFace.click();
+  assert.match(await face.innerText(), /还剩 4 次/);
+  assert.equal(await undoFace.count(), 0);
   assert.equal(await bath.isDisabled(), true);
-  assert.equal(await tileBackground(bath), await tileBackground(k1));
+  assert.notEqual(await tileBackground(bath), await tileBackground(face));
   assert.match(await bath.innerText(), /无洗澡安排/);
   assert.match(await ad.innerText(), /未完成/);
   assert.equal(await tileBackground(ad), 'rgb(255, 243, 205)');
@@ -637,10 +649,11 @@ test('手机喂养页支持喂奶切换、分别补记大小便、快捷用药�
       assert.ok(await labels.evaluateAll((nodes) => nodes.every((node) =>
         getComputedStyle(node).whiteSpace === 'nowrap' && node.scrollWidth <= node.clientWidth)));
       assert.ok(await sleepTile.locator('.care-tile-top').evaluate((node) => node.scrollWidth <= node.clientWidth));
-      const medicineButtons = sleepPage.locator('.care-medicine-actions button');
+      const medicineButtons = sleepPage.locator('.care-medicine-actions .care-med-tile');
+      assert.equal(await medicineButtons.count(), 3);
       assert.ok(await medicineButtons.evaluateAll((buttons) => buttons.every((button) => {
         const style = getComputedStyle(button);
-        return button.offsetTop === buttons[0].offsetTop && style.whiteSpace === 'nowrap'
+        return button.getBoundingClientRect().top === buttons[0].getBoundingClientRect().top && style.whiteSpace === 'nowrap'
           && button.scrollWidth <= button.clientWidth;
       })));
       assert.equal(await sleepPage.evaluate(() => document.documentElement.scrollWidth), 320);
@@ -695,7 +708,7 @@ test('手机喂养页支持喂奶切换、分别补记大小便、快捷用药�
       await k1Page.goto(base + '/#/care');
       const k1Tile = k1Page.locator('.care-medicine').getByRole('button', { name: '维生素K1', exact: true });
       const bathTile = k1Page.locator('.care-medicine').getByRole('button', { name: '朝朝洗澡', exact: true });
-      assert.equal(await k1Tile.isDisabled(), true);
+      assert.equal(await k1Tile.count(), 0);
       assert.equal(await bathTile.isDisabled(), true);
       await k1Page.locator('#care-k1-thursday').click();
       assert.match(await k1Page.locator('#sheet').innerText(), /12月1日 周二\s+→\s+12月3日 周四/);
@@ -717,7 +730,7 @@ test('手机喂养页支持喂奶切换、分别补记大小便、快捷用药�
       assert.equal(shifted.care.length, 0);
       assert.equal(await k1Page.locator('#care-k1-thursday').count(), 0);
       await k1Page.getByRole('button', { name: '前一天' }).click();
-      assert.equal(await k1Tile.isDisabled(), true);
+      assert.equal(await k1Tile.count(), 0);
 
       await k1Page.clock.setFixedTime(new Date('2026-12-03T06:30:00+08:00'));
       await k1Page.reload();
@@ -794,7 +807,8 @@ test('手机喂养页支持喂奶切换、分别补记大小便、快捷用药�
       assert.equal(current(await read(), 'k1week8').done, false);
       assert.equal((await read()).care.every((record) => record.deleted), true);
       await k1Page.locator('#care-cancel').click();
-      assert.equal(await k1Tile.isDisabled(), true);
+      assert.equal(await k1Tile.count(), 0);
+      assert.match(await k1Page.locator('[data-plan-id="k1week8"]').innerText(), /明天/);
       await k1Page.evaluate(async () => {
         const { store } = await import('/js/store.js');
         store.upsertEvent({ ...store.getEvent('bath'), date: '2026-12-04' });

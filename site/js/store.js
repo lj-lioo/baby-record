@@ -1,7 +1,8 @@
 // 数据层：元数据保存在本机 localStorage，缩略图在 IndexedDB，无需登录。
 import { fillWindow } from './windows.js';
 import { readThumb, writeThumb, hasStoredThumb, deleteThumb } from './thumbs.js';
-import { activeSleep, doseKey, eventDoseKey, normalizeCare } from './care.js';
+import { activeSleep, doseKey, eventDoseKey, faceProgress, normalizeCare } from './care.js';
+import { toLocalInput } from './dates.js';
 const KEY = 'babyrecord.v1';
 const SCHEMA_VERSION = 1;
 export const CATEGORY_KEYS = ['vaccine', 'paidvax', 'checkup', 'other'];
@@ -287,6 +288,11 @@ export const store = {
   },
   care() { return state.care.filter((record) => !record.deleted); },
   careForSync() { return state.care; },
+  recordFaceWipe(date) {
+    const [today, time] = toLocalInput(Date.now()).split('T');
+    if (date !== today || !faceProgress(state.care, date).remaining) return null;
+    return this.addCare([{ kind: 'face', date, time }])[0];
+  },
   getCare(id) { return state.care.find((record) => record.id === id && !record.deleted); },
   addCare(inputs) {
     if (!inputs.length) return [];
