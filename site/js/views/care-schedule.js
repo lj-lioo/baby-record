@@ -1,4 +1,5 @@
 // 今日事项和喂养页按同一自然日显示。
+import { isBath } from '../bath.js';
 import { eventDoseKey, isK1Schedule } from '../care.js';
 import { addDays, cnDate, todayStr, toLocalInput } from '../dates.js';
 import { replacementHints, seriesOfSid } from '../paidvax.js';
@@ -10,28 +11,35 @@ import { openPlannedSheet } from './planned.js';
 
 const appointment = (event) => ['vaccine', 'paidvax', 'checkup'].includes(event.category) || isK1Schedule(event);
 const byTime = (a, b) => (a.time || '99').localeCompare(b.time || '99');
-export const BATH_TITLE = '朝朝洗澡';
 
 export function careSchedule(all, date, current) {
   const tomorrow = addDays(date, 1);
   const replaced = replacementHints(all);
   const events = [], arranged = [];
+  let nextBath;
   for (const event of all) {
+    if (isBath(event) && !event.done) {
+      if (current) {
+        if (event.date <= date) events.push(event);
+        else nextBath = event;
+      }
+      continue;
+    }
     if (!event.date || event.date > tomorrow) continue;
     // 与日历一致，隐藏已由自费计划替代的未完成剂次。
     if (!event.done && event.category === 'vaccine' && replaced.has(event.scheduleId)) continue;
     if (event.date === date) {
       events.push(event);
-    } else if (current && !event.done && appointment(event) && event.title !== BATH_TITLE
+    } else if (current && !event.done && appointment(event)
         && (event.date === tomorrow || event.date < date)) {
       arranged.push(event);
     }
   }
   events.sort(byTime);
-  const extra = events.filter((event) => event.title !== BATH_TITLE && !eventDoseKey(event));
+  const extra = events.filter((event) => !isBath(event) && !eventDoseKey(event));
   // 明天的预约在前，其次为最近错过的预约。待确认没有自动过期时间。
   arranged.sort((a, b) => b.date.localeCompare(a.date) || byTime(a, b));
-  return { events, extra, arranged };
+  return { events, extra, arranged, nextBath };
 }
 
 export function completionText(event) {

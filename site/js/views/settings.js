@@ -18,7 +18,7 @@ import {
   ROLES, ADMIN_ROLES, ELDER_ROLES, roleCapabilityText, openRolePicker, copyInviteFor,
 } from '../roles.js';
 // 本组 JS 文件的版本（每次发布与 config.js 的 appVersion、sw.js 的 VERSION 一起改）；两者不一致说明 JS 还是旧缓存
-export const APP_BUILD = '1.19.1';
+export const APP_BUILD = '1.19.2';
 
 const HELP_ENTRY = `<button class="card settings-help-entry" type="button" id="openSettingsHelp" aria-haspopup="dialog">
   <span class="settings-help-icon" aria-hidden="true">📖</span>
@@ -193,7 +193,7 @@ export function renderSettings(root) {
       <p class="small muted" style="margin-top:0">${syncStatus().enabled ? '已开启云同步：数据保存在本机，并加密同步到云端。' : '数据只保存在这台手机的本App里（无需登录）。'}建议定期导出备份，换手机或清理Safari数据前一定要导出。</p>
       <div class="btn-row"><button class="btn secondary" id="btnExport">导出备份</button><button class="btn secondary" id="btnImport">导入备份</button></div>
       <input type="file" id="fileImport" accept="application/json,.json,text/plain" hidden>
-      <p class="small muted">当前共有 <b>${store.events().length}</b> 个事项 · <b>${store.photos().length}</b> 张照片。</p>
+      <p class="small muted">当前共有 <b>${store.displayEvents().length}</b> 个事项 · <b>${store.photos().length}</b> 张照片。</p>
     </section>
 
     <section class="card">

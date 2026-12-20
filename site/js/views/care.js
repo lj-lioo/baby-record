@@ -12,8 +12,9 @@ import { openCareImport } from './care-import.js';
 import { careTrend } from './care-trend.js';
 import { feedingAnalysis, renderFeedingAnalysis } from './care-analysis.js';
 import { alarmState, openAlarmBatchSheet, openAlarmSheet } from './actions.js';
-import { openEventDetail } from './home.js';
-import { BATH_TITLE, careSchedule, scheduleRow, bindCareSchedule, completionText } from './care-schedule.js';
+import { completeEvent, openEventDetail } from './home.js';
+import { BATH_TITLE, isBath } from '../bath.js';
+import { careSchedule, scheduleRow, bindCareSchedule, completionText } from './care-schedule.js';
 import { openBabyProfile } from './settings.js';
 
 const VITAMIN_AD = '维生素AD';
@@ -254,7 +255,7 @@ function faceTile({ count, remaining, last }, current) {
 
 function dailyItemsCard(records, date, onCurrentCycle, scheduleDate, thursdayPlan) {
   const doses = records.filter((record) => record.kind === 'dose' && careDay(record) === date).sort(careNewest);
-  const { events, extra, arranged } = careSchedule(store.displayEvents(), scheduleDate, onCurrentCycle);
+  const { events, extra, arranged, nextBath } = careSchedule(store.displayEvents(), scheduleDate, onCurrentCycle);
   const face = faceProgress(records, date);
   const medicine = (key, name) => {
     const plans = events.filter((e) => eventDoseKey(e) === key);
@@ -277,8 +278,11 @@ function dailyItemsCard(records, date, onCurrentCycle, scheduleDate, thursdayPla
   };
   const ad = medicine('ad', VITAMIN_AD);
   const k1 = medicine('k1', VITAMIN_K1);
-  const bathEvents = events.filter((event) => event.title === BATH_TITLE);
+  const bathEvents = events.filter(isBath);
   const bath = bathEvents.find((event) => !event.done) ?? bathEvents[0];
+  const bathStatus = bath?.done ? completionText(bath)
+    : bath ? (bath.date < date ? '原约' + cnDate(bath.date) + ' · 待完成' : bath.time || '待完成')
+    : nextBath ? '下次 ' + cnDate(nextBath.date) : '无洗澡安排';
   const total = 2 + Number(k1.scheduled) + Number(!!bath) + extra.length;
   const completed = Number(ad.complete) + Number(!face.remaining) + Number(k1.scheduled && k1.complete) +
     Number(!!bath?.done) + extra.filter((e) => e.done).length;
@@ -290,7 +294,7 @@ function dailyItemsCard(records, date, onCurrentCycle, scheduleDate, thursdayPla
       ${faceTile(face, onCurrentCycle)}
       ${dailyItemTile({ key: 'bath', name: BATH_TITLE, kind: 'bath', eventId: bath?.id, disabled: !bath,
         complete: !!bath?.done, state: bath?.done ? 'is-complete' : bath ? 'is-scheduled' : '',
-        details: [bath?.done ? completionText(bath) : bath ? bath.time || '全天' : '无洗澡安排'] })}
+        details: [bathStatus] })}
       ${k1.scheduled ? k1.html : ''}
       ${extra.map((e) => scheduleRow(e, scheduleDate, onCurrentCycle)).join('')}
     </div>
@@ -591,7 +595,9 @@ export function renderCare(root) {
       const { careKind, careMedicine, careEventId, careExistingDose } = button.dataset;
       const event = careEventId && store.getEvent(careEventId);
       if (careKind === 'bath') {
-        if (event) openEventDetail(event);
+        if (!isBath(event) || (date !== todayStr() && !event.done)) { renderCare(root); return; }
+        if (event.done) openEventDetail(event);
+        else completeEvent(event.id);
         return;
       }
       const existing = careExistingDose ? store.getCare(careExistingDose) : null;

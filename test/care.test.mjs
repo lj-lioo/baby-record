@@ -7,6 +7,7 @@ import { test } from 'node:test';
 import { pathToFileURL } from 'node:url';
 import { normalizeCare, sleepOnDay, summarizeCare, validateCare } from '../site/js/care.js';
 import { feedingAnalysis } from '../site/js/views/care-analysis.js';
+import { addDays, todayStr } from '../site/js/dates.js';
 import { newSyncKey } from '../site/js/sync-core.js';
 import worker from '../sync/worker/src/index.js';
 
@@ -313,4 +314,23 @@ test('原 Worker 可用原配对协议同步照护记录，重复拉取和旧备
   b.store.applyRemoteCare([wipeA]);
   assert.equal(b.store.getCare(wipeA.id), undefined);
   assert.deepEqual(b.store.getCare(wipeB.id), wipeB);
+
+  // 同一轮洗澡在两台手机离线勾选，合并后只有一次完成、一次待办。
+  const day = todayStr();
+  a.store.upsertEvent({ id: 'bath', date: addDays(day, -2), category: 'other', title: '朝朝洗澡' });
+  await a.run();
+  await b.run();
+  assert.ok(a.store.setDone('bath', true));
+  assert.ok(b.store.setDone('bath', true));
+  await a.run();
+  await b.run();
+  await a.run();
+  for (const phone of [a,b]) {
+    assert.deepEqual(phone.store.events().filter((e) => e.title === '朝朝洗澡').map((e) => e.date),
+      [day, addDays(day, 3)]);
+  }
+  assert.ok(b.store.setDone('bath', false));
+  await b.run();
+  await a.run();
+  assert.deepEqual(a.store.events().filter((e) => e.title === '朝朝洗澡').map((e) => e.date), [addDays(day, -2)]);
 });

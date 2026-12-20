@@ -2,7 +2,8 @@
 import { fillWindow } from './windows.js';
 import { readThumb, writeThumb, hasStoredThumb, deleteThumb } from './thumbs.js';
 import { activeSleep, doseKey, eventDoseKey, faceProgress, normalizeCare } from './care.js';
-import { toLocalInput } from './dates.js';
+import { bathPlan, finishBath, isBath, nextBathId, reopenBath, withBathPlan } from './bath.js';
+import { toLocalInput, todayStr } from './dates.js';
 const KEY = 'babyrecord.v1';
 const SCHEMA_VERSION = 1;
 export const CATEGORY_KEYS = ['vaccine', 'paidvax', 'checkup', 'other'];
@@ -82,6 +83,7 @@ export function normalizeEvent(e) {
     note: e.note || '',
     done: !!e.done,
     ...(e.done && Number.isSafeInteger(e.completedAt) && e.completedAt > 0 ? { completedAt: e.completedAt } : {}),
+    ...(isBath(e) && validYmd(e.bathDue) ? { bathDue: e.bathDue } : {}),
     reminders: Array.isArray(e.reminders) ? e.reminders : [],
     alarmAdded: !!e.alarmAdded,     // 是否已通过快捷指令设为 iPhone 闹钟提醒（避免重复添加）
     alarmSig: e.alarmSig || '',     // 设置时的提醒时间签名；之后改了时间会提示重新设置
@@ -236,7 +238,8 @@ export const store = {
       const key = kind + event.date;
       plans.set(key, plans.has(key) ? null : event);
     }
-    if (!plans.size) return state.events;
+    const visible = withBathPlan(state.events);
+    if (!plans.size) return visible;
     const matches = new Map();
     for (const record of state.care) {
       if (record.deleted || record.kind !== 'dose') continue;
@@ -244,7 +247,7 @@ export const store = {
       if (!event || event.done || (record.doseEventId && record.doseEventId !== event.id)) continue;
       matches.set(event.id, (matches.get(event.id) || 0) + 1);
     }
-    return state.events.map((e) => matches.get(e.id) === 1 ? { ...e, done: true } : e);
+    return visible.map((e) => matches.get(e.id) === 1 ? { ...e, done: true } : e);
   },
   photos() { return state.photos; },
   getPhoto(id) { return state.photos.find((p) => p.id === id); },
@@ -426,12 +429,19 @@ export const store = {
     if (next.size !== state.care.length || state.care.some((record) => next.get(record.id) !== record)) commitCare(next);
   },
   eventsOn(date) {
-    return state.events.filter((e) => e.date === date)
+    return withBathPlan(state.events).filter((e) => e.date === date)
       .sort((a, b) => (a.time || '99').localeCompare(b.time || '99'));
   },
-  getEvent(id) { return state.events.find((e) => e.id === id); },
+  getEvent(id) {
+    const e = state.events.find((item) => item.id === id);
+    if (!isBath(e) || e.done) return e;
+    const { active } = bathPlan(state.events);
+    return active?.id === id ? active : undefined;
+  },
   upsertEvent(ev) {
     const id = ev.id || uid();
+    // 手动创建或改期的日期已是实际到期日，不再做旧版顺延。
+    if (isBath(ev) && !ev.done) ev = { ...ev, bathDue: ev.date };
     this.upsertEvents([{ ...ev, id }]);
     return this.getEvent(id);
   },
@@ -449,12 +459,12 @@ export const store = {
     return added;
   },
   // v1.7.0：批量修改（顺延后续剂次等），只保存/刷新一次
-  upsertEvents(list) {
+  upsertEvents(list, removeId = null) {
     if (!list.length) return;
     const before = state.events;
     const snoozes = state.snoozes;
-    const moved = new Set();
-    const next = [...before];
+    const moved = new Set(removeId ? [removeId] : []);
+    const next = before.filter((e) => e.id !== removeId);
     for (const ev of list) {
       const i = next.findIndex((x) => x.id === ev.id);
       const updatedAt = Math.max(Date.now(), (next[i]?.updatedAt || 0) + 1);
@@ -484,11 +494,29 @@ export const store = {
   // tagged：true = 这次是 v1.7.1 起带标记建的闹钟；不传 = 保持原值（取消勾选时清掉）
   setAlarmAdded(id, added, sig = '', tagged) {
     const e = this.getEvent(id);
+    if (isBath(e)) {
+      this.upsertEvent({ ...e, alarmAdded: added, alarmSig: added ? sig : '',
+        alarmTagged: added && (tagged ?? e.alarmTagged) });
+      return;
+    }
     if (e) { e.alarmAdded = added; e.alarmSig = added ? sig : ''; e.alarmTagged = added ? (tagged === undefined ? !!e.alarmTagged : !!tagged) : false; e.updatedAt = Date.now(); save(); }
   },
   setDone(id, done) {
     const e = this.getEvent(id);
-    if (e) this.upsertEvent({ ...e, done });
+    if (!e) return false;
+    if (isBath(e) && e.bathDue) {
+      if (e.done === done) return false;
+      const today = todayStr();
+      if (done) {
+        if (e.date > today) return false;
+        this.upsertEvents(finishBath(e, today));
+      } else {
+        const { last, active } = bathPlan(state.events);
+        if (last?.id !== id || (active && active.id !== nextBathId(e))) return false;
+        this.upsertEvents([reopenBath(e)], active?.id);
+      }
+    } else this.upsertEvent({ ...e, done });
+    return true;
   },
   addSnooze(s) { state.snoozes.push(s); save(); },
   markFired(rid) {

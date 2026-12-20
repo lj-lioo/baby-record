@@ -67,7 +67,7 @@ test('今日事项和日程共用同一预约，跨日、补记、改期及完�
   const a = await phone(390, [
     event('v','疫苗接种','vaccine',15,{time:'10:30',note:'带上本子', earliest:day(14),
       reminders:[{id:'r',kind:'preset',preset:'eve20'},{id:'c',kind:'abs',at:day(14)+'T19:00'}]}),
-    event('bath','朝朝洗澡','other',15,{time:'21:00'}),
+    event('bath','朝朝洗澡','other',14,{time:'21:00'}),
     event('k1','维生素K1','other',17,{scheduleId:'vitk:1'}),
     event('done','已完成的体检','checkup',12,{done:true}),
     event('other','剪头发','other',15),
@@ -110,7 +110,11 @@ test('今日事项和日程共用同一预约，跨日、补记、改期及完�
   assert.equal(await status(), '已完成 1 / 5 项');
   await set(a, 16);
   assert.match(await v.innerText(), /原约15日 · 待确认/);
-  assert.equal(await status(), '已完成 0 / 2 项');
+  assert.equal(await status(), '已完成 0 / 3 项');
+  const bathTile = card(a).locator('[data-care-kind="bath"]');
+  assert.match(await bathTile.innerText(), /原约12月15日/);
+  await bathTile.click();
+  assert.match(await bathTile.innerText(), /已完成/);
   assert.equal(await arranged(a).locator('.care-plan').count(), 2);
   assert.match(await aRow('k1').innerText(), /明天 · 12月17日/);
   // 本机写入失败不能让旧预约或旧提醒消失。
@@ -176,7 +180,7 @@ test('今日事项和日程共用同一预约，跨日、补记、改期及完�
   assert.match(await arranged(b).innerText(), /明天 · 12月21日/);
   await set(a, 21); await set(b, 21);
   await v.locator('[data-plan-action=toggle]').click();
-  assert.equal(await status(), '已完成 1 / 3 项');
+  assert.equal(await status(), '已完成 1 / 4 项');
   await sync(a); await sync(b);
   assert.match(await card(b).locator('[data-plan-id=v]').innerText(), /已完成/);
   await set(a, 22);

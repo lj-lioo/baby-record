@@ -1,7 +1,8 @@
 // 首页：醒目的近期提醒卡片 + 月历（含接种窗口）+ 本月全部事项（按计划日期分组）
+import { bathPlan, isBath } from '../bath.js';
 import { store } from '../store.js';
 import { CATEGORIES } from '../categories.js';
-import { todayStr, addDays, ymd, parseYmd, cnDate, weekday, countdown, pad } from '../dates.js';
+import { todayStr, toLocalInput, addDays, ymd, parseYmd, cnDate, weekday, countdown, pad } from '../dates.js';
 import { fireAtOf, reminderLabel } from '../reminders.js';
 import { esc, toast, openSheet, closeSheet, lineIcon } from '../ui.js';
 import { openEditor } from './editor.js';
@@ -22,10 +23,24 @@ import { openScheduledDose } from './care.js';
 const ui = { month: null, selected: null, focus: null, scrollTo: null, pendOpen: true, doneOpen: false,
   dayOpen: null, showAll: false, plansOpen: false, details: new Set() };
 
-function completeEvent(id) {
+// 历史卡片显示实际勾选时刻，计划时刻仍用于下一次提醒。
+const eventTime = (e) => isBath(e) && e.done && e.bathDue && e.completedAt
+  ? toLocalInput(e.completedAt).slice(11) : e.time;
+
+function updateBath(id, done) {
+  if (!requireEditEvents()) return;
+  try {
+    if (!store.setDone(id, done)) { toast('洗澡安排已更新，请重新查看'); return; }
+    const { active } = bathPlan(store.events());
+    toast(done ? '已记录洗澡，下次 ' + cnDate(active.date) : '已撤销本次洗澡');
+  } catch { toast('洗澡记录未保存，请重试'); }
+}
+
+export function completeEvent(id) {
   const e = store.getEvent(id);
   if (!e || e.done || !requireEditEvents()) return;
-  if (eventDoseKey(e)) openScheduledDose(e);
+  if (isBath(e)) updateBath(id, true);
+  else if (eventDoseKey(e)) openScheduledDose(e);
   else markDone(id);
 }
 let repHints = new Map(); // v1.7.0：已计划的自费疫苗可替代的免费剂次
@@ -85,7 +100,7 @@ function renderReminderCard(el) {
   const end = addDays(today, 7);
   const overdueFrom = addDays(today, -30);
   const items = visEvents()
-    .filter((e) => (e.date >= today && e.date <= end && !e.done) || (e.date < today && e.date >= overdueFrom && !e.done && e.category !== 'other'))
+    .filter((e) => (e.date >= today && e.date <= end && !e.done) || (e.date < today && !e.done && (isBath(e) || (e.date >= overdueFrom && e.category !== 'other'))))
     .sort((a, b) => {
       const priority = (e) => e.date === today ? 0 : e.date < today ? 1 : 2;
       return priority(a) - priority(b) || (a.date < today && a.date !== b.date
@@ -138,22 +153,29 @@ export function openEventDetail(e) {
   const rems = (e.reminders || []).map((r) => ({ at: fireAtOf(e, r), label: reminderLabel(r) })).filter((x) => x.at != null).sort((a, b) => a.at - b.at);
   const price = e.category === 'paidvax' ? priceBriefOfSid(e.scheduleId) : '';
   const rep = !e.done ? replacementHints(store.events()).get(e.scheduleId) : '';
+  const bath = isBath(e) ? bathPlan(store.events()) : null;
+  const latestBath = e.done && e.bathDue && bath?.last?.id === e.id;
   openSheet(`<div class="ev-detail">
     <h3>${c.icon} ${esc(e.title)}</h3>
     <div class="evd-row"><span class="tag ${c.cls}">${c.label}</span>${e.done ? ' <span class="tag done">已完成</span>' : ''}</div>
-    <div class="evd-row">📅 ${cnDate(e.date)} ${weekday(e.date)} ${esc(e.time || '全天')}</div>
+    <div class="evd-row">📅 ${cnDate(e.date)} ${weekday(e.date)} ${esc(eventTime(e) || '全天')}</div>
     ${w ? `<div class="evd-row">🪟 ${noun}窗口${w.ref ? '（参考）' : ''}：${esc(winText(w))} · <b>${esc(windowStatus(e, w, todayStr()).text)}</b></div>` : ''}
     ${price ? `<div class="evd-row">💰 襄阳参考价 ${esc(price)}（以当地门诊为准）</div>` : ''}
     <div class="evd-row">${rems.length ? `⏰ ${rems.map((x) => esc(x.label)).join('、')}` : '⏰ 未设置提醒'}</div>
     ${rep ? `<div class="evd-small">💡 ${esc(rep)}</div>` : ''}
     ${w && w.note ? `<div class="evd-small">ℹ️ ${esc(w.note)}</div>` : ''}
     ${e.note ? `<div class="evd-small">📝 ${esc(e.note)}</div>` : ''}
+    ${bath && !e.done ? '<div class="evd-small">到期后一直保留，勾选后的第三天再次提醒。</div>' : ''}
+    ${latestBath && bath.active ? `<div class="evd-small">下次洗澡 · ${cnDate(bath.active.date)}</div>` : ''}
     <div class="btn-row" style="margin-top:14px">
-      ${e.done || !canEditEvents() ? '' : '<button class="btn secondary" id="evdAlarm">⏰ 设为闹钟提醒</button><button class="btn" id="evdDone">✅ 已完成</button>'}
+      ${e.done || !canEditEvents() ? '' : '<button class="btn secondary" id="evdAlarm">⏰ 设为闹钟提醒</button>'}
+      ${!e.done && canEditEvents() && (!bath || e.date <= todayStr()) ? '<button class="btn" id="evdDone">✅ 已完成</button>' : ''}
+      ${latestBath && canEditEvents() ? '<button class="btn secondary" id="evdUndoBath">撤销本次洗澡</button>' : ''}
       <button class="btn ghost" id="evdClose">关闭</button>
     </div></div>`, (sh) => {
     sh.querySelector('#evdClose').onclick = closeSheet;
     const d = sh.querySelector('#evdDone'), a = sh.querySelector('#evdAlarm');
+    sh.querySelector('#evdUndoBath')?.addEventListener('click', () => { closeSheet(); updateBath(e.id, false); });
     if (d) d.onclick = () => { if (!requireEditEvents()) return; closeSheet(); completeEvent(e.id); };
     if (a) a.onclick = () => { if (!requireAlarm()) return; closeSheet(); openAlarmSheet(store.getEvent(e.id)); };
   });
@@ -283,13 +305,13 @@ function winText(w) {
 
 // v1.12.9 当天事项简介小框（日历下方）
 function dayPanel(ds, evs, bday) {
-  const ord = (e) => (e.time || '99') + e.title;
+  const ord = (e) => (eventTime(e) || '99') + e.title;
   const rows = [...evs].sort((a, b) => ord(a).localeCompare(ord(b))).map((e) => {
     const c = CATEGORIES[e.category] || CATEGORIES.other;
     const rep = !e.done && e.category === 'vaccine' && repHints.get(e.scheduleId);
     const w = !e.done ? windowOf(e, bday) : null;
     const st = e.done ? '<span class="dp-st ok">✅已完成</span>' : rep ? '<span class="dp-st rep">✕被替代</span>' : '';
-    return `<li class="dp-row" data-dp="${e.id}"><i class="dot ${c.cls}"></i><span class="dp-t">${c.icon} ${esc(e.title)}${w ? `<small class="dp-w">🪟 ${esc(winText(w))}</small>` : ''}</span><span class="dp-time">${e.time || '全天'}</span>${st}</li>`;
+    return `<li class="dp-row" data-dp="${e.id}"><i class="dot ${c.cls}"></i><span class="dp-t">${c.icon} ${esc(e.title)}${w ? `<small class="dp-w">🪟 ${esc(winText(w))}</small>` : ''}</span><span class="dp-time">${eventTime(e) || '全天'}</span>${st}</li>`;
   }).join('');
   return `<div class="day-panel" id="dayPanel"><div class="dp-head"><b>${fmtD(ds)} · ${evs.length} 个事项</b><span class="dp-hint">再点该日期看详情</span><button class="fb-x" id="dpX" aria-label="关闭">✕</button></div><ul class="dp-list">${rows}</ul></div>`;
 }
@@ -310,8 +332,9 @@ function itemCard(e, today, bday) {
   const st = w ? windowStatus(e, w, today) : null;
   const out = w ? planOutside(e.date, w) : '';
   const overdue = !e.done && e.date < today;
+  const canToggle = !isBath(e) || (e.done ? e.bathDue && bathPlan(store.events()).last?.id === e.id : e.date <= today);
   const rems = (e.reminders || []).map((r) => ({ at: fireAtOf(e, r), label: reminderLabel(r) })).filter((x) => x.at != null).sort((a, b) => a.at - b.at);
-  const time = e.time || '全天';
+  const time = eventTime(e) || '全天';
   const plan = w
     ? (w.earliest === e.date ? `📅 计划 ${fmtD(e.date)} ${time}<span class="muted">（最早可${noun || '安排'}日）</span>` : `📅 最早 ${fmtD(w.earliest)} · <b>计划 ${fmtD(e.date)} ${time}</b>`)
     : `🕒 ${time}`;
@@ -331,7 +354,7 @@ function itemCard(e, today, bday) {
     ${out === 'early' ? `<div class="iwarn">⚠️ 计划日早于最早${noun}日，请改计划日</div>` : out === 'late' ? `<div class="iwarn">⚠️ 计划日晚于最迟日期（逾期补种）</div>` : ''}
     ${w && ui.focus === e.id && w.note ? `<div class="inote">ℹ️ ${esc(w.note)}</div>` : ''}
     <div class="iactions">
-      ${canEditEvents() ? (e.done ? '<button class="chip-btn" data-act="undone">取消完成</button>' : '<button class="chip-btn done-btn" data-act="done">完成</button>') : ''}
+      ${canEditEvents() && canToggle ? (e.done ? '<button class="chip-btn" data-act="undone">取消完成</button>' : '<button class="chip-btn done-btn" data-act="done">完成</button>') : ''}
       ${canEditEvents() && !e.done ? '<button class="chip-btn" data-act="plan">改期</button>' : ''}
       <button type="button" class="chip-btn item-more" data-act="details" aria-label="更多操作" aria-expanded="${dOpen}">···</button>
     </div>
@@ -363,7 +386,7 @@ function renderMonthList(el) {
   dates.sort();
   const sortT = (a, b) => (a.time || '99').localeCompare(b.time || '99');
   const earlier = today.slice(0, 7) === ui.month
-    ? visEvents().filter((e) => !e.done && e.date < monthStart && (e.category !== 'other' || e.date >= addDays(today, -30))).sort((a, b) => a.date.localeCompare(b.date))
+    ? visEvents().filter((e) => !e.done && e.date < monthStart && (isBath(e) || e.category !== 'other' || e.date >= addDays(today, -30))).sort((a, b) => a.date.localeCompare(b.date))
     : [];
   const doneByDate = {};
   for (const e of completed) (doneByDate[e.date] ||= []).push(e);
@@ -436,7 +459,8 @@ function renderMonthList(el) {
             toast('已关联实际用药，请在喂养明细中核对或撤销记录');
             return;
           }
-          store.setDone(id, false);
+          if (isBath(e)) updateBath(id, false);
+          else store.setDone(id, false);
         }
       };
     });

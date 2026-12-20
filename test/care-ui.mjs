@@ -697,7 +697,7 @@ test('手机喂养页支持喂奶切换、分别补记大小便、快捷用药�
             dose('k1week8', '2026-12-01', 8),
             dose('k1week9', '2026-12-08', 9, nextAlarm),
             { id: 'buy', date: '2026-12-03', time: '09:30', title: '购买维生素K1', category: 'other', updatedAt: 1 },
-            { id: 'bath', date: '2026-12-03', time: '21:00', title: '朝朝洗澡', category: 'other', updatedAt: 1 },
+            { id: 'bath', date: '2026-12-02', time: '21:00', title: '朝朝洗澡', category: 'other', updatedAt: 1 },
           ],
           meds: [{ id: 'k1course', name: '维生素K1', series: 'vitk', updatedAt: 1 }],
           settings: { memberRole: '爸爸' },
@@ -745,8 +745,7 @@ test('手机喂养页支持喂奶切换、分别补记大小便、快捷用药�
       });
       assert.match(await bathTile.innerText(), /20:30/);
       await bathTile.click();
-      assert.match(await k1Page.locator('#sheet').innerText(), /12月3日 周四 20:30/);
-      await k1Page.locator('#evdDone').click();
+      assert.match(await k1Page.locator('#toast').innerText(), /下次 12月6日/);
       assert.equal(current(await read(), 'bath').done, true);
       assert.match(await bathTile.innerText(), /已完成/);
       assert.equal(await tileBackground(bathTile), 'rgb(228, 244, 235)');
