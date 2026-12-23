@@ -1,0 +1,49 @@
+import { OAuthProvider } from '@cloudflare/workers-oauth-provider';
+import { api, base } from './api.mjs';
+import { callAgenda } from '../site/js/agent-channel.js';
+const escape=s=>String(s).replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';');
+const denied=()=>new Response('Authorization failed. Start again.',{status:403});
+const auth={async fetch(req,env){
+  const url=new URL(req.url);
+  if(url.pathname!=='/authorize') return new Response('Not found',{status:404});
+  const oauth=env.OAUTH_PROVIDER;
+  if(req.method==='GET'){
+    const request=await oauth.parseAuthRequest(req);
+    if(!request.codeChallenge || request.codeChallengeMethod!=='S256' || !request.redirectUri.startsWith('https://')) return denied();
+    const consent=await oauth.beginConsent(request);
+    consent.headers.set('Content-Type','text/html; charset=utf-8');
+    consent.headers.set('Content-Security-Policy',"default-src 'none'; frame-ancestors 'none'; base-uri 'none'");
+    consent.headers.set('Referrer-Policy','no-referrer');
+    consent.headers.set('Cache-Control','no-store');
+    return new Response(`<!doctype html><meta name="viewport" content="width=device-width"><h2>家有朝朝 · 连接日程</h2>
+      <p>请核实客户端 ${escape(request.clientId)} 和回调地址 <b>${escape(request.redirectUri)}</b>。不认识请拒绝。</p>
+      <p>授权范围 ${escape(request.scope.join(' '))}。仅共享普通日程，允许的查询、新增和修改由手机授权决定，可在手机撤销。</p>
+      <form method="post" action="/authorize"><input type="hidden" name="handle" value="${escape(consent.handle)}">
+      <label>专用日程授权码（请勿输入家庭密钥）<input name="secret" type="password" autocomplete="off" pattern="agenda1_[a-zA-Z0-9_\\-]{43}" required></label>
+      <button name="decision" value="approve">允许</button><button formnovalidate name="decision" value="deny">拒绝</button></form>`,{headers:consent.headers});
+  }
+  if(req.method!=='POST'||req.headers.get('Origin')!==url.origin) return denied();
+  const form=await req.formData(), handle=String(form.get('handle'));
+  if(form.get('decision')!=='approve') return new Response(null,{status:302,headers:(await oauth.denyConsent(req,handle)).headers});
+  const secret=String(form.get('secret'));
+  await callAgenda(base,secret,{action:'list'});
+  const ok=await oauth.approveConsent(req,handle);
+  const {redirectTo}=await oauth.completeAuthorization({request:ok.request,userId:crypto.randomUUID(),
+    scope:ok.request.scope,metadata:{},props:{secret}});
+  ok.headers.set('Location',redirectTo);
+  return new Response(null,{status:303,headers:ok.headers});
+}};
+export default {async fetch(req,env,ctx){
+  const u=new URL(req.url);
+  try {
+    if(/^\/v1\/agenda\/(list|create|update|status)$/.test(u.pathname))
+      return api(req,/^Bearer (.+)$/.exec(req.headers.get('Authorization'))?.[1]);
+    const provider=new OAuthProvider({
+      apiRoute:'/mcp',apiHandler:{fetch:(req,env,ctx)=>api(req,ctx.props.secret)},defaultHandler:auth,
+      authorizeEndpoint:'/authorize',tokenEndpoint:'/token',clientRegistrationEndpoint:'/register',
+      allowPlainPKCE:false,scopesSupported:['agenda','offline_access'],
+      resourceMetadata:{resource:u.origin+'/mcp',authorization_servers:[u.origin]}
+    });
+    return await provider.fetch(req,env,ctx);
+  }catch{return denied();}
+}};

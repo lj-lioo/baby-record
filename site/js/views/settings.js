@@ -1,3 +1,4 @@
+import { openAgents } from './agents.js';
 // 设置：推送提醒、快捷指令名称、数据备份（导出/导入 JSON）
 import { store, uid } from '../store.js';
 import { esc, toast, confirmSheet, openSheet, closeSheet } from '../ui.js';
@@ -18,7 +19,7 @@ import {
   ROLES, ADMIN_ROLES, ELDER_ROLES, roleCapabilityText, openRolePicker, copyInviteFor,
 } from '../roles.js';
 // 本组 JS 文件的版本（每次发布与 config.js 的 appVersion、sw.js 的 VERSION 一起改）；两者不一致说明 JS 还是旧缓存
-export const APP_BUILD = '1.19.2';
+export const APP_BUILD = '1.20.0';
 
 const HELP_ENTRY = `<button class="card settings-help-entry" type="button" id="openSettingsHelp" aria-haspopup="dialog">
   <span class="settings-help-icon" aria-hidden="true">📖</span>
@@ -113,6 +114,7 @@ export function renderSettings(root) {
 
     ${familyCard}
 
+    <button class="card settings-help-entry" id="agents" type="button">AI 日程管理　›</button>
     <section class="card" id="babyProfileCard">
       <h2>👶 宝宝资料</h2>
       <p class="small muted" style="margin-top:0">左上角显示的名字和「已出生第几天」；修改后全家云同步可见。</p>
@@ -210,6 +212,7 @@ export function renderSettings(root) {
 
   const q = (s) => root.querySelector(s);
   q('#openSettingsHelp').onclick = () => openHelpSheet(null, q('#openSettingsHelp'));
+  q('#agents').onclick=openAgents;
   refreshStatus(q('#pushStatus'));
 
   const fr = q('#familyRole');

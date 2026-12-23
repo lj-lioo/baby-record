@@ -482,9 +482,12 @@ export const store = {
   // v1.7.0：批量删除（把自费疫苗系列移出计划），云同步会发删除标记
   deleteEvents(ids) {
     const del = new Set(ids);
+    const {events,snoozes} = state;
     state.events = state.events.filter((e) => !del.has(e.id));
     state.snoozes = state.snoozes.filter((s) => !del.has(s.eventId));
-    if (del.size) save();
+    if (del.size) {
+      try { save(); } catch (error) { state.events=events; state.snoozes=snoozes; throw error; }
+    }
   },
   deleteEvent(id) {
     state.events = state.events.filter((e) => e.id !== id);

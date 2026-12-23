@@ -1,3 +1,4 @@
+import { initAgents } from './agent-owner.js';
 // 入口：路由、渲染、提醒检查、Service Worker
 import { store } from './store.js';
 import { $$, closeSheet, toast } from './ui.js';
@@ -126,6 +127,7 @@ if ('serviceWorker' in navigator) {
 }
 
 initSync(); // 仅当 config.js 配置了 syncApi 时启用
+initAgents();
 listenForAlarmCallbacks((attempt, safeOutput) => {
   if (attempt.batch) {
     if (attempt.name !== alarmBatchShortcutName()) return;

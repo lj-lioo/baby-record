@@ -3,7 +3,7 @@
 只记录可安全公开的工程上下文。使用方法：先读「当前状态」「踩坑」，只从日志找与本次修改相关的记录。
 
 ## 当前状态
-- 代码基线：`v1.19.2`（`069a8d2`）。静态 iPhone PWA，默认本机存储，可选 Cloudflare Worker/D1 密文同步；部署从 `main` 通过 GitHub Actions 发 `site/` 到 GitHub Pages。架构参见 [README](../README.md)，最新代码和部署记录优先。
+- 代码基线：`v1.20.0`。静态 iPhone PWA，默认本机存储，可选 Cloudflare Worker/D1 密文同步；部署从 `main` 通过 GitHub Actions 发 `site/` 到 GitHub Pages。架构参见 [README](../README.md)，最新代码和部署记录优先。
 - 记录以本地自然日归组，不重写旧事件时间；跨午夜睡眠按各日分摊。
 - 今日擦脸是独立的每日四次未定时计数，可撤销；维生素 K1 按日程展示，不是常驻卡。
 - 洗澡到期后保留至勾选，实际勾选日加三天再次出现；不是预排固定日历系列。
@@ -14,6 +14,10 @@
 - **测试入口**：根目录 `npm test` 不是测试套件。按改动选 `node test/bath.test.mjs`、`node test/care.test.mjs`、`node test/natural-day.test.mjs`，页面看 `test/care-ui.mjs` / `test/care-schedule-ui.mjs` 的依赖和启动方式。发布后分开确认 Actions、页面版本、真机（若可用）。
 
 ## 变更日志（新在前）
+### 2026-12-23 · v1.20.0 单独授权普通日程
+- site/js/agent-*、views/agents 和设置入口、agent.html、app、缓存版本与 store 回滚，agenda/ 独立 Worker，test/agenda.test.mjs。授权手机单独核验权限、记录版本和操作日志，不改原同步协议。见[接入说明](../agenda/README.md)。
+- 家庭密钥不能用于助手登录，改用独立空间与临时公钥配对。授权手机不在线只排队。周期按指定次数展开，暂不开放医疗与特殊事项规则。已导出的授权内容无法追回。
+- 37 项 Node 测试通过，合成数据双浏览器窄屏跑通配对、双周新增、改单次和查询。Wrangler dry-run 通过，本地 Worker 模拟授权码验证后完成注册、PKCE 和工具发现。静态站待发布核对，独立 Worker 需 Cloudflare 授权。未验证真机、生产写入或第三方账号连接。
 ### 2026-12-22 · 建立接手与维护机制
 - 文件：根目录 `AGENTS.md`、本页；建立同提交/PR 的更新要求。不改应用代码、部署配置和数据。文档改动，不涉及应用测试。
 ### v1.19.2 · 洗澡按实际完成滚动
