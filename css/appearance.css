@@ -1,0 +1,70 @@
+/* 外观只作用于界面，保留相册原色。 */
+.theme-quick {
+  display: inline-grid; place-items: center; flex: none; width: 40px; height: 40px; border: 0; padding: 0;
+  border-radius: 50%; color: var(--brand-d); background: var(--card); font-size: 20px; cursor: pointer;
+}
+.theme-quick svg:last-child, [data-theme="dark"] .theme-quick svg:first-child { display: none; }
+[data-theme="dark"] .theme-quick svg:last-child { display: block; }
+.appearance-modes { display: grid; grid-template-columns: 1fr 1fr 1.5fr 1fr; padding: 4px; border-radius: 15px; background: var(--tile); }
+.appearance-modes button { font-size: 14px; font-weight: 600; min-height: 39px; padding: 2px; background: transparent; border: 0; border-radius: 11px; color: var(--ink2); }
+.appearance-modes [aria-pressed="true"] { background: var(--card); box-shadow: var(--shadow); color: var(--brand-d); }
+.appearance-times { display: none; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 12px; margin-top: 12px; }
+[data-appearance="timed"] .appearance-times { display: grid; }
+.appearance-times label { color: var(--ink2); font-size: 13px; }
+.appearance-times input { margin-top: 4px; display: block; min-width: 0; }
+#appearanceHint { margin: 10px 0 0; }
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #101917; --card: #1b2825; --tile: #23332f; --tile-b: #354741; --line: #364843;
+  --ink: #e2ece7; --ink2: #b1c4bd; --ink3: #8da69c; --disabled: #668177;
+  --brand: #90cbb9; --brand-d: #b4dece; --brand-s: #28473e;
+  --brand-gradient: linear-gradient(135deg,#31594f,#274d44);
+  --shadow: 0 2px 9px #030b0926; --brand-shadow: 0 3px 12px #020a0926;
+  --milk: #e4a5ac; --milk-s: #443038; --formula: #dcb67e; --formula-s: #423827;
+  --poop: #d2ad94; --poop-s: #3e332e; --pee: #89bdd2; --pee-s: #233d48;
+  --sleep: #b8b9e0; --sleep-s: #333449; --med: #8bc9ac; --med-s: #254338;
+  --vac: #9abfe5; --vac-s: #243b50; --danger: #f3a69e; --danger-s: #462f30;
+  --notice-bg: #192b27; --notice-line: #29443b; --notice-today: #659989; --notice-overdue: #bd7664;
+}
+[data-theme="dark"] [data-tone] { --tone-strong: var(--tone); }
+[data-theme="dark"] .tabbar { background: rgb(21 33 30 / .96); }
+[data-theme="dark"] :is(.input, .ritem, .chip-btn, .item .iwin, .care-options span, .care-listen-bar, .care-voice-reply,
+  .appearance-times .input, .seg button, .chips button, .preview, .kbd, .code, .pc-item, .free-card .pc-item, .fv-dose,
+  .gr-m, .md-row, .album-cell, .tag, .ev-detail .tag, .day-panel, .care-dose-options button, .care-average-tiles > div) {
+  background: var(--tile); color: var(--ink); border-color: var(--line);
+}
+[data-theme="dark"] :is(.btn:not(.secondary,.danger,.ghost,.dark), .chip-btn.done-btn, .chip-btn.alarm-btn,
+  .pill.lvl-today, .day.today .num, .chips button.on, .seg button.on, .quick button.on,
+  .care-options input:checked + span, .care-voice-user, .care-listen-bar.listening, .mini-btn) {
+  background: #37675a; color: #e8f4ef; border-color: #58897c;
+}
+[data-theme="dark"] .btn.care-voice-button { background: var(--brand-gradient); color: var(--ink); }
+[data-theme="dark"] .sheet .grab { background: var(--line); }
+[data-theme="dark"] :is(.care-link, .ok, .pc-st.done, .tag.done, .fv-st.done, .care-quick-elapsed,
+  .care-mic, .item .iwin.st-in b, .item .iprice, .item .irep, .notice) { color: var(--brand-d); }
+[data-theme="dark"] :is(.field > label,.field > .flabel,.pc-k,.pc-disc,.pc-rec .pc-k,.pc-group,.evd-small,
+  .done-fold-lab,.done-fold-chev,.grp-sub.muted-sub,.md-pill-txt,.item .imeta,.item .inote,.item .iwin.st-before b,
+  .item .iwin.st-done b,.vp-meta,.vp-hint,.vp-st,.fv-st,.fv-dose.replaced .fv-dose-main b,.pc-more,.pc-price,
+  .pc-price-line,.pc-st,.cc-alarm,.det-toggle,.care-edit,.care-row small,.care-time,.care-average-unit,
+  .care-average-tiles .care-average-unit,#care-voice-status,#care-voice-notice) { color: var(--ink2); }
+[data-theme="dark"] :is(.banner,.note,.pd-win,.grp.sel,.pc-item.in,.pc-st,.pc-rec,.item .iprice,.item .irep,
+  .md-row.on,.tag.done,.md-tag,.fv-dose.replaced,.fv-st,.vp-st,.unv,.lb-mini,.day .lbadge,.care-mic,.chip-btn.alarm-btn.added) {
+  background: var(--brand-s); border-color: var(--line); color: var(--brand-d);
+}
+[data-theme="dark"] :is(.pill.lvl-soon,.care-med-tile.is-scheduled,.care-plan.is-scheduled,.pd-warn,.chip-btn.alarm-btn.warn) {
+  background: #433a23; color: #efd39a; box-shadow: inset 0 0 0 1px #655333;
+}
+[data-theme="dark"] :is(.care-med-tile.is-complete,.care-plan.is-complete) {
+  background: #213e34; color: #b2e1c7; --check-fill: #96d6b2; box-shadow: inset 0 0 0 1px #345d4c;
+}
+[data-theme="dark"] .care-plan.is-late { background: #473327; color: #edb991; }
+[data-theme="dark"] :is(.care-plan.is-complete,.care-plan.is-late,.care-plan.is-scheduled,.care-med-tile.is-complete,.care-med-tile.is-scheduled) small { color: inherit; }
+[data-theme="dark"] :is(.item.is-overdue,.tag.overdue,.pill.lvl-overdue,.item .iwin.st-late) { background: var(--danger-s); color: var(--danger); }
+[data-theme="dark"] .item.is-overdue .ititle { color: var(--ink); }
+[data-theme="dark"] :is(.day .vbadge,.legend2 .vbadge-lg,.focus-bar .fb-x,.care-row,.md-pill) { background: var(--card); }
+[data-theme="dark"] .md-pill.on { background: var(--med); }
+[data-theme="dark"] .alarm { background: var(--bg); color: var(--ink); }
+[data-theme="dark"] .alarm :is(.a-top,.a-when,.a-why,.sound-hint) { background: var(--tile); color: var(--ink); }
+[data-theme="dark"] :is(.toast,.care-error) { color: var(--ink); background: #344a44; }
+[data-theme="dark"] .care-error { color: var(--danger); background: var(--danger-s); }
