@@ -17,7 +17,7 @@
 ### 2026-12-23 · v1.20.0 单独授权普通日程
 - site/js/agent-*、views/agents 和设置入口、agent.html、app、缓存版本与 store 回滚，agenda/ 独立 Worker，test/agenda.test.mjs。授权手机单独核验权限、记录版本和操作日志，不改原同步协议。见[接入说明](../agenda/README.md)。
 - 家庭密钥不能用于助手登录，改用独立空间与临时公钥配对。授权手机不在线只排队。周期按指定次数展开，暂不开放医疗与特殊事项规则。已导出的授权内容无法追回。
-- 37 项 Node 测试通过，合成数据双浏览器窄屏跑通配对、双周新增、改单次和查询。Wrangler dry-run 通过，本地 Worker 模拟授权码验证后完成注册、PKCE 和工具发现。静态站待发布核对，独立 Worker 需 Cloudflare 授权。未验证真机、生产写入或第三方账号连接。
+- 37 项 Node 测试通过，合成数据双浏览器窄屏跑通配对、双周新增、改单次和查询。Wrangler dry-run 通过，本地 Worker 模拟授权码验证后完成注册、PKCE 和工具发现。[静态站发布](https://github.com/lj-lioo/baby-record/actions/runs/51336149732)成功，已核对 462618c 发布分支文件、原网址配置 1.20.0、SW 修订号与 agent.html 和入口模块。独立 Worker 需 Cloudflare 授权。未验证真机、生产写入或第三方账号连接。
 ### 2026-12-22 · 建立接手与维护机制
 - 文件：根目录 `AGENTS.md`、本页；建立同提交/PR 的更新要求。不改应用代码、部署配置和数据。文档改动，不涉及应用测试。
 ### v1.19.2 · 洗澡按实际完成滚动
