@@ -2,7 +2,7 @@ import { OAuthProvider } from '@cloudflare/workers-oauth-provider';
 import { api, base } from './api.mjs';
 import { callAgenda } from '../site/js/agent-channel.js';
 const escape=s=>String(s).replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';');
-const denied=()=>new Response('Authorization failed. Start again.',{status:403});
+const denied=(reason='授权会话无效或已过期，请从客户端重新连接。')=>new Response(reason,{status:403,headers:{'Content-Type':'text/plain; charset=utf-8','Cache-Control':'no-store'}});
 const auth={async fetch(req,env){
   const url=new URL(req.url);
   if(url.pathname!=='/authorize') return new Response('Not found',{status:404});
@@ -13,7 +13,7 @@ const auth={async fetch(req,env){
     const consent=await oauth.beginConsent(request);
     consent.headers.set('Content-Type','text/html; charset=utf-8');
     consent.headers.set('Content-Security-Policy',"default-src 'none'; frame-ancestors 'none'; base-uri 'none'");
-    consent.headers.set('Referrer-Policy','no-referrer');
+    consent.headers.set('Referrer-Policy','strict-origin');
     consent.headers.set('Cache-Control','no-store');
     return new Response(`<!doctype html><meta name="viewport" content="width=device-width"><h2>家有朝朝 · 连接日程</h2>
       <p>请核实客户端 ${escape(request.clientId)} 和回调地址 <b>${escape(request.redirectUri)}</b>。不认识请拒绝。</p>
@@ -22,14 +22,16 @@ const auth={async fetch(req,env){
       <label>专用日程授权码（请勿输入家庭密钥）<input name="secret" type="password" autocomplete="off" pattern="agenda1_[a-zA-Z0-9_\\-]{43}" required></label>
       <button name="decision" value="approve">允许</button><button formnovalidate name="decision" value="deny">拒绝</button></form>`,{headers:consent.headers});
   }
-  if(req.method!=='POST'||req.headers.get('Origin')!==url.origin) return denied();
+  if(req.method!=='POST'||req.headers.get('Origin')!==url.origin) return denied('无法核实提交来源，请在同一浏览器中重新连接。');
   const form=await req.formData(), handle=String(form.get('handle'));
   if(form.get('decision')!=='approve') return new Response(null,{status:302,headers:(await oauth.denyConsent(req,handle)).headers});
   const secret=String(form.get('secret'));
-  await callAgenda(base,secret,{action:'list'});
+  try { await callAgenda(base,secret,{action:'list'}); }
+  catch { return denied('暂时无法验证日程授权码。请在手机的 AI 日程管理中立即同步，核对专用授权码后重新连接。'); }
   const ok=await oauth.approveConsent(req,handle);
   const {redirectTo}=await oauth.completeAuthorization({request:ok.request,userId:crypto.randomUUID(),
     scope:ok.request.scope,metadata:{},props:{secret}});
+  ok.headers.set('Referrer-Policy','no-referrer');
   ok.headers.set('Location',redirectTo);
   return new Response(null,{status:303,headers:ok.headers});
 }};
