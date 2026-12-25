@@ -14,6 +14,9 @@
 - **测试入口**：根目录 `npm test` 不是测试套件。按改动选 `node test/bath.test.mjs`、`node test/care.test.mjs`、`node test/natural-day.test.mjs`，页面看 `test/care-ui.mjs` / `test/care-schedule-ui.mjs` 的依赖和启动方式。发布后分开确认 Actions、页面版本、真机（若可用）。
 
 ## 变更日志（新在前）
+### 2026-12-25 · 云端架构审查交接（文档分支）
+- 新增 [Codex 交接](CODEX_HANDOFF.md)，明确先审查再重构。方案 C 仅确定普通日程归属，迁移子步骤和开发阶段分别编号，避免提前实施。
+- 核对 main 029e515、发布规则、测试入口和文档范围。仅文档，未运行应用测试、未部署，待交付阶段 0 审查报告。
 ### 2026-12-24 · 日程连接表单
 - family-agenda 首次部署成功，发现文档 200，未授权 MCP、列表均 401。浏览器提交可能被 no-referrer 隐去 Origin。agenda/worker.mjs 表单改 strict-origin，成功跳转禁发来源，保留同源、PKCE 和同意凭据检查，区分来源、授权码、会话错误。
 - 本地模拟 OAuth 与日程服务，空来源、跨源、无效授权码均 403，同源有效提交 303。a42577c 已自动上线，线上无来源 POST /authorize 返回新版 403 提示。Google 实际连接待真机复核，未写入生产数据。
