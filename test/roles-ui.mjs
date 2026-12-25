@@ -1,6 +1,7 @@
-// v1.13.0 亲友身份 + 邀请链接：本机角色、权限拦截、邀请写入；截图 70–72
+// 亲友身份 + 邀请链接：本机角色、权限拦截、邀请写入；SAVE_TEST_SHOTS=1 时保存截图 70–72
 import { chromium } from 'playwright';
 import { createServer } from 'http';
+import { once } from 'node:events';
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
@@ -8,10 +9,18 @@ import { fileURLToPath } from 'url';
 const here = path.dirname(fileURLToPath(import.meta.url));
 const site = path.join(here, '../site');
 const shotDir = path.join(here, '../screenshots');
-fs.mkdirSync(shotDir, { recursive: true });
-const APP_V = /APP_BUILD = '([^']+)'/.exec(fs.readFileSync(path.join(site, 'js/views/settings.js'), 'utf8'))[1];
+const saveShots = process.env.SAVE_TEST_SHOTS === '1';
+if (saveShots) fs.mkdirSync(shotDir, { recursive: true });
+function readVersion(file, declaration) {
+  const version = fs.readFileSync(path.join(site, file), 'utf8').match(declaration)?.[1];
+  if (!version) throw new Error(`未找到版本声明：${file}`);
+  return version;
+}
+const APP_V = readVersion('js/views/settings.js', /^export const APP_BUILD\s*=\s*['"]([^'"]+)['"]/m);
+const configVersion = readVersion('config.js', /^\s*appVersion\s*:\s*['"]([^'"]+)['"]/m);
+const swVersion = readVersion('sw.js', /^const VERSION\s*=\s*['"]v([^'"]+)['"]/m);
 
-function staticServer(root, port) {
+function staticServer(root) {
   const types = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.json': 'application/json', '.png': 'image/png', '.svg': 'image/svg+xml' };
   return createServer((req, res) => {
     let u = decodeURIComponent((req.url || '/').split('?')[0]);
@@ -22,11 +31,13 @@ function staticServer(root, port) {
     }
     res.writeHead(200, { 'Content-Type': types[path.extname(fp)] || 'application/octet-stream', 'Cache-Control': 'no-store' });
     fs.createReadStream(fp).pipe(res);
-  }).listen(port, '127.0.0.1');
+  });
 }
 
-const APP_PORT = 8098;
-const appSrv = staticServer(site, APP_PORT);
+const appSrv = staticServer(site);
+appSrv.listen(0, '127.0.0.1');
+await once(appSrv, 'listening');
+const APP_PORT = appSrv.address().port;
 const browser = await chromium.launch();
 const ctx = await browser.newContext({
   viewport: { width: 390, height: 844 }, deviceScaleFactor: 2, isMobile: true, hasTouch: true,
@@ -39,6 +50,8 @@ await ctx.addInitScript(() => {
   localStorage.setItem('babyrecord.hideChkCta', '1');
   localStorage.setItem('babyrecord.hideVaxCta', '1');
 });
+await ctx.route('**/*', (route) => new URL(route.request().url()).origin === `http://127.0.0.1:${APP_PORT}`
+  ? route.continue() : route.abort());
 const page = await ctx.newPage();
 await page.clock.setFixedTime(new Date('2026-10-29T12:00:00+08:00'));
 const errors = [];
@@ -53,7 +66,8 @@ async function check(name, cond, extra = '') {
 await page.goto(`http://127.0.0.1:${APP_PORT}/`);
 await page.waitForTimeout(600);
 
-await check(`版本 ${APP_V}`, APP_V === '1.15.0');
+await check('设置、配置与 SW 版本一致', APP_V === configVersion && APP_V === swVersion,
+  `APP_BUILD=${APP_V} appVersion=${configVersion} VERSION=v${swVersion}`);
 
 // 首装引导：选爸爸
 const sheetH = page.locator('#sheet h3');
@@ -64,10 +78,13 @@ await page.waitForTimeout(400);
 await page.click('a[data-tab=settings]');
 await page.waitForTimeout(400);
 await check('设置有亲友团', await page.locator('#familyCard').count() === 1);
+const renderedVersion = await page.locator('#appVer').innerText();
+await check('设置页显示当前版本且没有更新提示',
+  renderedVersion.trim() === `宝宝记录 v${APP_V}` && !renderedVersion.includes('正在更新到'), renderedVersion);
 await check('当前身份爸爸', (await page.locator('#familyRoleLab').innerText()).includes('爸爸'));
 await check('管理员可见宝宝资料', await page.locator('#babyProfileCard').count() === 1);
 await check('管理员可见云同步或照片卡或一键生成', await page.locator('#vaxCard').count() === 1);
-await page.screenshot({ path: path.join(shotDir, '70-settings-family-admin.png'), fullPage: false });
+if (saveShots) await page.screenshot({ path: path.join(shotDir, '70-settings-family-admin.png'), fullPage: false });
 
 // 爸爸：日程有添加
 await page.click('a[data-tab=home]');
@@ -84,7 +101,7 @@ await check('老人设置无宝宝资料编辑区', await page.locator('#babyPro
 await check('老人设置无疫苗计划卡', await page.locator('#vaxCard').count() === 0);
 await check('老人设置无照片服务卡', await page.locator('#photoCard').count() === 0);
 await check('老人设置无同步密钥输入', await page.locator('#syncKey, #syncPaste, #btnSyncOn').count() === 0);
-await page.screenshot({ path: path.join(shotDir, '71-settings-family-elder.png'), fullPage: false });
+if (saveShots) await page.screenshot({ path: path.join(shotDir, '71-settings-family-elder.png'), fullPage: false });
 
 await page.click('a[data-tab=home]');
 await page.waitForTimeout(400);
@@ -101,7 +118,7 @@ await page.click('a[data-tab=growth]');
 await page.waitForTimeout(400);
 await check('爷爷无生长添加', await page.locator('#btnAddGrowth').count() === 0);
 
-await page.screenshot({ path: path.join(shotDir, '72-home-elder-no-add.png'), fullPage: false });
+if (saveShots) await page.screenshot({ path: path.join(shotDir, '72-home-elder-no-add.png'), fullPage: false });
 
 // 邀请链接：切回爸爸后生成并打开（本机无 sync 时软接受）
 await page.evaluate(async () => {
@@ -120,7 +137,7 @@ const inviteUrl = await page.evaluate(async () => {
 });
 const roleEnc = encodeURIComponent('姥姥');
 const invOk = inviteUrl.includes('#/join?') && (inviteUrl.includes('role=' + roleEnc) || inviteUrl.includes('role=姥姥'));
-await check('邀请 URL 含 join 与 role', invOk, inviteUrl.slice(-100));
+await check('邀请 URL 含 join 与 role', invOk);
 await check('邀请不含同步密钥前缀', !inviteUrl.includes('brs1_'));
 
 const hash = inviteUrl.slice(inviteUrl.indexOf('#'));
