@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
+import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
 import worker from '../sync/worker/src/index.js';
 import { newSyncKey } from '../site/js/sync-core.js';
@@ -50,7 +51,7 @@ test('今日事项和日程共用同一预约，跨日、补记、改期及完�
         return route.fulfill({ status: res.status, contentType: 'application/json', body: await res.text() });
       }
       const file = url.pathname === '/' ? '/index.html' : url.pathname;
-      return route.fulfill({ path: new URL('../site' + file, import.meta.url).pathname });
+      return route.fulfill({ path: fileURLToPath(new URL('../site' + file, import.meta.url)) });
     });
     await page.addInitScript(({ events, role, key }) => {
       if (localStorage.getItem('babyrecord.v1')) return;

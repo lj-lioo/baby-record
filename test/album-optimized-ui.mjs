@@ -26,6 +26,9 @@ try {
   await page.click('.album-month summary'); await page.waitForSelector('.album-month .album-cell');
   assert.equal(await page.locator('.album-month .album-cell').count(), 30);
   await page.click('.album-month summary');
+  // details 的 toggle 事件异步触发 updateAlbum，收起后格子应从 DOM 移除。
+  await page.locator('.album-month:not([open])').waitFor({ state: 'attached', timeout: 5000 });
+  await page.locator('.album-month .album-cell').first().waitFor({ state: 'detached', timeout: 5000 });
   assert.equal(await page.locator('.album-month .album-cell').count(), 0);
   const family = await app.phone({ photos: [photo, second] });
   let release;

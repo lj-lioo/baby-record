@@ -4,7 +4,10 @@
   "description": "",
   "main": "index.js",
   "scripts": {
-    "test": "echo \"Error: no test specified\" && exit 1"
+    "test": "node tools/run-tests.mjs all",
+    "test:unit": "node tools/run-tests.mjs unit",
+    "test:service": "node tools/run-tests.mjs service",
+    "test:ui": "node tools/run-tests.mjs ui"
   },
   "keywords": [],
   "author": "",

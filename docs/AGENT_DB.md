@@ -11,9 +11,17 @@
 ## 踩坑与验证手册
 - **提醒与实际执行分开**：站内到期卡不会跟着改动以前创建的 iPhone 提醒事项。遇到旧提醒先确认来源，不擅自删除。部署成功不是锁屏提示或手机同步验证。
 - **别用批量迁移解决展示口径**：日分组改变可能让旧日汇总数字移动，先用同一历史事件跨午夜前后对比，不删除重导。并发记录和撤销用合成数据覆盖，不能以同一分钟就当重复。
-- **测试入口**：根目录 `npm test` 不是测试套件。按改动选 `node test/bath.test.mjs`、`node test/care.test.mjs`、`node test/natural-day.test.mjs`，页面看 `test/care-ui.mjs` / `test/care-schedule-ui.mjs` 的依赖和启动方式。发布后分开确认 Actions、页面版本、真机（若可用）。
+- **测试入口**：推荐 Node 24（含 `node:sqlite`）。根目录无锁文件，用 `npm install --no-package-lock --ignore-scripts --no-audit --no-fund`，缺浏览器时运行 `npx playwright install chromium`。用 `npm test` 串行跑安全基线，或分跑 `npm run test:unit`、`npm run test:service`、`npm run test:ui`。脚本清单、排除原因和失败文件见 [运行器](../tools/run-tests.mjs) 输出。Worker 协议与批量同步用运行器提供的临时服务，勿直接连现有服务。发布后分开确认 Actions、页面版本和真机。
 
 ## 变更日志（新在前）
+### 2026-12-25 · PR-01 统一安全回归入口，修复三项 UI 误报
+- 目的与范围：基于 `origin/main` 的 `b93544e`，用 `package.json` 和 `tools/run-tests.mjs` 替换退出 1 的占位命令。按白名单逐脚本执行，单独清理临时目录。Worker 使用回环随机端口、实际处理器和内存 SQLite，照片服务用合成数据。
+- 复现与修复：`test/roles-ui.mjs` 原有 24 项通过，仅写死的 1.15.0 失败。改查 APP_BUILD、appVersion、SW VERSION 与设置页显示，使用随机端口，截图仅在 `SAVE_TEST_SHOTS=1` 时保存。`test/album-optimized-ui.mjs` 曾读到 30 个格子，现等 details 收起且异步 toggle 清空节点。`test/download-ui.mjs` 曾读到“保存中…”，现等缩略图就绪提示、保存和分享完成，保留字节及权限断言。
+- Windows 路径阻断：`test/care-schedule-ui.mjs` 与 `test/support/album-harness.mjs` 改用 fileURLToPath 解码盘符和中文路径，相册按请求路径提供隔离配置。`test/sync-batch-ui.mjs` 去掉 Linux 专用浏览器路径，沿用 Playwright 默认 Chromium。
+- 排除：`test/e2e.mjs`、`sw-upgrade.mjs` 依赖固定路径、旧版快照并写文件，`daypanel-ui.mjs`、`meds-ui.mjs`、`freevax-ui.mjs` 等读取外部样本，`*.local.mjs` 依赖个人环境。其余依赖已有服务、样本或写截图的历史脚本也未运行，完整列表见运行器。
+- Windows 验证：Node v24.22.1、npm 11.19.1、Playwright 1.66.1、Chromium Headless Shell 161.0.8219.4。`npm run test:unit` 14/14、`npm run test:service` 2/2、`npm run test:ui` 11/11、`npm test` 27/27，均退出 0。三个修复脚本再用 node 顺序执行三轮，9/9 跑到末尾，角色每轮 26 项通过。另在内存模拟子进程退出 7，确认继续执行下一项、列出失败脚本并退出 1。
+- 状态：已提交并提交 PR 待审阅。未修改 `site/` 产品代码、未部署、未真机验证。未运行 Linux、GitHub Actions 或线上验证。
+
 ### 2026-12-25 · 云端架构审查交接（文档分支）
 - 新增 [Codex 交接](CODEX_HANDOFF.md)，明确先审查再重构。方案 C 仅确定普通日程归属，迁移子步骤和开发阶段分别编号，避免提前实施。
 - 核对 main 029e515、发布规则、测试入口和文档范围。仅文档，未运行应用测试、未部署，待交付阶段 0 审查报告。

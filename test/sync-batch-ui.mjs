@@ -3,7 +3,7 @@ import { chromium } from 'playwright';
 const BASE = process.env.BASE || 'http://localhost:8080/';
 const SYNC = process.env.SYNC_BASE || 'http://127.0.0.1:8788';
 let fail = 0; const ok = (n, c, x = '') => { if (!c) fail++; console.log(c ? '✅' : '❌', n, x); };
-const browser = await chromium.launch({ executablePath: '/opt/google/chrome/chrome', headless: true });
+const browser = await chromium.launch();
 async function phone() {
   const ctx = await browser.newContext({ locale: 'zh-CN', serviceWorkers: 'block' });
   await ctx.route('**/config.js*', async (r) => { const f = await r.fetch(); r.fulfill({ response: f, body: (await f.text()).replace(/syncApi: '[^']*'/, `syncApi: '${SYNC}'`) }); });

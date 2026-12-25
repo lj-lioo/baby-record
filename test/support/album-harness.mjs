@@ -3,11 +3,12 @@ import { createServer } from 'node:http';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 export async function albumHarness() {
   const data = fs.mkdtempSync(path.join(os.tmpdir(), 'album-ui-'));
   process.env.DATA_DIR = data; process.env.PHOTO_TOKEN = 'ui-test-token';
   const { handleRequest } = await import('../../sync/photo-server/server.js');
-  const site = path.resolve(new URL('../../site/', import.meta.url).pathname);
+  const site = fileURLToPath(new URL('../../site', import.meta.url));
   const types = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.json': 'application/json', '.png': 'image/png' };
   const server = createServer((req, res) => {
     if (/^\/(v1\/|health)/.test(req.url)) return handleRequest(req, res);
@@ -16,9 +17,8 @@ export async function albumHarness() {
     if (!file.startsWith(site + path.sep) || !fs.existsSync(file)) { res.writeHead(404); return res.end(); }
     res.setHeader('Content-Type', types[path.extname(file)] || 'application/octet-stream');
     res.setHeader('Cache-Control', 'no-store');
-    let content = fs.readFileSync(file);
-    if (file.endsWith('/config.js')) content = content.toString().replace(/syncApi: '[^']*'/, "syncApi: ''");
-    res.end(content);
+    if (url.pathname === '/config.js') return res.end('window.BABY_CONFIG = {};');
+    res.end(fs.readFileSync(file));
   });
   await new Promise((resolve, reject) => { server.on('error', reject); server.listen(0, '127.0.0.1', resolve); });
   const base = `http://127.0.0.1:${server.address().port}`;

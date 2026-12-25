@@ -16,12 +16,18 @@ try {
   await ios.route(`**/v1/file/${photo.id}?*`, (route) => route.abort());
   await ios.click('.album-cell'); await ios.click('#avMenu');
   assert.equal(await ios.locator('#avDel').count(), 0, '老人不能删除');
-  await ios.click('#avDl'); assert.match(await ios.locator('#avDlState').innerText(), /再点一次/);
   await ios.click('#avDl');
+  const state = ios.locator('#avDlState');
+  await state.filter({ hasText: /再点一次/ }).waitFor({ timeout: 5000 });
+  assert.match(await state.innerText(), /再点一次/);
+  await ios.click('#avDl');
+  await state.filter({ hasText: /保存成功/ }).waitFor({ timeout: 5000 });
   const shared = await ios.evaluate(() => window.__shared); assert.equal(shared.length, 1);
   assert.equal(shared[0].type, 'image/jpeg'); assert.deepEqual(Buffer.from(shared[0].bytes), thumb);
   assert.match(await ios.locator('#avDlState').innerText(), /保存成功/);
-  await ios.click('#avShare'); assert.equal(await ios.evaluate(() => window.__shared.length), 2);
+  await ios.click('#avShare');
+  await ios.waitForFunction(() => window.__shared.length === 2, null, { timeout: 5000 });
+  assert.equal(await ios.evaluate(() => window.__shared.length), 2);
   assert.deepEqual(app.errors, []);
   console.log('download-ui：安卓与 iPhone 仅保存缩略图、视频封面、分享、老人权限通过');
 } finally { await app.close(); }
