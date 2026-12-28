@@ -13,9 +13,17 @@
 - **别用批量迁移解决展示口径**：日分组改变可能让旧日汇总数字移动，先用同一历史事件跨午夜前后对比，不删除重导。并发记录和撤销用合成数据覆盖，不能以同一分钟就当重复。
 - **测试入口**：推荐 Node 24（含 `node:sqlite`）。根目录无锁文件，用 `npm install --no-package-lock --ignore-scripts --no-audit --no-fund`，缺浏览器时运行 `npx playwright install chromium`。用 `npm test` 串行跑安全基线，或分跑 `npm run test:unit`、`npm run test:service`、`npm run test:ui`。脚本清单、排除原因和失败文件见 [运行器](../tools/run-tests.mjs) 输出。Worker 协议与批量同步用运行器提供的临时服务，勿直接连现有服务。发布后分开确认 Actions、页面版本和真机。
 
+- **静态护栏与发布**：`npm run check:guard` 只读检查 JS/MJS 语法、三处版本、SW 预缓存路径（含大小写）与修订号空占位行。`npm run verify` 先跑护栏，再跑 `npm test`。面向 main 的 PR、main 推送和手动 CI 在 verify 后单跑缺陷套件。main 的 `site/**` 推送或手动重发 main 时，发布工作流独立重跑 verify，成功才允许写入 gh-pages。清单中的图标也须随源码提交，缺失会在发布任务的图标生成步骤前被拦截。
 - **已知缺陷**：单独运行 `npm run test:defects`，默认 `npm test`（all）只跑原 27 项。每条 JSON 给出来源、当前缺陷、安全目标、复现命令和证据。退出 0 仅表示清单中的缺陷均可复现。缺项、断言失败或环境异常时查对应编号和原因。修复后将该条改为验证 `expectedSafeBehavior` 的必过回归，移出缺陷目录并同步调整两份白名单。
 
 ## 变更日志（新在前）
+### 2026-12-28 · PR-03 自动测试与发布门禁
+- 基于 `ac48596`。新增 `tools/check-guard.mjs`，在 `package.json` 注册两个命令，沿用原测试白名单。新增 `.github/workflows/ci.yml`，修改 `.github/workflows/deploy.yml`，移除外部压缩包导入及直推 main 入口（P0-15）。验证任务只读，只有通过 `needs: verify` 的 deploy 任务可写，保留图标、.nojekyll、SW 树哈希注入校验与 `./site` 发布配置。
+- 踩坑：另一个已启动的普通 npm 安装同时写入本工作树，首次无锁安装报 Playwright 目录非空。将并发安装留下的根锁文件移至仓库外保留，重试指定无锁安装成功。Windows 检出为 CRLF，护栏按行核对占位符，不放宽行内格式。
+- Windows 验证：Node v24.22.1、npm 11.19.1、Playwright 1.66.1、Chromium 161.0.8219.4。`node --check tools/check-guard.mjs` 与 `npm run check:guard` 通过（61 个脚本、三处 1.20.0、64 个预缓存文件、唯一 REVISION 占位行）。临时副本中版本错、缺文件、大小写错、越界、动态路径、占位错误、嵌套脚本语法错均退出 1，verify 遇护栏失败未启动基线。
+- `npm run verify` 基线 27/27，`npm run test:defects` 复现 15/15，无缺项，均退出 0。Node 解析两份 YAML，核对触发、权限、依赖与保留的发布步骤通过。用 Windows Git 的 sed/grep 对 HEAD 中的 SW 做内存演练，仅 REVISION 行变为 site 树哈希。
+- 状态：已提交并创建 PR 待 Linux Actions 实测。未修改任何 `site/` 或业务源码，未部署，未改线上设置。发布流程需另行授权验证，真机未验证。
+
 ### 2026-12-25 · PR-02 关键风险合成数据特征测试
 - 基于 `751617c`，`package.json`、`tools/run-tests.mjs` 新增独立 defects 白名单、逐文件执行与编号汇总。提取 `test/support/memory-d1.mjs` 复用内存 SQLite，`test/support/defect-lab.mjs` 用真实 Worker、隔离 Chromium 上下文、固定时钟与受控写入故障。只装载被测模块，拦截全部页面请求，不启动应用定时器。
 - `test/known-defects/` 复现清单：`storage.mjs` 覆盖 P0-01、P0-02、P0-04、P0-05、P1-07；`sync.mjs` 覆盖 P0-03、P0-06、P1-02、P1-06；`agents.mjs` 覆盖 P0-08、P0-09、P0-13；`ui.mjs` 覆盖 P0-07、P1-01、P1-09。按 A2 验证长辈全屏提醒越权，按 A3 核对普通日程在首页缺逾期、照护缺逾期与明日预告。
