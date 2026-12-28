@@ -16,7 +16,7 @@ import { extractSyncKey } from '../sync-core.js';
 import { pingPhotoServer, videoCacheInfo, clearVideoCache } from '../photos.js';
 import {
   getRole, selectLocalRole, canEditDangerousSettings, canEditProfile, requireDangerousSettings, requireAlarm,
-  ROLES, ADMIN_ROLES, ELDER_ROLES, roleCapabilityText, openRolePicker, copyInviteFor,
+  ROLE_RESELECT_HINT, ADMIN_ROLES, ELDER_ROLES, roleCapabilityText, openRolePicker, copyInviteFor,
 } from '../roles.js';
 // 本组 JS 文件的版本（每次发布与 config.js 的 appVersion、sw.js 的 VERSION 一起改）；两者不一致说明 JS 还是旧缓存
 export const APP_BUILD = '1.20.0';
@@ -82,16 +82,16 @@ export function renderSettings(root) {
       <h2>👨‍👩‍👧 亲友团</h2>
       <p class="small muted" style="margin-top:0">本机身份决定能改什么；全家数据仍靠同步密钥（密钥请口头/私聊告知，邀请链接里不会带密钥）。</p>
       <div class="kv"><span>当前身份</span><span id="familyRoleLab"><b>${role ? esc(role) : '未选择'}</b>${role && ADMIN_ROLES.includes(role) ? ' · 管理员' : role && ELDER_ROLES.includes(role) ? ' · 亲友' : ''}</span></div>
-      <p class="small" style="margin:8px 0">${esc(roleCapabilityText(role))}</p>
+      ${role || admin ? `<p class="small" style="margin:8px 0">${esc(roleCapabilityText(role))}</p>` : ''}
       ${admin ? `
-      <div class="field"><label for="familyRole">切换本机身份（六选一）</label>
-        <select id="familyRole" class="input">${ROLES.map((r) => `<option value="${esc(r)}" ${r === role ? 'selected' : ''}>${esc(r)}${ADMIN_ROLES.includes(r) ? '（管理员）' : ''}</option>`).join('')}${!role ? '<option value="" selected disabled>请选择</option>' : ''}</select></div>
+      <div class="field"><label for="familyRole">切换本机身份</label>
+        <select id="familyRole" class="input">${ADMIN_ROLES.map((r) => `<option value="${esc(r)}" ${r === role ? 'selected' : ''}>${esc(r)}</option>`).join('')}${!role ? '<option value="" selected disabled>请选择</option>' : ''}</select></div>
       <p class="small muted" style="margin-top:0">生成邀请链接发给对方，对方打开后写入对应身份（链接约 7 天有效，不含同步密钥）：</p>
       <div class="btn-row" style="flex-wrap:wrap;gap:8px" id="inviteBtns">
-        ${ROLES.map((r) => `<button type="button" class="btn secondary" data-inv="${esc(r)}" style="padding:8px 10px;font-size:14px">邀请${esc(r)}</button>`).join('')}
+        ${ADMIN_ROLES.map((r) => `<button type="button" class="btn secondary" data-inv="${esc(r)}" style="padding:8px 10px;font-size:14px">邀请${esc(r)}</button>`).join('')}
       </div>` : `
-      <p class="note small">如需改成爸爸/妈妈等其它身份，请让管理员重新发邀请链接，或在本机已是管理员时再切换。</p>
-      <button class="btn secondary block" id="btnPickRole" style="margin-top:8px">重新选择身份</button>`}
+      <p class="note small">${ROLE_RESELECT_HINT}</p>
+      <button class="btn secondary block" id="btnPickRole" style="margin-top:8px">查看切换方式</button>`}
     </section>`;
 
   if (!admin) {

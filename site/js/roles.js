@@ -54,7 +54,7 @@ function deny(msg = '当前身份没有这项权限（请用爸爸/妈妈的手�
 /** 操作前检查；不允许则 toast 并返回 false */
 export function requireEditEvents(msg) {
   if (canEditEvents()) return true;
-  return deny(msg || '爷爷奶奶等亲友不能新建或修改事项');
+  return deny(msg || '当前身份不能新建或修改事项');
 }
 export function requireAlarm() {
   if (canSetAlarm()) return true;
@@ -171,18 +171,16 @@ export function selectLocalRole(role) {
   return trySave(() => store.updateSettings({ memberRole: role }));
 }
 
-/** 首装 / 无角色：引导选择身份（爸妈优先） */
+export const ROLE_RESELECT_HINT = '请重新选择爸爸或妈妈。当前身份只能查看记录，请让管理员发送对应的邀请链接，再打开链接完成切换。';
+
+/** 首装和切换只展示父母，旧设备仍需邀请才能取得编辑权限。 */
 export function openRolePicker({ force = false, onDone } = {}) {
   if (!force && hasRole()) { if (onDone) onDone(getRole()); return; }
-  const adminBtns = ADMIN_ROLES.map((r) => `<button class="btn block role-pick" data-role="${esc(r)}" style="margin-top:8px">${esc(r)}（管理员）</button>`).join('');
-  const elderBtns = ELDER_ROLES.map((r) => `<button class="btn secondary block role-pick" data-role="${esc(r)}" style="margin-top:8px">${esc(r)}</button>`).join('');
+  const editable = canEditEvents();
   openSheet(`
     <h3>选择你的身份</h3>
-    <p class="small muted" style="margin-top:0">家有朝朝按身份区分权限。爸爸/妈妈可以改事项、设闹钟、邀请亲友；爷爷奶奶姥姥姥爷可浏览、传相册，不能改日程和危险设置。</p>
-    ${canEditEvents() ? '<p class="small" style="margin:8px 0 0"><b>我是爸爸/妈妈</b></p>' + adminBtns : ''}
-    <p class="small" style="margin:14px 0 0"><b>我是长辈（亲友）</b></p>
-    ${elderBtns}
-    <p class="note small" style="margin-top:12px">也可等爸爸/妈妈发来邀请链接，打开后自动写入身份。同步密钥请另外向爸妈索取，不会出现在邀请链接里。</p>
+    <p class="small muted" style="margin-top:0">${editable ? '爸爸和妈妈都可以编辑记录、设置提醒和管理家庭设置。' : ROLE_RESELECT_HINT}</p>
+    ${ADMIN_ROLES.map(r => `<button class="btn block role-pick" data-role="${esc(r)}" style="margin-top:8px" ${editable ? '' : 'disabled'}>${esc(r)}</button>`).join('')}
   `, (sh) => {
     sh.querySelectorAll('.role-pick').forEach((b) => {
       b.onclick = () => {
