@@ -781,7 +781,7 @@ function openEditor(kind, cycle, existing, onSaved, { sleepAction = '', doseName
         }
       } catch (error) {
         submit.disabled = false;
-        showError(error.careConflict || waking && error.message === '醒来时间不能早于入睡时间'
+        showError(error.roleDenied || error.careConflict || waking && error.message === '醒来时间不能早于入睡时间'
           ? error.message : '本机保存失败，请重试');
         return;
       }
@@ -795,6 +795,7 @@ function openEditor(kind, cycle, existing, onSaved, { sleepAction = '', doseName
     };
     const del = sheet.querySelector('#care-delete');
     if (del) del.onclick = async () => {
+      if (!requireEditEvents('当前身份不能删除喂养记录')) return;
       if (!await confirmSheet('确定删除这条记录？已同步的家庭设备也会更新。', '删除', true) || !requireEditEvents()) return;
       if (outdated()) { toast('这条记录已更新，请重新打开'); return; }
       try { store.deleteCare(existing.id); toast('已删除'); }

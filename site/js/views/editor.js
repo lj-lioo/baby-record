@@ -136,6 +136,7 @@ export function openEditor({ id = null, date = null } = {}) {
       renderReminders();
     };
     const saveEvent = () => {
+      if (!requireEditEvents()) return;
       readForm();
       if (!ev.title) { toast('请填写标题'); q('#f-title').focus(); return; }
       if (!ev.date) { toast('请选择日期'); return; }
@@ -158,8 +159,9 @@ export function openEditor({ id = null, date = null } = {}) {
     };
     if (existing) {
       q('#f-del').onclick = async () => {
+        if (!requireEditEvents()) return;
         const ok = await confirmSheet(`确定删除「${ev.title}」吗？`, '删除', true);
-        if (ok) {
+        if (ok && requireEditEvents()) {
           const old = store.getEvent(ev.id);
           try { store.deleteEvent(ev.id); }
           catch { toast('本机保存失败，未删除事项，请重试'); return; }
@@ -168,7 +170,7 @@ export function openEditor({ id = null, date = null } = {}) {
         }
       };
       q('#f-ics').onclick = () => { readForm(); openICS(ev); };
-      q('#f-sc').onclick = () => { const saved = saveEvent(); if (saved) openAlarmSheet(saved); };
+      q('#f-sc').onclick = () => { if (!requireAlarm()) return; const saved = saveEvent(); if (saved) openAlarmSheet(saved); };
     } else {
       q('#f-cancel').onclick = closeSheet;
     }

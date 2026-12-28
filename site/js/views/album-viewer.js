@@ -1,6 +1,6 @@
 import { store } from '../store.js';
 import { esc, toast, trySave, confirmSheet } from '../ui.js';
-import { canDeleteAlbum } from '../roles.js';
+import { canDeleteAlbum, canUploadAlbum, canEditEvents, requireEditEvents } from '../roles.js';
 import { photosByDay, fmtAlbumDayTitle, photoThumb, viewerSource, removePhoto, retryUpload, photoApiBase } from '../photos.js';
 
 let disposeViewer = null;
@@ -104,13 +104,16 @@ export function openAlbumViewer(id, albumRoot, helpers) {
   function actions() {
     const p = current();
     menu.innerHTML = `<button id="avDl" class="btn">📥 保存到相册</button><button id="avShare" class="btn secondary">分享</button>
-      ${!p.remoteReady && photoApiBase() ? '<button id="avRetry" class="btn secondary">补传原图/视频</button>' : ''}
+      ${canUploadAlbum() && !p.remoteReady && photoApiBase() ? '<button id="avRetry" class="btn secondary">补传原图/视频</button>' : ''}
       ${canDeleteAlbum() ? '<button id="avDel" class="btn danger">删除</button>' : ''}
-      <label for="avNote">说明</label><input id="avNote" class="input" value="${esc(p.note)}"><button id="avSave" class="btn secondary">保存说明</button>
+      <label for="avNote">说明</label><input id="avNote" class="input" value="${esc(p.note)}" ${canEditEvents() ? '' : 'readonly'}>
+      ${canEditEvents() ? '<button id="avSave" class="btn secondary">保存说明</button>' : ''}
       <p id="avDlState" class="small" hidden></p><button id="avActionsClose" class="btn ghost">收起菜单</button>`;
     helpers.wireDownload(menu, p);
     q('#avActionsClose').onclick = () => { menu.hidden = true; };
-    q('#avSave').onclick = () => {
+    const save = q('#avSave');
+    if (save) save.onclick = () => {
+      if (!requireEditEvents('当前身份不能修改相册说明')) return;
       const latest = store.getPhoto(p.id);
       if (latest && trySave(() => store.upsertPhoto({ ...latest, note: q('#avNote').value.trim() }))) toast('已保存');
     };
@@ -130,10 +133,11 @@ export function openAlbumViewer(id, albumRoot, helpers) {
       try { await retryUpload(p.id); toast('已补传'); show(index); } catch (e) { toast(e.message); retry.disabled = false; retry.textContent = '重试补传'; }
     };
     const del = q('#avDel'); if (del) del.onclick = async () => {
-      if (!canDeleteAlbum()) return;
+      if (!canDeleteAlbum()) { toast('当前身份不能删除照片'); return; }
       const ok = await confirmSheet('确定删除这条记录吗？其他家人同步后也会删掉。', '删除', true);
       document.body.style.overflow = 'hidden';
-      if (!ok || closed || !canDeleteAlbum()) return;
+      if (!ok || closed) return;
+      if (!canDeleteAlbum()) { toast('当前身份不能删除照片'); return; }
       del.disabled = true;
       try { await removePhoto(p.id); toast('已删除'); close(false); } catch (e) { toast(e.message); del.disabled = false; }
     };

@@ -1,4 +1,18 @@
 import { b64u, syncRequest } from './sync-core.js';
+import { canEditRole } from './role-policy.js';
+
+// 回传网页也会单独加载本模块，避免在该页初始化整套 store 和缩略图缓存。
+// 仅在本机启动或消费回执时检查最新身份，不影响另一浏览器代转已有回执。
+function canHandleAlarm() {
+  try {
+    const raw = localStorage.getItem('babyrecord.v1');
+    if (raw == null) return true;
+    const data = JSON.parse(raw);
+    const isObject = value => value !== null && typeof value === 'object' && !Array.isArray(value);
+    if (!isObject(data) || ('settings' in data && !isObject(data.settings))) return false;
+    return canEditRole(data.settings?.memberRole);
+  } catch { return false; }
+}
 
 const DEVICE = 'babyrecord.alarmCallbackDevice';
 const ATTEMPT = 'babyrecord.alarmCallbackAttempt';
@@ -39,7 +53,7 @@ export function alarmCallbackStatus(name) {
 }
 
 export function startAlarmCallback({ name, id, sig, batch }) {
-  if (!base()) return null;
+  if (!base() || !canHandleAlarm()) return null;
   try {
     // One isolated receipt slot per device, with no family key or event data sent to it.
     let token = localStorage.getItem(DEVICE);
@@ -93,7 +107,7 @@ export function listenForAlarmCallbacks(onResult) {
   async function check() {
     clearTimeout(timer);
     const attempt = currentAttempt();
-    if (!attempt || checking || document.hidden || !base()) return;
+    if (!attempt || checking || document.hidden || !base() || !canHandleAlarm()) return;
     checking = true;
     try {
       const token = localStorage.getItem(DEVICE);
@@ -101,7 +115,7 @@ export function listenForAlarmCallbacks(onResult) {
       const result = await syncRequest(base(), token, { since: 0, changes: [] });
       const row = result.changes?.find((item) => item.id === RECEIPT && item.updatedAt === attempt.at);
       const receipt = row?.data && JSON.parse(row.data);
-      if (receipt?.nonce === attempt.nonce && currentAttempt()?.nonce === attempt.nonce) {
+      if (receipt?.nonce === attempt.nonce && currentAttempt()?.nonce === attempt.nonce && canHandleAlarm()) {
         const safeOutput = receipt.safeOutput === true && !!receipt.batch === !!attempt.batch;
         if (!attempt.batch && (attempt.test || !safeOutput)) localStorage.setItem(READY, JSON.stringify({ name: attempt.name, safeOutput }));
         localStorage.removeItem(ATTEMPT);

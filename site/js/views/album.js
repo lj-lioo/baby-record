@@ -9,6 +9,7 @@ import {
 } from '../photos.js';
 import { openAlbumViewer } from './album-viewer.js';
 import { syncStatus } from '../sync.js';
+import { canUploadAlbum } from '../roles.js';
 
 function fmtSize(n) {
   if (!n) return '';
@@ -161,7 +162,7 @@ export function renderAlbum(root) {
   root.innerHTML = `
     <header class="topbar">
       <h1>相册</h1>
-      <button class="btn" id="btnAddPhoto" style="padding:8px 14px">＋ 上传</button>
+      ${canUploadAlbum() ? '<button class="btn" id="btnAddPhoto" style="padding:8px 14px">＋ 上传</button>' : ''}
     </header>
     ${!api ? `<div class="banner album-tip"><div class="bt"><b>还没填照片服务地址</b>缩略图和说明可以先同步；填极空间照片服务地址后，全家才能看到原图。家里 Wi‑Fi 填局域网地址即可。</div>
       <button class="btn secondary" id="btnGoPhotoSet" style="flex:none">去设置</button></div>` : ''}
@@ -176,8 +177,9 @@ export function renderAlbum(root) {
 
   const q = (s) => root.querySelector(s);
   q('#btnGoPhotoSet') && (q('#btnGoPhotoSet').onclick = () => { location.hash = '#/settings'; });
-  q('#btnAddPhoto').onclick = () => openAddPhotoSheet(root);
+  q('#btnAddPhoto')?.addEventListener('click', () => openAddPhotoSheet(root));
   const onFiles = async (e) => {
+    if (!canUploadAlbum()) { toast('当前身份不能上传照片'); return; }
     const scope = store.scope;
     const current = () => scope === store.scope && !store.loadError;
     const files = [...(e.target.files || [])];
@@ -442,7 +444,7 @@ function syncAlbumProgressUi(rootEl) {
     progT.textContent = sess.text || (sess.pending
       ? `还有 ${sess.pending} 项未传到照片服务`
       : `有 ${pendingNotReady} 项仅本机 / 未上传`);
-    if (btn) btn.hidden = !photoApiBase();
+    if (btn) btn.hidden = !canUploadAlbum() || !photoApiBase();
   } else {
     prog.hidden = true;
     if (btn) btn.hidden = true;
@@ -453,7 +455,7 @@ function wireRetryPending(rootEl) {
   const btn = rootEl?.querySelector('#btnRetryPending');
   if (!btn) return;
   btn.onclick = async () => {
-    if (retryBusy) return;
+    if (retryBusy || !canUploadAlbum()) return;
     retryBusy = true;
     btn.disabled = true;
     btn.textContent = '补传中…';

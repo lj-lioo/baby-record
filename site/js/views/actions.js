@@ -101,6 +101,7 @@ export function openAlarmBatchSheet(eventIds) {
     const done = s.querySelector('#al-batch-done');
     const snapshots = plan.groups.map(({ id, previous, next }) => ({ id, previous, next }));
     if (go) go.onclick = () => {
+      if (!requireAlarm()) return;
       if (launched || !currentAlarmBatch(snapshots)) { toast('请重新打开核对，提醒信息可能已有变化'); return; }
       const refreshed = buildAlarmBatch(eligible.map((ev) => store.getEvent(ev.id)), store.state.events);
       if (alarmBatchUrl(refreshed) !== link) { toast('请重新打开核对，响铃时间已有变化'); return; }
@@ -111,6 +112,7 @@ export function openAlarmBatchSheet(eventIds) {
       location.href = callback ? alarmBatchUrl(refreshed, callback.url) : link;
     };
     if (done) done.onclick = () => {
+      if (!requireAlarm()) return;
       let confirmed;
       if (!trySave(() => { confirmed = launched && confirmAlarmBatch(snapshots); })) return;
       if (!confirmed) { toast('日程已有变化，请核对有效时间'); return; }
@@ -167,6 +169,7 @@ export function openAlarmSheet(ev) {
     s.dataset.kind = 'alarm';
     s.dataset.alarmId = ev.id;
     const currentEvent = () => {
+      if (!requireAlarm()) return null;
       const current = store.getEvent(ev.id);
       if (!current) { closeSheet(); return null; }
       if (alarmSig(current) !== signature) {

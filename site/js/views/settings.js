@@ -15,7 +15,7 @@ import { syncAvailable, syncStatus, enableSync, disableSync, syncNow, pauseSync 
 import { extractSyncKey } from '../sync-core.js';
 import { pingPhotoServer, videoCacheInfo, clearVideoCache } from '../photos.js';
 import {
-  getRole, setRole, canEditDangerousSettings, canEditProfile,
+  getRole, selectLocalRole, canEditDangerousSettings, canEditProfile, requireDangerousSettings, requireAlarm,
   ROLES, ADMIN_ROLES, ELDER_ROLES, roleCapabilityText, openRolePicker, copyInviteFor,
 } from '../roles.js';
 // 本组 JS 文件的版本（每次发布与 config.js 的 appVersion、sw.js 的 VERSION 一起改）；两者不一致说明 JS 还是旧缓存
@@ -50,6 +50,7 @@ export function openBabyProfile({ onSaved } = {}) {
   `, (sheet) => {
     sheet.querySelector('[data-a=cancel]').onclick = () => closeSheet();
     sheet.querySelector('[data-a=save]').onclick = () => {
+      if (!canEditProfile()) { toast('当前身份不能修改宝宝资料'); return; }
       const name = sheet.querySelector('#bp-name').value.trim().slice(0, 20);
       const bday = sheet.querySelector('#bp-bday').value;
       const time = sheet.querySelector('#bp-time').value;
@@ -69,9 +70,9 @@ export function openBabyProfile({ onSaved } = {}) {
 
 export function renderSettings(root) {
   const st = store.state.settings;
-  const saveSettings = patch => trySave(() => store.updateSettings(patch));
+  const saveSettings = patch => requireDangerousSettings() && trySave(() => store.updateSettings(patch));
   const changeSound = e => {
-    if (!saveSettings({ sound: e.target.checked })) e.target.checked = store.state.settings.sound;
+    if (!trySave(() => store.updateSettings({ sound: e.target.checked }))) e.target.checked = store.state.settings.sound;
   };
   const admin = canEditDangerousSettings();
   const role = getRole();
@@ -223,7 +224,7 @@ export function renderSettings(root) {
   if (fr) fr.onchange = () => {
     const r = fr.value;
     if (!r) return;
-    if (!trySave(() => setRole(r))) { fr.value = getRole(); return; }
+    if (!requireDangerousSettings() || !selectLocalRole(r)) { fr.value = getRole(); return; }
     toast(`本机身份已设为「${r}」`);
     renderSettings(root);
     window.dispatchEvent(new CustomEvent('rerender'));
@@ -237,24 +238,29 @@ export function renderSettings(root) {
   });
 
   q('#btnEnable').onclick = async () => {
+    if (!requireDangerousSettings()) return;
     unlockAudio();
-    q('#btnEnable').disabled = true;
+    const btn = q('#btnEnable');
+    btn.disabled = true;
     try { await enablePush(); toast('推送提醒已开启 🎉'); } catch (e) { toast(e.message, 4500); }
-    q('#btnEnable').disabled = false;
+    btn.disabled = false;
     refreshStatus(q('#pushStatus'));
   };
   q('#btnTest').onclick = async () => {
+    if (!requireDangerousSettings()) return;
     try { await sendTestPush(0); toast('已发送测试通知，请留意通知栏'); } catch (e) { toast('发送失败：' + e.message, 4000); }
   };
   q('#btnTest60').onclick = async () => {
+    if (!requireDangerousSettings()) return;
     try { await sendTestPush(60); toast('1分钟后会收到测试通知，现在可以回到主屏幕或锁屏'); } catch (e) { toast('设置失败：' + e.message, 4000); }
   };
   q('#btnBabyProfile').onclick = () => openBabyProfile({ onSaved: () => renderSettings(root) });
   q('#btnVax').onclick = () => openVaxPlan();
   q('#btnChk').onclick = () => openCheckupPlan();
   q('#btnPaid').onclick = () => openPaidCatalog();
-  q('#btnTestAlarm').onclick = () => { location.href = testAlarmUrl(); };
+  q('#btnTestAlarm').onclick = () => { if (requireAlarm()) location.href = testAlarmUrl(); };
   q('#btnTestAlarmCallback').onclick = () => {
+    if (!requireAlarm()) return;
     const callback = startAlarmCallback({ name: createShortcutName() });
     if (!callback) { toast('无法开始测试，请重开 App 后再试'); return; }
     q('#alarmCallbackStatus').textContent = '等待测试回执';
@@ -267,7 +273,11 @@ export function renderSettings(root) {
     if (now.getDate() !== new Date().getDate()) demo.time = '23:30';
     showAlarm({ rid: `demo-${uid()}`, eventId: 'demo', ev: demo, fireAt: Date.now(), label: '提前2小时提醒' });
   };
-  q('#btnDisable').onclick = async () => { await disablePush(); toast('已关闭推送'); refreshStatus(q('#pushStatus')); };
+  q('#btnDisable').onclick = async () => {
+    if (!requireDangerousSettings()) return;
+    try { await disablePush(); toast('已关闭推送'); refreshStatus(q('#pushStatus')); }
+    catch (e) { toast(e.roleDenied ? e.message : '未能关闭推送，请重试'); }
+  };
   root.querySelectorAll('[data-settings-help]').forEach((link) => {
     link.onclick = (event) => {
       event.preventDefault();
@@ -305,8 +315,9 @@ export function renderSettings(root) {
   };
   showVC();
   q('#btnVideoCacheClear').onclick = async () => {
+    if (!requireDangerousSettings()) return;
     try { await clearVideoCache(); toast('已清空本机视频缓存'); showVC(); }
-    catch { toast('未能清理缓存，请重新打开后重试'); }
+    catch (e) { toast(e.roleDenied ? e.message : '未能清理缓存，请重新打开后重试'); }
   };
   // 用户确认旧加密文件不必转换；新上传已是明文。转换入口隐藏（代码仍保留 migrateLegacyToPlain 备用）
   const box = q('#migrateBox'); if (box) box.innerHTML = '';
@@ -320,8 +331,9 @@ export function renderSettings(root) {
   };
 
   q('#btnExport').onclick = () => exportBackup();
-  q('#btnImport').onclick = () => q('#fileImport').click();
+  q('#btnImport').onclick = () => { if (requireDangerousSettings()) q('#fileImport').click(); };
   q('#fileImport').onchange = async (e) => {
+    if (!requireDangerousSettings()) return;
     const f = e.target.files[0]; if (!f) return;
     e.target.value = '';
     const scope = store.scope;
@@ -333,7 +345,7 @@ export function renderSettings(root) {
       const summary = store.previewImport(text);
       const expected = store.state;
       const mode = await chooseImport(summary);
-      if (!mode) return;
+      if (!mode || !requireDangerousSettings()) return;
       const n = store.importJSON(text, { mode, expected });
       merged = mode === 'merge';
       renderSettings(root);
@@ -343,9 +355,10 @@ export function renderSettings(root) {
     } finally { resume(merged); }
   };
   q('#btnReset').onclick = async () => {
+    if (!requireDangerousSettings()) return;
     const expected = store.state;
     const ok = await confirmSheet('只清本机，不删云端全家记录。将断开同步、移除本机密钥和设置。' + isolationWarning, '清空本机', true);
-    if (!ok) return;
+    if (!ok || !requireDangerousSettings()) return;
     try {
       store.resetAll({ expected });
       renderSettings(root);
@@ -422,6 +435,7 @@ function syncCardHtml() {
 function bindSyncCard(root) {
   const q = (s) => root.querySelector(s);
   const run = async (btn, fn, okMsg) => {
+    if (!requireDangerousSettings()) return;
     btn.disabled = true;
     try { await fn(); if (okMsg) toast(okMsg); } catch (e) { toast(e.name === 'Error' ? e.message : '本机保存失败，请检查存储空间后重试', 4000); }
     btn.disabled = false;
@@ -430,6 +444,7 @@ function bindSyncCard(root) {
   q('#btnSyncOn') && (q('#btnSyncOn').onclick = () => run(q('#btnSyncOn'), () => enableSync(), '云同步已开启 ☁️'));
   q('#btnSyncJoin') && (q('#btnSyncJoin').onclick = () => run(q('#btnSyncJoin'), () => connectFamily(q('#syncPaste').value), '已连接家庭同步 ☁️'));
   q('#btnSyncClip') && (q('#btnSyncClip').onclick = async () => {
+    if (!requireDangerousSettings()) return;
     try {
       const t = await navigator.clipboard.readText();
       const k = extractSyncKey(t);
@@ -439,17 +454,20 @@ function bindSyncCard(root) {
   });
   q('#btnSyncNow') && (q('#btnSyncNow').onclick = () => run(q('#btnSyncNow'), async () => { await syncNow('manual'); if (syncStatus().lastError) throw new Error('同步失败：' + syncStatus().lastError); }, '已同步'));
   q('#btnSyncOff') && (q('#btnSyncOff').onclick = async () => {
+    if (!requireDangerousSettings()) return;
     const ok = await confirmSheet('关闭后这台设备不再同步（本机数据保留，密钥也保留，随时可以再开启）。', '关闭同步');
-    if (ok && trySave(() => disableSync())) renderSettings(root);
+    if (ok && requireDangerousSettings() && trySave(() => disableSync())) renderSettings(root);
   });
-  q('#btnSyncShow') && (q('#btnSyncShow').onclick = () => { const i = q('#syncKey'); i.value = i.dataset.full; i.select(); });
+  q('#btnSyncShow') && (q('#btnSyncShow').onclick = () => { if (!requireDangerousSettings()) return; const i = q('#syncKey'); i.value = i.dataset.full; i.select(); });
   q('#btnSyncCopy') && (q('#btnSyncCopy').onclick = async () => {
+    if (!requireDangerousSettings()) return;
     const i = q('#syncKey');
     try { await navigator.clipboard.writeText(i.dataset.full); toast('已复制同步密钥'); } catch { i.value = i.dataset.full; i.select(); toast('请长按选择并复制'); }
   });
 }
 // 打开配对链接（#pair=密钥）后：主屏幕 App 里直接连接；在 Safari 里则提示复制到 App（iOS 上两者数据分开）
 export function openPairSheet(key) {
+  if (!requireDangerousSettings()) return;
   const inApp = isStandalone();
   const fp = `${key.slice(0, 9)}…${key.slice(-4)}`;
   openSheet(`
@@ -470,9 +488,11 @@ export function openPairSheet(key) {
     sh.querySelector('#pairCancel').onclick = closeSheet;
     const copy = sh.querySelector('#pairCopy');
     if (copy) copy.onclick = async () => {
+      if (!requireDangerousSettings()) return;
       try { await navigator.clipboard.writeText(key); toast('已复制，去主屏幕打开「宝宝记录」App 粘贴', 3500); } catch { toast('复制失败，请重新扫码', 3500); }
     };
     sh.querySelector('#pairJoin').onclick = async () => {
+      if (!requireDangerousSettings()) return;
       closeSheet();
       try { await connectFamily(key); toast('已连接家庭同步 ☁️'); }
       catch (e) { toast(e.name === 'Error' ? e.message : '本机保存失败，请检查存储空间后重试', 4000); }
@@ -484,6 +504,7 @@ export function openPairSheet(key) {
 window.addEventListener('sync-status', (e) => { const el = document.getElementById('syncState'); if (el) el.innerHTML = syncStateHtml(e.detail); });
 
 async function refreshStatus(el) {
+  if (!el) return;
   const s = await pushStatus();
   const row = (k, v, good) => `<li class="kv"><span>${k}</span><span class="${good ? 'ok' : 'bad'}">${v}</span></li>`;
   el.innerHTML = [

@@ -11,7 +11,7 @@ const ASSETS = [
   './js/app.js', './js/store.js', './js/bath.js', './js/dates.js', './js/categories.js', './js/reminders.js', './js/ics.js',
   './js/care.js', './js/care-voice.js', './js/views/care.js', './js/views/care-trend.js', './js/views/care-import.js', './js/views/care-voice.js', './js/views/care-listen.js', './js/views/freevax.js',
   './js/views/care-analysis.js', './js/views/care-schedule.js', './js/infant-growth-reference.js',
-  './js/push.js', './js/shortcuts.js', './js/alarm-callback.js', './js/alarm-batch.js', './js/ui.js', './js/sound.js', './js/vaccines.js', './js/checkups.js', './js/paidvax.js', './js/windows.js', './js/sync-core.js', './js/sync.js', './js/photos.js', './js/thumbs.js', './js/growth.js', './js/roles.js',
+  './js/push.js', './js/shortcuts.js', './js/alarm-callback.js', './js/alarm-batch.js', './js/ui.js', './js/sound.js', './js/vaccines.js', './js/checkups.js', './js/paidvax.js', './js/windows.js', './js/sync-core.js', './js/sync.js', './js/photos.js', './js/thumbs.js', './js/growth.js', './js/roles.js', './js/role-policy.js',
   './js/views/home.js', './js/views/editor.js', './js/views/actions.js', './js/views/alarm.js', './js/views/settings.js', './js/views/help.js', './js/views/vaxplan.js', './js/views/planned.js', './js/views/paidcat.js', './js/views/album.js', './js/views/album-viewer.js', './js/views/growth.js',
   './icons/icon-192.png', './icons/icon-512.png', './icons/apple-touch-icon.png', './icons/badge-72.png', './icons/icon-maskable-512.png',
 ];

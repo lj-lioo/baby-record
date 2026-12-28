@@ -1,19 +1,18 @@
 // 亲友身份与邀请（v1.13.0 一期）
-// 本机角色 memberRole 决定 UI 权限；全家仍共用同步密钥（由爸妈另行告知，绝不写入邀请 URL）。
+// 本机角色 memberRole 决定页面和业务写入权限；全家仍共用同步密钥（由爸妈另行告知，绝不写入邀请 URL）。
 // 二期加固：服务端成员表、吊销、邀请签名与同步密钥解耦、只读不再下发完整密钥。
-import { store } from './store.js';
+import { store, setRole } from './store.js';
+import { ADMIN_ROLES, ELDER_ROLES, ROLES, isValidRole, canEditRole } from './role-policy.js';
 import { b64u, unb64u, extractSyncKey } from './sync-core.js';
 import { toast, trySave, openSheet, closeSheet, esc } from './ui.js';
 
-export const ROLES = ['爸爸', '妈妈', '爷爷', '奶奶', '姥姥', '姥爷'];
-export const ADMIN_ROLES = ['爸爸', '妈妈'];
-export const ELDER_ROLES = ['爷爷', '奶奶', '姥姥', '姥爷'];
+export { ADMIN_ROLES, ELDER_ROLES, ROLES, isValidRole, setRole };
+export { canUploadAlbum, canDownloadAlbum } from './role-policy.js';
 
 const INVITE_LS = 'babyrecord.inviteSecret';
 const INVITE_TTL_MS = 7 * 864e5; // 邀请默认 7 天有效
 const te = new TextEncoder();
 
-export function isValidRole(r) { return ROLES.includes(r); }
 export function getRole() {
   const r = store.state.settings.memberRole || '';
   return isValidRole(r) ? r : '';
@@ -23,22 +22,14 @@ export function isAdmin() { return ADMIN_ROLES.includes(getRole()); }
 export function isElder() { return ELDER_ROLES.includes(getRole()); }
 
 /** 无角色时视为管理员开局（首装引导会优先选爸妈）；已选老人则收紧 */
-export function canEditEvents() { const r = getRole(); return !r || isAdmin(); }
+export function canEditEvents() { return canEditRole(store.state.settings.memberRole); }
 export function canSetAlarm() { return canEditEvents(); }
 export function canEditPlans() { return canEditEvents(); } // 疫苗/体检计划、改计划日
 export function canEditGrowth() { return canEditEvents(); } // 生长/用药增删改
 export function canEditProfile() { return canEditEvents(); }
 export function canEditDangerousSettings() { return canEditEvents(); } // 同步密钥、照片服务、清空等
 export function canInvite() { return isAdmin(); }
-export function canUploadAlbum() { return true; } // 一期：六种身份都可上传
-export function canDownloadAlbum() { return true; }
 export function canDeleteAlbum() { return canEditEvents(); } // 老人不可删
-
-export function setRole(role) {
-  if (!isValidRole(role)) throw new Error('身份无效');
-  store.updateSettings({ memberRole: role });
-  return role;
-}
 
 export function roleLabel(role = getRole()) {
   if (!role) return '未选择';
@@ -50,7 +41,7 @@ export function roleCapabilityText(role = getRole()) {
     return '爸爸/妈妈：全部权限（事项、疫苗/体检/生长/用药、相册、设置、邀请亲友）。';
   }
   if (ELDER_ROLES.includes(role)) {
-    return `${role}：可浏览全部板块；相册可上传、保存缩略图到系统相册；不能新建/修改事项、改计划、设闹钟，也不能改宝宝资料、同步密钥与照片服务。`;
+    return `${role}：可浏览全部板块；相册可上传、保存缩略图到系统相册；不能修改日程、照护、用药、生长、相册说明或删除照片，也不能设闹钟、改宝宝资料、同步密钥与照片服务。`;
   }
   return '请选择身份。';
 }
@@ -172,6 +163,14 @@ export function takePendingJoin() {
   // 由 app.js 在启动时调用；这里只提供解析辅助
 }
 
+// 普通选择框不能把已有的长辈身份切成管理员。旧弹窗也要经过磁盘身份校验。
+// 独立的 setRole 保留给邀请落地和既有程序调用。
+export function selectLocalRole(role) {
+  if (!isValidRole(role)) return deny('请选择有效身份');
+  if (ADMIN_ROLES.includes(role) && !requireDangerousSettings()) return false;
+  return trySave(() => store.updateSettings({ memberRole: role }));
+}
+
 /** 首装 / 无角色：引导选择身份（爸妈优先） */
 export function openRolePicker({ force = false, onDone } = {}) {
   if (!force && hasRole()) { if (onDone) onDone(getRole()); return; }
@@ -180,15 +179,14 @@ export function openRolePicker({ force = false, onDone } = {}) {
   openSheet(`
     <h3>选择你的身份</h3>
     <p class="small muted" style="margin-top:0">家有朝朝按身份区分权限。爸爸/妈妈可以改事项、设闹钟、邀请亲友；爷爷奶奶姥姥姥爷可浏览、传相册，不能改日程和危险设置。</p>
-    <p class="small" style="margin:8px 0 0"><b>我是爸爸/妈妈</b></p>
-    ${adminBtns}
+    ${canEditEvents() ? '<p class="small" style="margin:8px 0 0"><b>我是爸爸/妈妈</b></p>' + adminBtns : ''}
     <p class="small" style="margin:14px 0 0"><b>我是长辈（亲友）</b></p>
     ${elderBtns}
     <p class="note small" style="margin-top:12px">也可等爸爸/妈妈发来邀请链接，打开后自动写入身份。同步密钥请另外向爸妈索取，不会出现在邀请链接里。</p>
   `, (sh) => {
     sh.querySelectorAll('.role-pick').forEach((b) => {
       b.onclick = () => {
-        if (!trySave(() => setRole(b.dataset.role))) return;
+        if (!selectLocalRole(b.dataset.role)) return;
         closeSheet();
         toast(`已设为「${b.dataset.role}」`);
         window.dispatchEvent(new CustomEvent('rerender'));

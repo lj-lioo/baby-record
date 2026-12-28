@@ -1,5 +1,6 @@
 // 全屏“闹钟”页：清楚显示为什么响、什么事、几点，支持「知道了」「稍后提醒(10分钟)」
 import { store, uid } from '../store.js';
+import { canEditEvents, canSetAlarm, requireAlarm, requireEditEvents } from '../roles.js';
 import { CATEGORIES } from '../categories.js';
 import { allReminderInstances, eventWhenText, whyText, eventStart } from '../reminders.js';
 import { pad, fmtDateTime } from '../dates.js';
@@ -39,8 +40,8 @@ export function showAlarm({ rid, eventId, fireAt, label, ev: evOverride }) {
     <div class="sound-hint" id="aSound"></div>
     <div class="a-actions">
       <button class="btn block" id="aOk">知道了</button>
-      <button class="btn secondary block" id="aSnooze">稍后提醒（10分钟）</button>
-      ${ev.category !== 'other' && eventStart(ev) <= Date.now() + 864e5 ? '<button class="btn ghost block" id="aDone">✅ 已经完成了</button>' : ''}
+      ${canSetAlarm() ? '<button class="btn secondary block" id="aSnooze">稍后提醒（10分钟）</button>' : ''}
+      ${canEditEvents() && ev.category !== 'other' && eventStart(ev) <= Date.now() + 864e5 ? '<button class="btn ghost block" id="aDone">✅ 已经完成了</button>' : ''}
     </div>`;
   el.hidden = false;
   document.body.style.overflow = 'hidden';
@@ -55,13 +56,17 @@ export function showAlarm({ rid, eventId, fireAt, label, ev: evOverride }) {
     }
   }
   el.querySelector('#aOk').onclick = () => {
+    // 长辈只在本页止铃，不写 fired、清理稍后提醒或触发同步。
+    if (!canSetAlarm()) { dismissed.add(rid); closeAlarm(); return; }
     try { store.markFired(rid); }
-    catch {
+    catch (error) {
       dismissed.add(rid);
-      toast('本机保存失败，已暂停本次响铃，请检查存储空间');
+      if (!error.roleDenied) toast('本机保存失败，已暂停本次响铃，请检查存储空间');
     } finally { closeAlarm(); }
   };
-  el.querySelector('#aSnooze').onclick = () => {
+  const later = el.querySelector('#aSnooze');
+  if (later) later.onclick = () => {
+    if (!requireAlarm()) return;
     const snooze = { id: `snz-${uid()}`, eventId, fireAt: Date.now() + 10 * 60000, label: '稍后提醒（10分钟）' };
     if (!trySave(() => store.markFired(rid, snooze))) return;
     syncReminders(true);
@@ -70,6 +75,7 @@ export function showAlarm({ rid, eventId, fireAt, label, ev: evOverride }) {
   };
   const done = el.querySelector('#aDone');
   if (done) done.onclick = () => {
+    if (!requireEditEvents()) return;
     if (!trySave(() => store.setDone(eventId, true, rid))) return;
     closeAlarm();
     toast('已标记为已完成 ✅');
