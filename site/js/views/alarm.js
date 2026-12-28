@@ -1,5 +1,5 @@
 // 全屏“闹钟”页：清楚显示为什么响、什么事、几点，支持「知道了」「稍后提醒(10分钟)」
-import { store, uid } from '../store.js';
+import { store, uid, sameReminderVersion } from '../store.js';
 import { canEditEvents, canSetAlarm, requireAlarm, requireEditEvents } from '../roles.js';
 import { CATEGORIES } from '../categories.js';
 import { allReminderInstances, eventWhenText, whyText, eventStart } from '../reminders.js';
@@ -17,7 +17,11 @@ export function showAlarm({ rid, eventId, fireAt, label, ev: evOverride }) {
   const ev = evOverride || store.getEvent(eventId);
   if (!ev) { toast('这个事项已被删除'); return; }
   if (current && current.rid === rid) return;
-  const inst = allReminderInstances().find((x) => x.rid === rid);
+  const inst = allReminderInstances().find((x) => x.rid === rid && x.eventId === eventId);
+  if (!evOverride && (ev.cancelled || (!inst && rid?.startsWith('snz-')))) {
+    toast('这次提醒已失效，请查看最新日程');
+    return;
+  }
   fireAt = fireAt || inst?.fireAt || Date.now();
   label = label || inst?.label || '提醒';
   current = { rid, eventId };
@@ -41,7 +45,7 @@ export function showAlarm({ rid, eventId, fireAt, label, ev: evOverride }) {
     <div class="a-actions">
       <button class="btn block" id="aOk">知道了</button>
       ${canSetAlarm() ? '<button class="btn secondary block" id="aSnooze">稍后提醒（10分钟）</button>' : ''}
-      ${canEditEvents() && ev.category !== 'other' && eventStart(ev) <= Date.now() + 864e5 ? '<button class="btn ghost block" id="aDone">✅ 已经完成了</button>' : ''}
+      ${canEditEvents() && ['vaccine', 'paidvax', 'checkup'].includes(ev.category) && eventStart(ev) <= Date.now() + 864e5 ? '<button class="btn ghost block" id="aDone">✅ 已经完成了</button>' : ''}
     </div>`;
   el.hidden = false;
   document.body.style.overflow = 'hidden';
@@ -67,6 +71,13 @@ export function showAlarm({ rid, eventId, fireAt, label, ev: evOverride }) {
   const later = el.querySelector('#aSnooze');
   if (later) later.onclick = () => {
     if (!requireAlarm()) return;
+    if (!trySave(() => store.refresh())) return;
+    if (!evOverride && (!sameReminderVersion(ev, store.getEvent(eventId)) ||
+        !allReminderInstances().some(x => x.rid === rid && x.eventId === eventId))) {
+      closeAlarm();
+      toast('这次提醒已失效，请查看最新日程');
+      return;
+    }
     const snooze = { id: `snz-${uid()}`, eventId, fireAt: Date.now() + 10 * 60000, label: '稍后提醒（10分钟）' };
     if (!trySave(() => store.markFired(rid, snooze))) return;
     syncReminders(true);

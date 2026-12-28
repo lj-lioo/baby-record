@@ -3,10 +3,13 @@ import { store } from './store.js';
 import { canEditEvents, isAdmin } from './roles.js';
 import { syncStatus, syncApiBase, syncNow } from './sync.js';
 import { eventDoseKey } from './care.js';
+import { isBath } from './bath.js';
 import { daysBetween, addDays } from './dates.js';
 import { keyFingerprint } from './sync-core.js';
 
-export const eligible = e => typeof e?.title === 'string' && e.title.length <= 60 && e.category === 'other' && !e.done && !e.scheduleId && !e.bathDue &&
+export const eligible = e => typeof e?.title === 'string' && e.title.length <= 60 && e.category === 'other' &&
+  !e.done && !e.cancelled && !e.canceled && !e.deleted && !e.scheduleId && !e.bathDue &&
+  !('specialType' in e || 'type' in e || 'kind' in e) && !isBath(e) &&
   !eventDoseKey(e) && !danger.test(e.title.normalize('NFKC').replace(/\s/g,'')) && !e.alarmAdded;
 const storageKey = () => 'babyrecord.agenda.' + keyFingerprint(syncStatus().key);
 export function grants() {

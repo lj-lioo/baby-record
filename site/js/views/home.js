@@ -19,6 +19,7 @@ import { bindCareVoice } from './care-voice.js';
 
 import { eventDoseKey } from '../care.js';
 import { openScheduledDose } from './care.js';
+import { ordinarySchedule, inScheduleWindow } from './care-schedule.js';
 
 const ui = { month: null, selected: null, focus: null, scrollTo: null, pendOpen: true, doneOpen: false,
   dayOpen: null, showAll: false, plansOpen: false, details: new Set() };
@@ -98,35 +99,41 @@ export function selectDate(d) { ui.pendOpen = true; ui.selected = d; ui.month = 
 function renderReminderCard(el) {
   const today = todayStr();
   const end = addDays(today, 7);
+  const tomorrow = addDays(today, 1);
   const overdueFrom = addDays(today, -30);
   const items = visEvents()
-    .filter((e) => (e.date >= today && e.date <= end && !e.done) || (e.date < today && !e.done && (isBath(e) || (e.date >= overdueFrom && e.category !== 'other'))))
+    .filter((e) => ordinarySchedule(e) ? inScheduleWindow(e, tomorrow)
+      : !e.done && ((e.date >= today && e.date <= end) || (e.date < today &&
+        (isBath(e) || (e.date >= overdueFrom && e.category !== 'other')))))
     .sort((a, b) => {
       const priority = (e) => e.date === today ? 0 : e.date < today ? 1 : 2;
       return priority(a) - priority(b) || (a.date < today && a.date !== b.date
         ? b.date.localeCompare(a.date) : (a.date + (a.time || '99')).localeCompare(b.date + (b.time || '99')));
     });
-  if (ui.remindDay !== today || items.length <= 3) ui.showAll = false;
+  const compact = items.filter((e, index) => index < 3 || ordinarySchedule(e));
+  const collapsible = compact.length < items.length;
+  if (ui.remindDay !== today || !collapsible) ui.showAll = false;
   ui.remindDay = today;
-  const visible = ui.showAll ? items : items.slice(0, 3);
+  const visible = ui.showAll ? items : compact;
   const urgent = items.some((e) => e.date <= today);
   el.classList.toggle('has-urgent', urgent);
   el.innerHTML = `
     <div class="remind-head"><h2>近期提醒</h2>
       <button type="button" class="theme-quick" data-theme-toggle aria-label="切换日间或夜间模式">${lineIcon('moon')}${lineIcon('sun')}</button>
-      ${items.length > 3 ? `<button type="button" class="care-link" id="showReminders" aria-expanded="${ui.showAll}">${ui.showAll ? '收起' : '查看全部 ' + items.length + ' 项'}</button>` : ''}
+      ${collapsible ? `<button type="button" class="care-link" id="showReminders" aria-expanded="${ui.showAll}">${ui.showAll ? '收起' : '查看全部 ' + items.length + ' 项'}</button>` : ''}
     </div>
     ${items.length ? `<ul class="rlist">${visible.map((e) => {
       const c = CATEGORIES[e.category], cd = countdown(e.date);
       const past = e.date < today;
+      const late = past && ordinarySchedule(e);
       return `<li class="ritem lvl-${cd.level}" data-id="${e.id}">
         <div class="ricon" style="background:var(--${e.category}-soft)">${c.icon}</div>
         <div class="rbody"><div class="rtitle">${esc(e.title)}</div>
-          <div class="rmeta">${cnDate(e.date)} ${weekday(e.date)}${e.time ? ' ' + esc(e.time) : ''} · ${c.label}${ui.showAll ? nextRemText(e) + (!past ? alarmMini(e) : '') : ''}</div></div>
+          <div class="rmeta">${late ? '原约' : ''}${cnDate(e.date, yr(e.date))} ${weekday(e.date)}${e.time ? ' ' + esc(e.time) : ''} · ${c.label}${ui.showAll ? nextRemText(e) + (!past ? alarmMini(e) : '') : ''}</div></div>
         ${canEditEvents() && (past || cd.level === 'today') ? `<button class="mini-btn" data-done="${e.id}">${past ? '已完成?' : '完成'}</button>` : ''}
-        <span class="pill lvl-${cd.level}">${cd.text}</span>
+        <span class="pill lvl-${cd.level}">${late ? '逾期待确认' : cd.text}</span>
       </li>`;
-    }).join('')}</ul>` : '<div class="empty">未来 7 天暂无安排</div>'}`;
+    }).join('')}</ul>` : '<div class="empty">近期暂无提醒</div>'}`;
   el.querySelector('#showReminders')?.addEventListener('click', () => {
     ui.showAll = !ui.showAll;
     renderReminderCard(el);
@@ -386,7 +393,7 @@ function renderMonthList(el) {
   dates.sort();
   const sortT = (a, b) => (a.time || '99').localeCompare(b.time || '99');
   const earlier = today.slice(0, 7) === ui.month
-    ? visEvents().filter((e) => !e.done && e.date < monthStart && (isBath(e) || e.category !== 'other' || e.date >= addDays(today, -30))).sort((a, b) => a.date.localeCompare(b.date))
+    ? visEvents().filter((e) => !e.done && e.date < monthStart && (ordinarySchedule(e) || isBath(e) || e.category !== 'other' || e.date >= addDays(today, -30))).sort((a, b) => a.date.localeCompare(b.date))
     : [];
   const doneByDate = {};
   for (const e of completed) (doneByDate[e.date] ||= []).push(e);

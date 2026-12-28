@@ -4,6 +4,7 @@ import { fillWindow } from './windows.js';
 import { readThumb, writeThumb, hasStoredThumb, deleteThumb, setAlbumScope } from './thumbs.js';
 import { activeSleep, doseKey, eventDoseKey, faceProgress, normalizeCare } from './care.js';
 import { bathPlan, finishBath, isBath, nextBathId, reopenBath, withBathPlan } from './bath.js';
+import { danger } from './agent-channel.js';
 import { toLocalInput, todayStr } from './dates.js';
 import { EVENT_PREFIX, PHOTO_PREFIX, GROWTH_PREFIX, MEDS_PREFIX, CARE_PREFIX } from './sync-core.js';
 const KEY = 'babyrecord.v1';
@@ -126,22 +127,48 @@ function migrate(data) {
 // 旧版本（v1.4.x 及更早）不认识「自费疫苗」，会把云端同步来的 paidvax 事项存成 other；
 // 这里按 scheduleId（paid: 开头）自动改回来。（CATEGORY_KEYS 定义在文件开头：load() 在模块加载时就会用到）
 export function normCategory(e) {
-  const c = CATEGORY_KEYS.includes(e.category) ? e.category : 'other';
-  if (c === 'other' && String(e.scheduleId || '').startsWith('paid:')) return 'paidvax';
-  return c;
+  if (CATEGORY_KEYS.includes(e.category) && e.category !== 'other') return e.category;
+  if (String(e.scheduleId || '').startsWith('paid:')) return 'paidvax';
+  if (e.category == null && (isBath(e) || eventDoseKey(e))) return 'other';
+  return e.category === 'other' ? 'other' : 'unknown';
+}
+
+// 洗澡和用药有独立的完成规则。其余敏感标题仅限制共享，不推断为某个剂次。
+function specialTypeOf(e) {
+  if (isBath(e)) return 'bath';
+  const dose = eventDoseKey(e);
+  if (dose) return dose;
+  if (e.bathDue || 'specialType' in e || 'kind' in e || 'type' in e ||
+      danger.test(String(e.title || '').normalize('NFKC').replace(/\s/g, ''))) return 'protected';
+}
+
+// 兼容没有新字段的旧客户端和备份。只在同一家庭的同一编号上沿用已有保护。
+function keepEventType(e, old) {
+  if (!old) return e;
+  const specialType = old.specialType || ((old.category !== 'other' || old.scheduleId) &&
+    e.category === 'other' ? 'protected' : undefined);
+  if (!specialType) return e;
+  if (specialType === 'bath' && old.bathDue && !e.bathDue) {
+    return { ...e, specialType, bathDue: e.done ? old.bathDue : e.date };
+  }
+  return { ...e, specialType };
 }
 
 export function normalizeEvent(e) {
+  const title = (e.title || '').trim() || '未命名事项';
+  const specialType = specialTypeOf({ ...e, title });
   return {
     id: e.id || uid(),
     date: e.date,
     time: e.time || '',
-    title: (e.title || '').trim() || '未命名事项',
+    title,
     category: normCategory(e),
+    ...(specialType ? { specialType } : {}),
+    ...(e.cancelled === true || e.canceled === true || e.deleted === true ? { cancelled: true } : {}),
     note: e.note || '',
     done: !!e.done,
     ...(e.done && Number.isSafeInteger(e.completedAt) && e.completedAt > 0 ? { completedAt: e.completedAt } : {}),
-    ...(isBath(e) && validYmd(e.bathDue) ? { bathDue: e.bathDue } : {}),
+    ...(specialType === 'bath' && validYmd(e.bathDue) ? { bathDue: e.bathDue } : {}),
     reminders: Array.isArray(e.reminders) ? e.reminders : [],
     alarmAdded: !!e.alarmAdded,     // 是否已通过快捷指令设为 iPhone 闹钟提醒（避免重复添加）
     alarmSig: e.alarmSig || '',     // 设置时的提醒时间签名；之后改了时间会提示重新设置
@@ -360,6 +387,15 @@ function commit(draft, { base = state, reason, replace, meta, remove = [], autho
   const value = { ...result, _local: {
     rev: uid(), parent: revision(next), scope: meta?.localScope ?? scopeOf(next),
   } };
+  // 在跨页增量合并后核对最终提醒，覆盖手动、联动用药、同步和合并导入。整库隔离不沿用旧家庭。
+  if (reason !== 'isolate' && result.snoozes.length && result.events !== next.events) {
+    const before = new Map(next.events.map(e => [e.id, e]));
+    const after = new Map(result.events.map(e => [e.id, e]));
+    value.snoozes = result.snoozes.filter(({ eventId }) => {
+      const old = before.get(eventId), event = after.get(eventId);
+      return !old || sameReminderVersion(old, event);
+    });
+  }
   const saved = serialize(value);
   if (storage.getItem(KEY) !== raw) {
     if (replace) throw Error('另一页已更新，请重新核对');
@@ -408,20 +444,39 @@ function manualEvent(ev) {
   return isBath(ev) && !ev.done ? { ...ev, bathDue: ev.date } : ev;
 }
 
+function eventById(data, id) {
+  const e = data.events.find(item => item.id === id);
+  if (!isBath(e) || e.done) return e;
+  const { active } = bathPlan(data.events);
+  return active?.id === id ? active : undefined;
+}
+
+export function sameReminderVersion(old, event) {
+  return old === event || !!(old && event && old.date === event.date && old.time === event.time &&
+    old.done === event.done && old.cancelled === event.cancelled &&
+    JSON.stringify(old.reminders) === JSON.stringify(event.reminders));
+}
+
+// commit 在页面状态、最新磁盘状态和写入重试时均调用。核对显示给用户的记录（含旧洗澡排期）。
+function editorCheck(id, snapshot) {
+  return data => {
+    assertEditable(data);
+    if (JSON.stringify(eventById(data, id)) !== snapshot) {
+      throw Object.assign(Error('这条事项刚刚被更新或删除了。本次未保存，请刷新核对最新内容。'), { eventConflict: true });
+    }
+  };
+}
+
 function withEventChanges(list, removeId = null) {
-  const moved = new Set(removeId ? [removeId] : []);
   const events = state.events.filter((e) => e.id !== removeId);
   for (const ev of list) {
     const i = events.findIndex((x) => x.id === ev.id);
     const updatedAt = Math.max(Date.now(), (events[i]?.updatedAt || 0) + 1);
     const completedAt = ev.done ? (events[i]?.done ? events[i].completedAt : Date.now()) : undefined;
-    const e = normalizeEvent(fillWindow({ ...ev, completedAt, updatedAt }, bdayNow()));
-    if (i >= 0 && events[i].date !== e.date) moved.add(e.id);
+    const e = normalizeEvent(fillWindow({ ...keepEventType(ev, events[i]), completedAt, updatedAt }, bdayNow()));
     if (i >= 0) events[i] = e; else events.push(e);
   }
-  // 改期后旧日程的「稍后提醒」失效，不能继续按旧日期弹出。
-  const snoozes = moved.size ? state.snoozes.filter((s) => !moved.has(s.eventId)) : state.snoozes;
-  return { ...state, events, snoozes };
+  return { ...state, events };
 }
 
 // 响铃确认与「稍后」或「完成」一起构造下一状态，调用方只需提交一次。
@@ -518,7 +573,7 @@ function planImport(text) {
         continue;
       }
       if (r.scheduleId) schedules.set(r.scheduleId, r.id);
-      records.set(r.id, r);
+      records.set(r.id, key === 'events' ? keepEventType(r, old) : r);
       if (meta.dels?.[rid]) {
         delete meta.dels[rid];
         metaChanged = true;
@@ -600,7 +655,7 @@ export const store = {
       const key = kind + event.date;
       plans.set(key, plans.has(key) ? null : event);
     }
-    const visible = withBathPlan(state.events);
+    const visible = withBathPlan(state.events.filter(e => !e.cancelled));
     if (!plans.size) return visible;
     const matches = new Map();
     for (const record of state.care) {
@@ -791,14 +846,12 @@ export const store = {
       .sort((a, b) => (a.time || '99').localeCompare(b.time || '99'));
   },
   getEvent(id) {
-    const e = state.events.find((item) => item.id === id);
-    if (!isBath(e) || e.done) return e;
-    const { active } = bathPlan(state.events);
-    return active?.id === id ? active : undefined;
+    return eventById(state, id);
   },
-  upsertEvent(ev) {
+  upsertEvent(ev, snapshot = null) {
     const id = ev.id || uid();
-    this.upsertEvents([{ ...manualEvent(ev), id }]);
+    const next = withEventChanges([{ ...manualEvent(ev), id }]);
+    commit(next, { authorize: snapshot ? editorCheck(id, snapshot) : assertEditable });
     return this.getEvent(id);
   },
   // 批量添加（只保存/刷新一次）；已存在相同 scheduleId 的跳过，返回实际添加的事项
@@ -832,8 +885,9 @@ export const store = {
       snoozes: state.snoozes.filter((s) => !del.has(s.eventId)),
     });
   },
-  deleteEvent(id) {
-    this.deleteEvents([id]);
+  deleteEvent(id, snapshot = null) {
+    if (!snapshot) return this.deleteEvents([id]);
+    commit(withEventChanges([], id), { authorize: editorCheck(id, snapshot) });
   },
   // tagged：true = 这次是 v1.7.1 起带标记建的闹钟；不传 = 保持原值（取消勾选时清掉）
   setAlarmAdded(id, added, sig = '', tagged) {
@@ -889,15 +943,13 @@ export const store = {
     if (!upserts.length && !deletes.length && !photosUpserts.length && !photosDeletes.length && !growthUpserts.length && !growthDeletes.length && !medsUpserts.length && !medsDeletes.length && !profile) return this.applyRemoteCare(care);
     const del = new Set(deletes);
     const next = { ...state, events: state.events.filter((e) => !del.has(e.id)) };
-    const clearSnoozes = new Set(del);
     const bday = profile?.babyBirthday || bdayNow();
     for (const ev of upserts) {
-      const e = normalizeEvent(fillWindow(ev, bday)); // 旧版本同步来的事项没有窗口字段：本机按 scheduleId 补上（不改 updatedAt）
-      const i = next.events.findIndex((x) => x.id === e.id);
-      if (i >= 0 && next.events[i].date !== e.date) clearSnoozes.add(e.id);
+      const i = next.events.findIndex((x) => x.id === ev.id);
+      const e = normalizeEvent(fillWindow(keepEventType(ev, next.events[i]), bday)); // 保留远端 updatedAt
       if (i >= 0) next.events[i] = e; else next.events.push(e);
     }
-    next.snoozes = state.snoozes.filter((x) => !clearSnoozes.has(x.eventId));
+    if (del.size) next.snoozes = state.snoozes.filter((x) => !del.has(x.eventId));
     const pdel = new Set(photosDeletes);
     if (pdel.size || photosUpserts.length) next.photos = state.photos.filter((p) => !pdel.has(p.id));
     for (const ph of photosUpserts) {

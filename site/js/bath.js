@@ -2,7 +2,9 @@
 import { addDays, daysBetween } from './dates.js';
 
 export const BATH_TITLE = '朝朝洗澡';
-export const isBath = (e) => e?.title === BATH_TITLE && e.category === 'other';
+// 老排期只有标题，滚动排期已有原约日。改名后继续使用稳定标识。
+export const isBath = (e) => e?.specialType === 'bath' || /^\d{4}-\d{2}-\d{2}$/.test(e?.bathDue) ||
+  (!e?.specialType && e?.title === BATH_TITLE && (e.category === 'other' || e.category == null));
 const SWITCH_DAY = '2026-12-21';
 
 function moveBath(event, date) {

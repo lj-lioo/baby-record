@@ -97,7 +97,8 @@ test('今日事项和日程共用同一预约，跨日、补记、改期及完�
   };
   assert.equal(await arranged(a).count(), 0);
   await set(a, 14);
-  assert.equal(await arranged(a).locator('.care-plan').count(), 1);
+  assert.equal(await arranged(a).locator('.care-plan').count(), 2);
+  assert.match(await aRow('other').innerText(), /明天 · 12月15日/);
   assert.match(await v.innerText(), /明天 · 12月15日 10:30/);
   assert.equal(await status(), '已完成 0 / 2 项');
   assert.equal(await aRow('k1').count(), 0);
