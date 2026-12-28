@@ -13,7 +13,16 @@
 - **别用批量迁移解决展示口径**：日分组改变可能让旧日汇总数字移动，先用同一历史事件跨午夜前后对比，不删除重导。并发记录和撤销用合成数据覆盖，不能以同一分钟就当重复。
 - **测试入口**：推荐 Node 24（含 `node:sqlite`）。根目录无锁文件，用 `npm install --no-package-lock --ignore-scripts --no-audit --no-fund`，缺浏览器时运行 `npx playwright install chromium`。用 `npm test` 串行跑安全基线，或分跑 `npm run test:unit`、`npm run test:service`、`npm run test:ui`。脚本清单、排除原因和失败文件见 [运行器](../tools/run-tests.mjs) 输出。Worker 协议与批量同步用运行器提供的临时服务，勿直接连现有服务。发布后分开确认 Actions、页面版本和真机。
 
+- **已知缺陷**：单独运行 `npm run test:defects`，默认 `npm test`（all）只跑原 27 项。每条 JSON 给出来源、当前缺陷、安全目标、复现命令和证据。退出 0 仅表示清单中的缺陷均可复现。缺项、断言失败或环境异常时查对应编号和原因。修复后将该条改为验证 `expectedSafeBehavior` 的必过回归，移出缺陷目录并同步调整两份白名单。
+
 ## 变更日志（新在前）
+### 2026-12-25 · PR-02 关键风险合成数据特征测试
+- 基于 `751617c`，`package.json`、`tools/run-tests.mjs` 新增独立 defects 白名单、逐文件执行与编号汇总。提取 `test/support/memory-d1.mjs` 复用内存 SQLite，`test/support/defect-lab.mjs` 用真实 Worker、隔离 Chromium 上下文、固定时钟与受控写入故障。只装载被测模块，拦截全部页面请求，不启动应用定时器。
+- `test/known-defects/` 复现清单：`storage.mjs` 覆盖 P0-01、P0-02、P0-04、P0-05、P1-07；`sync.mjs` 覆盖 P0-03、P0-06、P1-02、P1-06；`agents.mjs` 覆盖 P0-08、P0-09、P0-13；`ui.mjs` 覆盖 P0-07、P1-01、P1-09。按 A2 验证长辈全屏提醒越权，按 A3 核对普通日程在首页缺逾期、照护缺逾期与明日预告。
+- 踩坑：工作树初始已有未跟踪根锁文件，已移至仓库外保留，用 npm 离线缓存无锁安装。P1-09 首测因照护页请求图标被拦截而报未确认，补充仅从仓库读取该图标后通过。模拟浏览器不可用时 14 项逐条报原因，P1-06 仍复现，套件退出 1。无效套件参数退出 2。
+- Windows 验证：Node v24.22.1、npm 11.19.1、Playwright 1.66.1、Chromium Headless 161.0.8219.4。`npm test` 27/27，`npm run test:defects` 连续两轮各 15/15、逐条 JSON 一致，均退出 0。7 个脚本 `node --check` 通过。
+- 状态：已提交并创建 PR 待审阅。未修改任何业务源码、未部署、Linux/Actions/真机未验证。未连接生产服务。15 条风险均待 PR-04～PR-10 分项修复并转入回归。
+
 ### 2026-12-25 · PR-01 统一安全回归入口，修复三项 UI 误报
 - 目的与范围：基于 `origin/main` 的 `b93544e`，用 `package.json` 和 `tools/run-tests.mjs` 替换退出 1 的占位命令。按白名单逐脚本执行，单独清理临时目录。Worker 使用回环随机端口、实际处理器和内存 SQLite，照片服务用合成数据。
 - 复现与修复：`test/roles-ui.mjs` 原有 24 项通过，仅写死的 1.15.0 失败。改查 APP_BUILD、appVersion、SW VERSION 与设置页显示，使用随机端口，截图仅在 `SAVE_TEST_SHOTS=1` 时保存。`test/album-optimized-ui.mjs` 曾读到 30 个格子，现等 details 收起且异步 toggle 清空节点。`test/download-ui.mjs` 曾读到“保存中…”，现等缩略图就绪提示、保存和分享完成，保留字节及权限断言。

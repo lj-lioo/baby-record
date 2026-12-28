@@ -7,7 +7,8 @@
     "test": "node tools/run-tests.mjs all",
     "test:unit": "node tools/run-tests.mjs unit",
     "test:service": "node tools/run-tests.mjs service",
-    "test:ui": "node tools/run-tests.mjs ui"
+    "test:ui": "node tools/run-tests.mjs ui",
+    "test:defects": "node tools/run-tests.mjs defects"
   },
   "keywords": [],
   "author": "",
