@@ -56,6 +56,11 @@ async function consumePendingJoin() {
 }
 
 function render() {
+  if (store.loadError) {
+    view.setAttribute('role', 'alert');
+    view.textContent = store.loadError;
+    return;
+  }
   const { path, params } = parseHash();
   if (path === 'join') {
     // 晚到的 hash（例如站内再点邀请）：记下并清地址栏，异步应用后重绘设置
@@ -86,8 +91,15 @@ function render() {
 function setTab(name) { $$('#tabbar a').forEach((a) => a.classList.toggle('active', a.dataset.tab === name)); }
 
 window.addEventListener('hashchange', () => { closeSheet(); render(); window.scrollTo(0, 0); });
-window.addEventListener('rerender', () => { if (parseHash().path === 'home' || parseHash().path === 'alarm') { renderHome(view); } });
-window.addEventListener('select-date', (e) => { selectDate(e.detail); if (parseHash().path === 'home') renderHome(view); });
+window.addEventListener('rerender', () => {
+  if (store.loadError) return;
+  if (parseHash().path === 'home' || parseHash().path === 'alarm') renderHome(view);
+});
+window.addEventListener('select-date', (e) => {
+  if (store.loadError) return;
+  selectDate(e.detail);
+  if (parseHash().path === 'home') renderHome(view);
+});
 store.subscribe(() => {
   const p = parseHash().path;
   if (p === 'album') { updateAlbum(view); syncReminders(); return; }
@@ -113,7 +125,9 @@ scheduleMidnight();
 setInterval(() => { if (new Date().getDate() !== lastDay) { lastDay = new Date().getDate(); render(); } }, 60000);
 
 if ('serviceWorker' in navigator) {
-  navigator.serviceWorker.register('./sw.js', { updateViaCache: 'none' }).then(() => refreshOnLaunch()).catch((e) => console.warn('SW 注册失败', e));
+  navigator.serviceWorker.register('./sw.js', { updateViaCache: 'none' }).then(() => {
+    if (!store.loadError) return refreshOnLaunch();
+  }).catch((e) => console.warn('SW 注册失败', e));
   navigator.serviceWorker.addEventListener('message', (e) => {
     const d = e.data || {};
     if (d.type === 'alarm' && d.rid && d.eventId && !store.isFired(d.rid) && !alarmShowing()) showAlarm({ rid: d.rid, eventId: d.eventId });
@@ -127,12 +141,14 @@ if ('serviceWorker' in navigator) {
 }
 
 initSync(); // 仅当 config.js 配置了 syncApi 时启用
-initAgents();
-listenForAlarmCallbacks((attempt, safeOutput) => {
+if (!store.loadError) initAgents();
+if (!store.loadError) listenForAlarmCallbacks((attempt, safeOutput) => {
   if (attempt.batch) {
     if (attempt.name !== alarmBatchShortcutName()) return;
     if (!safeOutput) { toast('未收到替换成功回执，请核对提醒事项'); return; }
-    if (!confirmAlarmBatch(attempt.batch)) { toast('日程已有变化，请核对当前闹钟'); return; }
+    try {
+      if (!confirmAlarmBatch(attempt.batch)) { toast('日程已有变化，请核对当前闹钟'); return; }
+    } catch { toast('本机保存失败，请检查存储空间后重试'); return; }
     if (document.querySelector('#sheet')?.dataset.kind === 'alarmbatch') closeSheet();
     toast('对应闹钟已替换');
     return;
@@ -143,14 +159,16 @@ listenForAlarmCallbacks((attempt, safeOutput) => {
     if (parseHash().path === 'settings') render();
   } else if (!safeOutput) {
     toast('请核对这次提醒，并按帮助调整快捷指令输出', 4500);
-  } else if (applyAlarmCallback(attempt)) {
-    toast('闹钟已设置');
+  } else {
+    try { if (applyAlarmCallback(attempt)) toast('闹钟已设置'); }
+    catch { toast('本机保存失败，请检查存储空间后重试'); }
   }
 });
 
 // 先消化邀请，再首屏渲染，避免与「选身份」引导抢弹层
 const bootedWithJoin = !!pendingJoinParams;
-consumePendingJoin().then((joined) => {
+if (store.loadError) render();
+else consumePendingJoin().then((joined) => {
   if (joined) {
     renderSettings(view);
     setTab('settings');

@@ -1,5 +1,5 @@
 import { store } from '../store.js';
-import { esc, toast, confirmSheet } from '../ui.js';
+import { esc, toast, trySave, confirmSheet } from '../ui.js';
 import { canDeleteAlbum } from '../roles.js';
 import { photosByDay, fmtAlbumDayTitle, photoThumb, viewerSource, removePhoto, retryUpload, photoApiBase } from '../photos.js';
 
@@ -107,7 +107,10 @@ export function openAlbumViewer(id, albumRoot, helpers) {
       <p id="avDlState" class="small" hidden></p><button id="avActionsClose" class="btn ghost">收起菜单</button>`;
     helpers.wireDownload(menu, p);
     q('#avActionsClose').onclick = () => { menu.hidden = true; };
-    q('#avSave').onclick = () => { const latest = store.getPhoto(p.id); if (latest) store.upsertPhoto({ ...latest, note: q('#avNote').value.trim() }); toast('已保存'); };
+    q('#avSave').onclick = () => {
+      const latest = store.getPhoto(p.id);
+      if (latest && trySave(() => store.upsertPhoto({ ...latest, note: q('#avNote').value.trim() }))) toast('已保存');
+    };
     let shareBlob;
     helpers.thumbToBlob(p).then((blob) => { if (!closed) shareBlob = blob; }).catch(() => {});
     q('#avShare').onclick = async () => {

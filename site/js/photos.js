@@ -4,7 +4,7 @@
 import { store, uid } from './store.js';
 import * as core from './sync-core.js';
 import { syncStatus } from './sync.js';
-import { readThumb, writeThumb } from './thumbs.js';
+import { readThumb, writeThumb, deleteThumb } from './thumbs.js';
 import { daysBetween } from './dates.js';
 
 const IDB_NAME = 'babyrecord.photos';
@@ -349,6 +349,20 @@ function markUploading(id, on) {
 export const BATCH_SOFT_LIMIT = 12; // 建议单次张数；超过只提示，不硬拦
 export const UPLOAD_CONCURRENCY = 1; // 隧道串行，避免挤垮慢上行
 
+async function saveNewPhoto(meta, willUpload) {
+  // 先把新缩略图放入 IDB 以节省主库存储空间。主库失败时撤掉临时副本，不登记待上传。
+  if (store.loadError) throw new Error(store.loadError);
+  await writeThumb(meta.id, meta.thumbData).catch(() => {});
+  let photo;
+  try { photo = store.upsertPhoto(meta); }
+  catch (error) {
+    await deleteThumb(meta.id).catch(() => {});
+    throw error;
+  }
+  if (willUpload) markUploading(meta.id, true);
+  return photo;
+}
+
 /** 选图/拍照后入库：先写缩略图+本机缓存立刻可见，再后台分块上传原图 */
 /** @param {{ upload?: boolean }} opts upload=false 时只写缩略图+本机缓存，原图留给调用方排队上传 */
 export async function addPhotoFromFile(file, { note = '', takenAt, onLocalReady, onProgress, upload = true } = {}) {
@@ -360,12 +374,10 @@ export async function addPhotoFromFile(file, { note = '', takenAt, onLocalReady,
   try { thumb = await makeThumb(file); }
   catch { thumb = await makeThumbViaImg(file).catch(() => { throw new Error('这张图片格式无法读取（可在 iPhone 设置→相机→格式 选「兼容性最佳」）'); }); }
   const { dataUrl, width, height } = thumb;
-  await writeThumb(id, dataUrl).catch(() => {}); // 失败时 store 保留旧式副本，避免丢图
 
   // 先入库缩略图（remoteReady=false），相册立刻可见；原图缓存/上传稍后
   const willUpload = !!photoApiBase();
-  if (willUpload) markUploading(id, true);
-  let photo = store.upsertPhoto({
+  let photo = await saveNewPhoto({
     id,
     takenAt: taken,
     uploadedAt: Date.now(),
@@ -377,7 +389,7 @@ export async function addPhotoFromFile(file, { note = '', takenAt, onLocalReady,
     thumbData: dataUrl,
     remoteReady: false,
     ext: extOf(file),
-  });
+  }, willUpload);
   onLocalReady?.(photo);
   onProgress?.({ phase: (!upload || !willUpload) ? 'local' : 'upload', id });
 
@@ -679,17 +691,15 @@ export async function addVideoFromFile(file, { note = '', takenAt, onLocalReady,
   const id = uid();
   const taken = takenAt || (file.lastModified ? Number(file.lastModified) : Date.now());
   const { dataUrl, width, height, duration } = await makeVideoThumb(file);
-  await writeThumb(id, dataUrl).catch(() => {});
   const mime = file.type || 'video/mp4';
   const estChunks = Math.max(1, Math.ceil(file.size / VIDEO_CHUNK));
   const willUpload = !!photoApiBase();
-  if (willUpload) markUploading(id, true);
   // 封面先入库，相册立刻可见；大视频本机缓存稍后
-  let photo = store.upsertPhoto({
+  let photo = await saveNewPhoto({
     id, kind: 'video', takenAt: taken, uploadedAt: Date.now(), note, mime, size: file.size,
     width, height, duration: Math.round((duration || 0) * 10) / 10, chunks: estChunks, chunkSize: VIDEO_CHUNK,
     thumbData: dataUrl, remoteReady: false, ext: extOf(file),
-  });
+  }, willUpload);
   onLocalReady?.(photo);
   onProgress?.({ phase: (!upload || !willUpload) ? 'local' : 'upload', id });
   try { await idbPut(vkey(id), { blob: file.slice(0, file.size, mime), mime, size: file.size, savedAt: Date.now(), kind: 'video' }); await evictVideoCache(id); } catch (e) { console.warn('视频本机缓存失败', e); }
@@ -835,9 +845,10 @@ async function fetchLegacyPlain(id, meta) {
 /** 删除：元数据 tombstone（同步层）、本机缓存、尽量删远程密文 */
 export async function removePhoto(id) {
   const meta = store.getPhoto(id);
+  store.deletePhoto(id);
   deletedIds.add(id);
   uploadSession.pendingIds.delete(id); uploadingIds.delete(id);
-  store.deletePhoto(id); notifyUpload();
+  notifyUpload();
   for (const suffix of ['-t', '-m']) {
     if (photoApiBase()) await photoFetch(mediaUrl(id + suffix), { method: 'DELETE' }).catch(() => {});
   }

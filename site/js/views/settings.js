@@ -1,7 +1,7 @@
 import { openAgents } from './agents.js';
 // 设置：推送提醒、快捷指令名称、数据备份（导出/导入 JSON）
 import { store, uid } from '../store.js';
-import { esc, toast, confirmSheet, openSheet, closeSheet } from '../ui.js';
+import { esc, toast, trySave, confirmSheet, openSheet, closeSheet } from '../ui.js';
 import { pushStatus, enablePush, disablePush, sendTestPush, isIOS, isStandalone, apiBase } from '../push.js';
 import { showAlarm } from './alarm.js';
 import { openHelpSheet } from './help.js';
@@ -57,7 +57,7 @@ export function openBabyProfile({ onSaved } = {}) {
       if (bday && !/^\d{4}-\d{2}-\d{2}$/.test(bday)) { toast('请选择正确的出生日期'); return; }
       if (bday && bday > todayStr()) { toast('出生日期不能是未来'); return; }
       if (time && !bday) { toast('请先填写出生日期'); return; }
-      store.updateSettings({ babyName: name, babyBirthday: bday || '', babyBirthTime: time, babySex: sex });
+      if (!trySave(() => store.updateSettings({ babyName: name, babyBirthday: bday || '', babyBirthTime: time, babySex: sex }))) return;
       closeSheet();
       toast(name ? `已保存「${name}」` : '已保存宝宝资料');
       window.dispatchEvent(new CustomEvent('rerender'));
@@ -69,6 +69,10 @@ export function openBabyProfile({ onSaved } = {}) {
 
 export function renderSettings(root) {
   const st = store.state.settings;
+  const saveSettings = patch => trySave(() => store.updateSettings(patch));
+  const changeSound = e => {
+    if (!saveSettings({ sound: e.target.checked })) e.target.checked = store.state.settings.sound;
+  };
   const admin = canEditDangerousSettings();
   const role = getRole();
 
@@ -103,7 +107,7 @@ export function renderSettings(root) {
       ${HELP_ENTRY}`;
     const q = (s) => root.querySelector(s);
     q('#openSettingsHelp').onclick = () => openHelpSheet(null, q('#openSettingsHelp'));
-    q('#soundOn').onchange = (e) => store.updateSettings({ sound: e.target.checked });
+    q('#soundOn').onchange = changeSound;
     q('#btnPickRole') && (q('#btnPickRole').onclick = () => openRolePicker({ force: true, onDone: () => renderSettings(root) }));
     return;
   }
@@ -219,7 +223,7 @@ export function renderSettings(root) {
   if (fr) fr.onchange = () => {
     const r = fr.value;
     if (!r) return;
-    setRole(r);
+    if (!trySave(() => setRole(r))) { fr.value = getRole(); return; }
     toast(`本机身份已设为「${r}」`);
     renderSettings(root);
     window.dispatchEvent(new CustomEvent('rerender'));
@@ -270,19 +274,30 @@ export function renderSettings(root) {
       openHelpSheet(link.dataset.settingsHelp, link);
     };
   });
-  q('#scName').onchange = (e) => { store.updateSettings({ shortcutName: e.target.value.trim() || '宝宝闹钟' }); toast('已保存'); };
-  q('#soundOn').onchange = (e) => store.updateSettings({ sound: e.target.checked });
-  q('#pushApi').onchange = (e) => { store.updateSettings({ pushApi: e.target.value.trim() }); toast('已保存'); refreshStatus(q('#pushStatus')); };
+  q('#scName').onchange = (e) => {
+    if (saveSettings({ shortcutName: e.target.value.trim() || '宝宝闹钟' })) toast('已保存');
+    else e.target.value = store.state.settings.shortcutName;
+  };
+  q('#soundOn').onchange = changeSound;
+  q('#pushApi').onchange = (e) => {
+    if (!saveSettings({ pushApi: e.target.value.trim() })) { e.target.value = store.state.settings.pushApi; return; }
+    toast('已保存'); refreshStatus(q('#pushStatus'));
+  };
 
   if (syncAvailable()) bindSyncCard(root);
 
   q('#btnPhotoSave').onclick = () => {
-    store.updateSettings({ photoToken: q('#photoToken').value.trim(), photoApi: q('#photoApi').value.trim().replace(/\/+$/, '') });
+    if (!saveSettings({ photoToken: q('#photoToken').value.trim(), photoApi: q('#photoApi').value.trim().replace(/\/+$/, '') })) return;
     toast('已保存照片服务地址');
   };
   const clampMB = (v, lo, hi, d) => { const n = Math.round(Number(v)); return Number.isFinite(n) && n > 0 ? Math.min(hi, Math.max(lo, n)) : d; };
-  q('#videoMaxMB').onchange = (e) => { const v = clampMB(e.target.value, 10, 2000, 200); e.target.value = v; store.updateSettings({ videoMaxMB: v }); toast(`视频上限 ${v}MB`); };
-  q('#videoCacheMB').onchange = (e) => { const v = clampMB(e.target.value, 50, 5000, 500); e.target.value = v; store.updateSettings({ videoCacheMB: v }); toast(`缓存上限 ${v}MB`); };
+  const changeLimit = (key, min, max, def, label) => (e) => {
+    const v = clampMB(e.target.value, min, max, def);
+    if (!saveSettings({ [key]: v })) { e.target.value = store.state.settings[key] || def; return; }
+    e.target.value = v; toast(`${label} ${v}MB`);
+  };
+  q('#videoMaxMB').onchange = changeLimit('videoMaxMB', 10, 2000, 200, '视频上限');
+  q('#videoCacheMB').onchange = changeLimit('videoCacheMB', 50, 5000, 500, '缓存上限');
   const showVC = async () => {
     let t = '';
     try { const i = await videoCacheInfo(); t = `本机视频缓存：${i.count} 个 · ${(i.bytes / 1048576).toFixed(1)}MB`; } catch { /* ignore */ }
@@ -294,7 +309,7 @@ export function renderSettings(root) {
   const box = q('#migrateBox'); if (box) box.innerHTML = '';
   q('#btnPhotoTest').onclick = async () => {
     const url = q('#photoApi').value.trim().replace(/\/+$/, '');
-    store.updateSettings({ photoApi: url, photoToken: q('#photoToken').value.trim() });
+    if (!saveSettings({ photoApi: url, photoToken: q('#photoToken').value.trim() })) return;
     const el = q('#photoTestResult');
     el.textContent = '测试中…';
     const r = await pingPhotoServer(url);
@@ -313,7 +328,7 @@ export function renderSettings(root) {
   };
   q('#btnReset').onclick = async () => {
     const ok = await confirmSheet('确定清空所有事项和设置吗？此操作不可恢复（建议先导出备份）。', '清空', true);
-    if (ok) { store.resetAll(); toast('已清空'); }
+    if (ok && trySave(() => store.resetAll())) toast('已清空');
   };
 }
 
@@ -372,7 +387,7 @@ function bindSyncCard(root) {
   q('#btnSyncNow') && (q('#btnSyncNow').onclick = () => run(q('#btnSyncNow'), async () => { await syncNow('manual'); if (syncStatus().lastError) throw new Error('同步失败：' + syncStatus().lastError); }, '已同步'));
   q('#btnSyncOff') && (q('#btnSyncOff').onclick = async () => {
     const ok = await confirmSheet('关闭后这台设备不再同步（本机数据保留，密钥也保留，随时可以再开启）。', '关闭同步');
-    if (ok) { disableSync(); renderSettings(root); }
+    if (ok && trySave(() => disableSync())) renderSettings(root);
   });
   q('#btnSyncShow') && (q('#btnSyncShow').onclick = () => { const i = q('#syncKey'); i.value = i.dataset.full; i.select(); });
   q('#btnSyncCopy') && (q('#btnSyncCopy').onclick = async () => {
@@ -427,18 +442,20 @@ async function refreshStatus(el) {
 }
 
 async function exportBackup() {
-  const json = store.exportJSON();
-  const d = todayStr().replace(/-/g, '');
-  const name = `宝宝记录备份-${d}.json`;
-  const file = new File([json], name, { type: 'application/json' });
-  // iPhone：优先用系统分享面板（可“存储到文件”或发给自己）
-  if (navigator.canShare && navigator.canShare({ files: [file] }) && isIOS()) {
-    try { await navigator.share({ files: [file], title: name }); return; } catch (e) { if (e.name === 'AbortError') return; }
-  }
-  const a = document.createElement('a');
-  a.href = URL.createObjectURL(file); a.download = name;
-  document.body.appendChild(a); a.click();
-  setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 3000);
-  toast('备份文件已导出');
+  try {
+    const json = store.exportJSON();
+    const d = todayStr().replace(/-/g, '');
+    const name = `宝宝记录备份-${d}.json`;
+    const file = new File([json], name, { type: 'application/json' });
+    // iPhone：优先用系统分享面板（可“存储到文件”或发给自己）
+    if (navigator.canShare && navigator.canShare({ files: [file] }) && isIOS()) {
+      try { await navigator.share({ files: [file], title: name }); return; } catch (e) { if (e.name === 'AbortError') return; }
+    }
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(file); a.download = name;
+    document.body.appendChild(a); a.click();
+    setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 3000);
+    toast('备份文件已导出');
+  } catch (error) { toast('导出失败：' + error.message, 4000); }
 }
 export { isStandalone };

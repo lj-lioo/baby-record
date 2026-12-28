@@ -22,6 +22,7 @@ const store = {
     this.state.events = [...events.values()];
     return copy;
   },
+  upsertEvents(list) { for (const ev of list) this.upsertEvent(ev); },
   setAlarmAdded(id, added, sig = '', tagged = false) {
     Object.assign(events.get(id), { alarmAdded: added, alarmSig: sig, alarmTagged: tagged });
   },
@@ -54,6 +55,7 @@ const mock = new Map([
   ['js/ui.js', {
     esc,
     toast() {},
+    trySave: write => write() !== false,
     closeSheet() { sheet = null; },
     async confirmSheet() { return true; },
     openSheet(html, onMount) {
@@ -250,7 +252,7 @@ assert.equal(result.batch[0].id, tuesday.id);
 assert.equal(actions.confirmAlarmBatch([{ ...result.batch[0], next: 'an outdated plan' }]), false);
 assert.equal(actions.alarmState(tuesday), 'changed');
 assert.equal(actions.confirmAlarmBatch(result.batch), true);
-assert.equal(actions.alarmState(tuesday), 'added');
+assert.equal(actions.alarmState(store.getEvent(tuesday.id)), 'added');
 assert.equal(store.getEvent(other.id).alarmAdded, undefined);
 
 // Batch across different events and keep unchanged absolute reminders.

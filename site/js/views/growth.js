@@ -1,6 +1,6 @@
 // v1.9.0 生长记录页：列表 + 身高/体重/头围曲线
 import { store } from '../store.js';
-import { esc, lineIcon, toast, confirmSheet, openSheet, closeSheet } from '../ui.js';
+import { esc, lineIcon, toast, trySave, confirmSheet, openSheet, closeSheet } from '../ui.js';
 import { openBabyProfile } from './settings.js';
 import { canEditGrowth, requireEditEvents } from '../roles.js';
 import { cnDate, daysBetween, todayStr } from '../dates.js';
@@ -207,7 +207,7 @@ function openEditor(id, growthRoot) {
       const err = validateGrowth(payload, bday);
       const errEl = sh.querySelector('#grErr');
       if (err) { errEl.hidden = false; errEl.textContent = err; return; }
-      store.upsertGrowth(payload);
+      if (!trySave(() => store.upsertGrowth(payload))) return;
       toast(existing ? '已保存' : '已添加');
       closeSheet();
       renderGrowth(growthRoot);
@@ -216,7 +216,7 @@ function openEditor(id, growthRoot) {
     if (del) del.onclick = async () => {
       const ok = await confirmSheet('确定删除这条生长记录吗？其他家人同步后也会删掉。', '删除', true);
       if (!ok) return;
-      store.deleteGrowth(existing.id);
+      if (!trySave(() => store.deleteGrowth(existing.id))) return;
       toast('已删除');
       closeSheet();
       renderGrowth(growthRoot);
@@ -291,7 +291,7 @@ function openMedEditor(id, growthRoot) {
       const errEl = sh.querySelector('#mdErr');
       const err = !p.name.trim() ? '请填写药品' : !/^\d{4}-\d{2}-\d{2}$/.test(p.start) ? '请选择开始日期' : (p.end && p.end < p.start ? '结束日期不能早于开始日期' : '');
       if (err) { errEl.hidden = false; errEl.textContent = err; return; }
-      store.upsertMed(p);
+      if (!trySave(() => store.upsertMed(p))) return;
       toast(existing ? '已保存' : '已添加');
       closeSheet();
       renderGrowth(growthRoot);
@@ -304,7 +304,7 @@ function openMedEditor(id, growthRoot) {
     if (del) del.onclick = async () => {
       const ok = await confirmSheet('确定删除这条用药记录吗？其他家人同步后也会删掉。', '删除', true);
       if (!ok) return;
-      store.deleteMed(existing.id);
+      if (!trySave(() => store.deleteMed(existing.id))) return;
       toast('已删除');
       closeSheet();
       renderGrowth(growthRoot);

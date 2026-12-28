@@ -34,13 +34,16 @@ let applying = false;
 function loadMeta() {
   try { return { acked: {}, dels: {}, cursor: 0, ...JSON.parse(localStorage.getItem(LS) || '{}') }; } catch { return { acked: {}, dels: {}, cursor: 0 }; }
 }
-function saveMeta() { localStorage.setItem(LS, JSON.stringify(meta)); }
+function saveMeta(next) {
+  localStorage.setItem(LS, JSON.stringify(next));
+  meta = next;
+}
 function emit() { window.dispatchEvent(new CustomEvent('sync-status', { detail: syncStatus() })); }
 
 export function syncApiBase() { return String(meta.url || window.BABY_CONFIG?.syncApi || '').replace(/\/+$/, ''); }
 export function syncAvailable() { return !!syncApiBase(); }
 export function syncStatus() {
-  return { available: syncAvailable(), enabled: !!(meta.enabled && meta.key), key: meta.key || '', lastSyncAt: meta.lastSyncAt || 0, lastError: meta.lastError || '', running: !!running };
+  return { available: syncAvailable(), enabled: !!(meta.enabled && meta.key), key: meta.key || '', lastSyncAt: meta.lastSyncAt || 0, lastError: store.loadError || meta.lastError || '', running: !!running };
 }
 
 async function keys() {
@@ -50,16 +53,16 @@ async function keys() {
 
 // 开启同步：没有密钥就生成一个；key 参数 = 在另一台设备上粘贴的密钥
 export async function enableSync(key) {
+  if (store.loadError) throw new Error(store.loadError);
   const k = key ? core.extractSyncKey(key) : (meta.key || core.newSyncKey());
   if (!k) throw new Error('同步密钥格式不正确（应以 brs1_ 开头）');
-  if (k !== meta.key) meta = { enabled: true, key: k, url: meta.url, acked: {}, dels: {}, cursor: 0 };
-  meta.enabled = true;
-  saveMeta();
+  saveMeta(k !== meta.key ? { enabled: true, key: k, url: meta.url, acked: {}, dels: {}, cursor: 0 }
+    : { ...meta, enabled: true });
   await syncNow('enable');
   if (meta.lastError) throw new Error(meta.lastError);
   return syncStatus();
 }
-export function disableSync() { meta.enabled = false; saveMeta(); emit(); }
+export function disableSync() { saveMeta({ ...meta, enabled: false }); emit(); }
 
 // 宝宝资料的修改时间；旧版本存下的生日没有时间 → 视为 1（会上传，但任何真正的修改都比它新）
 function profileTime() {
@@ -165,7 +168,7 @@ export function takeBatch(changes, skipped = []) {
 }
 
 // 应用服务器返回的记录（其他设备 / 盒子命令行的修改）
-async function applyRemote(records, enc) {
+async function applyRemote(records, enc, meta) {
   const upserts = [], deletes = [];
   const photosUpserts = [], photosDeletes = [];
   const growthUpserts = [], growthDeletes = [];
@@ -260,8 +263,7 @@ async function applyRemote(records, enc) {
   }
   applying = true;
   try {
-    store.applyRemote({ upserts, deletes, photosUpserts, photosDeletes, growthUpserts, growthDeletes, medsUpserts, medsDeletes, profile });
-    store.applyRemoteCare(care);
+    store.applyRemote({ upserts, deletes, photosUpserts, photosDeletes, growthUpserts, growthDeletes, medsUpserts, medsDeletes, profile, care });
     for (const record of care) {
       const id = CARE + record.id;
       meta.acked[id] = Math.max(meta.acked[id] || 0, record.updatedAt);
@@ -281,11 +283,13 @@ function dedupeSchedules() {
     if (!e.scheduleId) continue;
     if (keep.has(e.scheduleId)) drop.push(e.id); else keep.set(e.scheduleId, e.id);
   }
-  drop.forEach((id) => store.deleteEvent(id));
+  if (drop.length) store.deleteEvents(drop);
   return drop.length;
 }
 
 export function syncNow(reason = '') {
+  // 保护态在本次页面生命周期内不变。手动、自动入口都在生成变更之前中止，不写同步元数据。
+  if (store.loadError) { emit(); return Promise.resolve(); }
   if (!syncAvailable() || !meta.enabled || !meta.key) return Promise.resolve();
   if (running) { again = true; return running; }
   running = (async () => {
@@ -301,35 +305,38 @@ export function syncNow(reason = '') {
         if (rest) again = true;
         const res = await core.syncRequest(syncApiBase(), token, { since: meta.cursor || 0, changes });
         const sent = new Map(changes.map((c) => [c.id, c.updatedAt]));
-        for (const id of res.accepted || []) meta.acked[id] = sent.get(id);
-        await applyRemote([...(res.conflicts || []), ...(res.changes || [])], enc);
-        meta.cursor = res.cursor;
+        // 下载落盘前绝不能确认，否则下轮会把没能保存的新记录当成本机删除。
+        const pending = { acked: { ...meta.acked }, dels: { ...meta.dels } };
+        for (const id of res.accepted || []) pending.acked[id] = sent.get(id);
+        await applyRemote([...(res.conflicts || []), ...(res.changes || [])], enc, pending);
         if (dedupeSchedules()) again = true;
-        saveMeta();
+        saveMeta({ ...meta, ...pending, cursor: res.cursor });
         if (!res.more && !again) break;
       }
-      meta.lastSyncAt = Date.now();
-      meta.lastError = skippedAll.length ? `有 ${skippedAll.length} 条数据太大未上传（如缩略图），其余已同步` : '';
+      const lastError = skippedAll.length ? `有 ${skippedAll.length} 条数据太大未上传（如缩略图），其余已同步` : '';
+      saveMeta({ ...meta, lastSyncAt: Date.now(), lastError });
     } catch (e) {
-      meta.lastError = e.message || String(e);
+      const lastError = e.message || String(e);
+      try { saveMeta({ ...meta, lastError }); }
+      catch { meta.lastError = lastError; } // 空间不足时仍向界面报告失败并允许重试。
       console.warn('云同步失败', reason, e);
+    } finally {
+      running = null;
+      emit();
     }
-    saveMeta();
-    running = null;
-    emit();
   })();
   return running;
 }
 
 // 打开时、每次修改后（1.5 秒防抖）、切回前台时、恢复联网时、前台每 2 分钟 同步一次
 export function initSync() {
+  if (store.loadError) { emit(); return; }
   if (!syncAvailable()) return;
   // v1.12.1：版本升级后游标归零。旧版不认识的前缀（如当时还没有的 gr:/md:）会被跳过但仍推进 cursor，导致升级后永远拉不到。
   const ver = String(window.BABY_CONFIG?.appVersion || '');
   if (ver && meta.appVer !== ver) {
-    meta.cursor = 0;
-    meta.appVer = ver;
-    saveMeta();
+    try { saveMeta({ ...meta, cursor: 0, appVer: ver }); }
+    catch (e) { meta.lastError = e.message || String(e); emit(); return; }
   }
   store.subscribe(() => {
     if (applying || !meta.enabled) return;

@@ -4,6 +4,7 @@ import { readThumb, writeThumb, hasStoredThumb, deleteThumb } from './thumbs.js'
 import { activeSleep, doseKey, eventDoseKey, faceProgress, normalizeCare } from './care.js';
 import { bathPlan, finishBath, isBath, nextBathId, reopenBath, withBathPlan } from './bath.js';
 import { toLocalInput, todayStr } from './dates.js';
+import { EVENT_PREFIX, PHOTO_PREFIX, GROWTH_PREFIX, MEDS_PREFIX } from './sync-core.js';
 const KEY = 'babyrecord.v1';
 const SCHEMA_VERSION = 1;
 export const CATEGORY_KEYS = ['vaccine', 'paidvax', 'checkup', 'other'];
@@ -35,18 +36,58 @@ function defaults() {
   };
 }
 
+let loadStatus = 'empty';
+const loadError = '本机数据读取失败，已暂停保存和同步。请勿清空数据，恢复后重新打开。';
 let state = load();
 const listeners = new Set();
+
+function isObject(value) {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+// 旧版可以没有后来新增的集合。但已有同步确认的整类数据丢失时，不能把缺项补成空数组再推送删除。
+function missingSyncedList(data) {
+  const prefixes = { events: EVENT_PREFIX, photos: PHOTO_PREFIX, growth: GROWTH_PREFIX, meds: MEDS_PREFIX };
+  const missing = Object.keys(prefixes).filter(key => !(key in data));
+  if (!missing.length) return false;
+  const { acked = {}, dels = {} } = JSON.parse(localStorage.getItem('babyrecord.sync') || '{}');
+  return Object.keys(acked).some(id => acked[id] !== dels[id] && missing.some(key => id.startsWith(prefixes[key])));
+}
+
+function validStorage(data) {
+  if (!isObject(data)) return false;
+  const lists = ['events', 'photos', 'growth', 'meds', 'care', 'snoozes'];
+  if (!('settings' in data) && !lists.some(key => key in data)) return false;
+  if (['settings', 'fired'].some(key => key in data && !isObject(data[key]))) return false;
+  for (const key of lists) {
+    if (!(key in data)) continue;
+    const list = data[key];
+    if (!Array.isArray(list) || !list.every(isObject)) return false;
+    // normalize* 会给缺失的编号生成新值，原编号在同步时就会被误判为删除。
+    if (key !== 'snoozes' && list.some(item => typeof item.id !== 'string' || !item.id.trim())) return false;
+  }
+  if (data.care?.some(record => !normalizeCare(record))) return false;
+  return !missingSyncedList(data);
+}
 
 function load() {
   try {
     const raw = localStorage.getItem(KEY);
-    if (!raw) return defaults();
-    return migrate(JSON.parse(raw));
-  } catch (e) {
-    console.warn('读取数据失败，使用空数据', e);
-    return defaults();
-  }
+    if (raw == null && !missingSyncedList({})) return defaults();
+    const data = JSON.parse(raw);
+    if (validStorage(data)) {
+      const next = migrate(data);
+      loadStatus = 'ready';
+      return next;
+    }
+  } catch { /* 原始内容和解析异常可能包含家庭数据，不写入日志。 */ }
+  loadStatus = 'protected';
+  console.warn(loadError);
+  return defaults();
+}
+
+function assertReadable() {
+  if (loadStatus === 'protected') throw new Error(loadError);
 }
 
 function migrate(data) {
@@ -167,9 +208,10 @@ function validHm(s) { return /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(s || '') ? s : '
 function validBabySex(s) { return s === 'male' || s === 'female' ? s : ''; }
 function bdayNow() { try { return state?.settings?.babyBirthday || ''; } catch (e) { return ''; } } // 加载期间 state 尚未赋值时也安全
 
-function persist() {
-  const photos = state.photos.map((p) => hasStoredThumb(p.id, p.thumbData) ? { ...p, thumbData: '' } : p);
-  localStorage.setItem(KEY, JSON.stringify({ ...state, photos }));
+function persist(next) {
+  assertReadable();
+  const photos = next.photos.map((p) => hasStoredThumb(p.id, p.thumbData) ? { ...p, thumbData: '' } : p);
+  localStorage.setItem(KEY, JSON.stringify({ ...next, photos }));
 }
 const hydrating = new Set();
 let thumbEmitTimer, thumbPersistTimer;
@@ -179,7 +221,7 @@ function notifyThumbs() {
 function persistThumbs() {
   if (!thumbPersistTimer) thumbPersistTimer = setTimeout(() => {
     thumbPersistTimer = null;
-    try { persist(); } catch { /* localStorage 旧副本仍在，IDB 已提交 */ }
+    try { persist(state); } catch { /* localStorage 旧副本仍在，IDB 已提交 */ }
   }, 16);
 }
 function hydrateThumbs() {
@@ -196,10 +238,51 @@ function hydrateThumbs() {
   }
 }
 function emit() { listeners.forEach((fn) => { try { fn(state); } catch (e) { console.error(e); } }); }
-function save() {
-  persist();
+// 调用方只修改副本。落盘成功才发布新状态、处理缩略图并通知订阅者。
+function commit(next) {
+  persist(next);
+  state = next;
+  loadStatus = 'ready';
   hydrateThumbs();
-  listeners.forEach((fn) => { try { fn(state); } catch (e) { console.error(e); } });
+  emit();
+}
+
+function upsert(list, item) {
+  const next = list.slice();
+  const i = next.findIndex(x => x.id === item.id);
+  if (i >= 0) next[i] = item; else next.push(item);
+  return next;
+}
+
+// 手动创建或改期的日期已是实际到期日，不再做旧版顺延。
+function manualEvent(ev) {
+  return isBath(ev) && !ev.done ? { ...ev, bathDue: ev.date } : ev;
+}
+
+function withEventChanges(list, removeId = null) {
+  const moved = new Set(removeId ? [removeId] : []);
+  const events = state.events.filter((e) => e.id !== removeId);
+  for (const ev of list) {
+    const i = events.findIndex((x) => x.id === ev.id);
+    const updatedAt = Math.max(Date.now(), (events[i]?.updatedAt || 0) + 1);
+    const completedAt = ev.done ? (events[i]?.done ? events[i].completedAt : Date.now()) : undefined;
+    const e = normalizeEvent(fillWindow({ ...ev, completedAt, updatedAt }, bdayNow()));
+    if (i >= 0 && events[i].date !== e.date) moved.add(e.id);
+    if (i >= 0) events[i] = e; else events.push(e);
+  }
+  // 改期后旧日程的「稍后提醒」失效，不能继续按旧日期弹出。
+  const snoozes = moved.size ? state.snoozes.filter((s) => !moved.has(s.eventId)) : state.snoozes;
+  return { ...state, events, snoozes };
+}
+
+// 响铃确认与「稍后」或「完成」一起构造下一状态，调用方只需提交一次。
+function withFired(next, rid) {
+  const now = Date.now();
+  const fired = { ...next.fired, [rid]: now };
+  const cutoff = now - 60 * 864e5;
+  for (const k of Object.keys(fired)) if (fired[k] < cutoff) delete fired[k];
+  const snoozes = next.snoozes.filter((s) => s.fireAt > now - 864e5 || !fired[s.id]);
+  return { ...next, fired, snoozes };
 }
 
 export function uid() {
@@ -216,15 +299,25 @@ function mergeCare(current, incoming) {
 }
 
 function commitCare(next, events = state.events) {
-  const before = state.care;
-  const beforeEvents = state.events;
-  state.care = [...next.values()];
-  state.events = events;
-  try { save(); }
-  catch (e) { state.care = before; state.events = beforeEvents; throw e; }
+  commit({ ...state, care: [...next.values()], events });
+}
+
+function patchedSettings(patch) {
+  const birthday = patch.babyBirthday ?? state.settings.babyBirthday;
+  if ('babyBirthTime' in patch || birthday !== state.settings.babyBirthday) {
+    patch = { ...patch, babyBirthTime: birthday ? validHm(patch.babyBirthTime) : '' };
+  }
+  if ('babySex' in patch) patch = { ...patch, babySex: validBabySex(patch.babySex) };
+  // 宝宝资料变化时记录修改时间，供云同步合并
+  if (['babyName', 'babyBirthday', 'babyBirthTime', 'babySex'].some((key) => key in patch) && !('profileUpdatedAt' in patch)) {
+    patch = { ...patch, profileUpdatedAt: Math.max(Date.now(), state.settings.profileUpdatedAt + 1) };
+  }
+  return { ...state.settings, ...patch };
 }
 
 export const store = {
+  get loadStatus() { return loadStatus; },
+  get loadError() { return loadStatus === 'protected' ? loadError : ''; },
   get state() { return state; },
   subscribe(fn) { listeners.add(fn); return () => listeners.delete(fn); },
   events() { return state.events; },
@@ -253,41 +346,32 @@ export const store = {
   getPhoto(id) { return state.photos.find((p) => p.id === id); },
   upsertPhoto(ph) {
     const p = normalizePhoto({ ...ph, updatedAt: Date.now() });
-    const i = state.photos.findIndex((x) => x.id === p.id);
-    if (i >= 0) state.photos[i] = p; else state.photos.push(p);
-    save();
+    commit({ ...state, photos: upsert(state.photos, p) });
     return p;
   },
   deletePhoto(id) {
-    state.photos = state.photos.filter((p) => p.id !== id);
+    commit({ ...state, photos: state.photos.filter((p) => p.id !== id) });
     deleteThumb(id).catch(() => {});
-    save();
   },
   growth() { return state.growth; },
   getGrowth(id) { return state.growth.find((g) => g.id === id); },
   upsertGrowth(gr) {
     const g = normalizeGrowth({ ...gr, updatedAt: Date.now() });
-    const i = state.growth.findIndex((x) => x.id === g.id);
-    if (i >= 0) state.growth[i] = g; else state.growth.push(g);
-    save();
+    commit({ ...state, growth: upsert(state.growth, g) });
     return g;
   },
   deleteGrowth(id) {
-    state.growth = state.growth.filter((g) => g.id !== id);
-    save();
+    commit({ ...state, growth: state.growth.filter((g) => g.id !== id) });
   },
   meds() { return state.meds; },
   getMed(id) { return state.meds.find((m) => m.id === id); },
   upsertMed(md) {
     const m = normalizeMed({ ...md, updatedAt: Date.now() });
-    const i = state.meds.findIndex((x) => x.id === m.id);
-    if (i >= 0) state.meds[i] = m; else state.meds.push(m);
-    save();
+    commit({ ...state, meds: upsert(state.meds, m) });
     return m;
   },
   deleteMed(id) {
-    state.meds = state.meds.filter((m) => m.id !== id);
-    save();
+    commit({ ...state, meds: state.meds.filter((m) => m.id !== id) });
   },
   care() { return state.care.filter((record) => !record.deleted); },
   careForSync() { return state.care; },
@@ -440,59 +524,42 @@ export const store = {
   },
   upsertEvent(ev) {
     const id = ev.id || uid();
-    // 手动创建或改期的日期已是实际到期日，不再做旧版顺延。
-    if (isBath(ev) && !ev.done) ev = { ...ev, bathDue: ev.date };
-    this.upsertEvents([{ ...ev, id }]);
+    this.upsertEvents([{ ...manualEvent(ev), id }]);
     return this.getEvent(id);
   },
   // 批量添加（只保存/刷新一次）；已存在相同 scheduleId 的跳过，返回实际添加的事项
   addEvents(list) {
+    return this.addPlanEvents(list, bdayNow());
+  },
+  // 生成计划时同步填写的生日和整批日程共用一次落盘。
+  addPlanEvents(list, birthday) {
+    const settings = birthday === bdayNow() ? state.settings : patchedSettings({ babyBirthday: birthday });
     const have = new Set(state.events.map((e) => e.scheduleId).filter(Boolean));
     const added = [];
     for (const ev of list) {
       if (ev.scheduleId && have.has(ev.scheduleId)) continue;
-      const e = normalizeEvent(fillWindow({ ...ev, createdAt: Date.now(), updatedAt: Date.now() }, bdayNow()));
-      state.events.push(e); added.push(e);
+      const e = normalizeEvent(fillWindow({ ...ev, createdAt: Date.now(), updatedAt: Date.now() }, birthday));
+      added.push(e);
       if (e.scheduleId) have.add(e.scheduleId);
     }
-    if (added.length) save();
+    if (added.length || settings !== state.settings) commit({ ...state, settings, events: state.events.concat(added) });
     return added;
   },
   // v1.7.0：批量修改（顺延后续剂次等），只保存/刷新一次
   upsertEvents(list, removeId = null) {
-    if (!list.length) return;
-    const before = state.events;
-    const snoozes = state.snoozes;
-    const moved = new Set(removeId ? [removeId] : []);
-    const next = before.filter((e) => e.id !== removeId);
-    for (const ev of list) {
-      const i = next.findIndex((x) => x.id === ev.id);
-      const updatedAt = Math.max(Date.now(), (next[i]?.updatedAt || 0) + 1);
-      const completedAt = ev.done ? (next[i]?.done ? next[i].completedAt : Date.now()) : undefined;
-      const e = normalizeEvent(fillWindow({ ...ev, completedAt, updatedAt }, bdayNow()));
-      if (i >= 0 && next[i].date !== e.date) moved.add(e.id);
-      if (i >= 0) next[i] = e; else next.push(e);
-    }
-    state.events = next;
-    // 改期后旧日程的「稍后提醒」失效，不能继续按旧日期弹出。
-    if (moved.size) state.snoozes = snoozes.filter((s) => !moved.has(s.eventId));
-    try { save(); }
-    catch (error) { state.events = before; state.snoozes = snoozes; throw error; }
+    if (list.length) commit(withEventChanges(list, removeId));
   },
   // v1.7.0：批量删除（把自费疫苗系列移出计划），云同步会发删除标记
   deleteEvents(ids) {
     const del = new Set(ids);
-    const {events,snoozes} = state;
-    state.events = state.events.filter((e) => !del.has(e.id));
-    state.snoozes = state.snoozes.filter((s) => !del.has(s.eventId));
-    if (del.size) {
-      try { save(); } catch (error) { state.events=events; state.snoozes=snoozes; throw error; }
-    }
+    if (del.size) commit({
+      ...state,
+      events: state.events.filter((e) => !del.has(e.id)),
+      snoozes: state.snoozes.filter((s) => !del.has(s.eventId)),
+    });
   },
   deleteEvent(id) {
-    state.events = state.events.filter((e) => e.id !== id);
-    state.snoozes = state.snoozes.filter((s) => s.eventId !== id);
-    save();
+    this.deleteEvents([id]);
   },
   // tagged：true = 这次是 v1.7.1 起带标记建的闹钟；不传 = 保持原值（取消勾选时清掉）
   setAlarmAdded(id, added, sig = '', tagged) {
@@ -502,92 +569,89 @@ export const store = {
         alarmTagged: added && (tagged ?? e.alarmTagged) });
       return;
     }
-    if (e) { e.alarmAdded = added; e.alarmSig = added ? sig : ''; e.alarmTagged = added ? (tagged === undefined ? !!e.alarmTagged : !!tagged) : false; e.updatedAt = Date.now(); save(); }
+    if (e) commit({ ...state, events: upsert(state.events, {
+      ...e, alarmAdded: added, alarmSig: added ? sig : '',
+      alarmTagged: added ? (tagged === undefined ? !!e.alarmTagged : !!tagged) : false,
+      updatedAt: Date.now(),
+    }) });
   },
-  setDone(id, done) {
+  setDone(id, done, firedRid = null) {
     const e = this.getEvent(id);
     if (!e) return false;
+    let next;
     if (isBath(e) && e.bathDue) {
       if (e.done === done) return false;
       const today = todayStr();
       if (done) {
         if (e.date > today) return false;
-        this.upsertEvents(finishBath(e, today));
+        next = withEventChanges(finishBath(e, today));
       } else {
         const { last, active } = bathPlan(state.events);
         if (last?.id !== id || (active && active.id !== nextBathId(e))) return false;
-        this.upsertEvents([reopenBath(e)], active?.id);
+        next = withEventChanges([reopenBath(e)], active?.id);
       }
-    } else this.upsertEvent({ ...e, done });
+    } else next = withEventChanges([manualEvent({ ...e, done })]);
+    commit(firedRid == null ? next : withFired(next, firedRid));
     return true;
   },
-  addSnooze(s) { state.snoozes.push(s); save(); },
-  markFired(rid) {
-    state.fired[rid] = Date.now();
-    // 清理 60 天前的记录
-    const cutoff = Date.now() - 60 * 864e5;
-    for (const k of Object.keys(state.fired)) if (state.fired[k] < cutoff) delete state.fired[k];
-    state.snoozes = state.snoozes.filter((s) => s.fireAt > Date.now() - 864e5 || !state.fired[s.id]);
-    save();
+  addSnooze(s) { commit({ ...state, snoozes: [...state.snoozes, s] }); },
+  markFired(rid, snooze = null) {
+    const next = withFired(state, rid);
+    if (snooze) next.snoozes.push(snooze);
+    commit(next);
   },
   isFired(rid) { return !!state.fired[rid]; },
   updateSettings(patch) {
-    const birthday = patch.babyBirthday ?? state.settings.babyBirthday;
-    if ('babyBirthTime' in patch || birthday !== state.settings.babyBirthday) {
-      patch = { ...patch, babyBirthTime: birthday ? validHm(patch.babyBirthTime) : '' };
-    }
-    if ('babySex' in patch) patch = { ...patch, babySex: validBabySex(patch.babySex) };
-    // 宝宝资料变化时记录修改时间，供云同步合并
-    if (['babyName', 'babyBirthday', 'babyBirthTime', 'babySex'].some((key) => key in patch) && !('profileUpdatedAt' in patch)) {
-      patch = { ...patch, profileUpdatedAt: Math.max(Date.now(), state.settings.profileUpdatedAt + 1) };
-    }
-    state.settings = { ...state.settings, ...patch }; save();
+    commit({ ...state, settings: patchedSettings(patch) });
   },
   // 云同步：应用其他设备的修改（保留对方的 updatedAt，只保存一次）
-  applyRemote({ upserts = [], deletes = [], photosUpserts = [], photosDeletes = [], growthUpserts = [], growthDeletes = [], medsUpserts = [], medsDeletes = [], profile = null } = {}) {
-    if (!upserts.length && !deletes.length && !photosUpserts.length && !photosDeletes.length && !growthUpserts.length && !growthDeletes.length && !medsUpserts.length && !medsDeletes.length && !profile) return;
+  applyRemote({ upserts = [], deletes = [], photosUpserts = [], photosDeletes = [], growthUpserts = [], growthDeletes = [], medsUpserts = [], medsDeletes = [], profile = null, care = [] } = {}) {
+    if (!upserts.length && !deletes.length && !photosUpserts.length && !photosDeletes.length && !growthUpserts.length && !growthDeletes.length && !medsUpserts.length && !medsDeletes.length && !profile) return this.applyRemoteCare(care);
     const del = new Set(deletes);
-    state.events = state.events.filter((e) => !del.has(e.id));
+    const next = { ...state, events: state.events.filter((e) => !del.has(e.id)) };
     const clearSnoozes = new Set(del);
     const bday = profile?.babyBirthday || bdayNow();
     for (const ev of upserts) {
       const e = normalizeEvent(fillWindow(ev, bday)); // 旧版本同步来的事项没有窗口字段：本机按 scheduleId 补上（不改 updatedAt）
-      const i = state.events.findIndex((x) => x.id === e.id);
-      if (i >= 0 && state.events[i].date !== e.date) clearSnoozes.add(e.id);
-      if (i >= 0) state.events[i] = e; else state.events.push(e);
+      const i = next.events.findIndex((x) => x.id === e.id);
+      if (i >= 0 && next.events[i].date !== e.date) clearSnoozes.add(e.id);
+      if (i >= 0) next.events[i] = e; else next.events.push(e);
     }
-    state.snoozes = state.snoozes.filter((x) => !clearSnoozes.has(x.eventId));
+    next.snoozes = state.snoozes.filter((x) => !clearSnoozes.has(x.eventId));
     const pdel = new Set(photosDeletes);
-    if (pdel.size) { state.photos = state.photos.filter((p) => !pdel.has(p.id)); pdel.forEach((id) => deleteThumb(id).catch(() => {})); }
+    if (pdel.size || photosUpserts.length) next.photos = state.photos.filter((p) => !pdel.has(p.id));
     for (const ph of photosUpserts) {
-      const p = normalizePhoto({ ...ph, thumbData: ph.thumbData || this.getPhoto(ph.id)?.thumbData || '' });
-      const i = state.photos.findIndex((x) => x.id === p.id);
-      if (i >= 0) state.photos[i] = p; else state.photos.push(p);
+      const i = next.photos.findIndex((x) => x.id === ph.id);
+      const p = normalizePhoto({ ...ph, thumbData: ph.thumbData || next.photos[i]?.thumbData || '' });
+      if (i >= 0) next.photos[i] = p; else next.photos.push(p);
     }
     const gdel = new Set(growthDeletes);
-    if (gdel.size) state.growth = state.growth.filter((g) => !gdel.has(g.id));
+    if (gdel.size || growthUpserts.length) next.growth = state.growth.filter((g) => !gdel.has(g.id));
     for (const gr of growthUpserts) {
       const g = normalizeGrowth(gr);
-      const i = state.growth.findIndex((x) => x.id === g.id);
-      if (i >= 0) state.growth[i] = g; else state.growth.push(g);
+      const i = next.growth.findIndex((x) => x.id === g.id);
+      if (i >= 0) next.growth[i] = g; else next.growth.push(g);
     }
     const mdel = new Set(medsDeletes);
-    if (mdel.size) state.meds = state.meds.filter((m) => !mdel.has(m.id));
+    if (mdel.size || medsUpserts.length) next.meds = state.meds.filter((m) => !mdel.has(m.id));
     for (const md of medsUpserts) {
       const m = normalizeMed(md);
-      const i = state.meds.findIndex((x) => x.id === m.id);
-      if (i >= 0) state.meds[i] = m; else state.meds.push(m);
+      const i = next.meds.findIndex((x) => x.id === m.id);
+      if (i >= 0) next.meds[i] = m; else next.meds.push(m);
     }
     if (profile) {
       const babyBirthday = profile.babyBirthday || '';
       const previousTime = babyBirthday === state.settings.babyBirthday ? state.settings.babyBirthTime : '';
       const babyBirthTime = babyBirthday ? validHm(profile.babyBirthTime ?? previousTime) : '';
       const babySex = validBabySex(profile.babySex ?? state.settings.babySex);
-      state.settings = { ...state.settings, babyName: profile.babyName || '', babyBirthday, babyBirthTime, babySex, profileUpdatedAt: profile.updatedAt };
+      next.settings = { ...state.settings, babyName: profile.babyName || '', babyBirthday, babyBirthTime, babySex, profileUpdatedAt: profile.updatedAt };
     }
-    save();
+    if (care.length) next.care = [...mergeCare(state.care, care).values()];
+    commit(next);
+    pdel.forEach((id) => deleteThumb(id).catch(() => {}));
   },
   exportJSON() {
+    assertReadable();
     return JSON.stringify({ app: 'baby-record', exportedAt: new Date().toISOString(), data: state }, null, 2);
   },
   importJSON(text) {
@@ -597,11 +661,10 @@ export const store = {
     const next = migrate(data);
     // 老备份不含照护记录；新版备份按修改时间合并，保留已知的删除标记。
     next.care = [...mergeCare(state.care, next.care).values()];
-    state = next;
-    save();
+    commit(next);
     return state.events.length;
   },
-  resetAll() { state = defaults(); save(); },
+  resetAll() { commit(defaults()); },
 };
 
 // 延至模块初始化完成，旧数据迁移失败不会覆盖 localStorage 的缩略图。

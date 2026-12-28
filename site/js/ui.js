@@ -15,6 +15,11 @@ export function toast(msg, ms = 2200) {
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => { t.hidden = true; }, ms);
 }
+// 仅包住同步的本机写入。失败时保留表单，不关闭、不继续执行成功动作。
+export function trySave(write) {
+  try { return write() !== false; }
+  catch { toast('本机保存失败，请检查存储空间后重试'); return false; }
+}
 let sheetCleanup;
 function cleanSheet() {
   const cleanup = sheetCleanup;

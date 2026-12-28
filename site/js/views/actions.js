@@ -1,5 +1,5 @@
 // iPhone 闹钟由苹果「提醒事项」管理。网页只生成创建指令和供家人核对的时间。
-import { esc, openSheet, closeSheet, toast } from '../ui.js';
+import { esc, openSheet, closeSheet, toast, trySave } from '../ui.js';
 import { canSetAlarm, requireAlarm } from '../roles.js';
 import { toLocalInput, weekday } from '../dates.js';
 import { futureAlarms, alarmTitle, alarmUrl, alarmSig, alarmTag, createShortcutName } from '../shortcuts.js';
@@ -59,10 +59,12 @@ function currentAlarmBatch(groups) {
 
 export function confirmAlarmBatch(groups) {
   if (!canSetAlarm() || !currentAlarmBatch(groups)) return false;
-  for (const group of groups) {
-    const added = futureAlarms(store.getEvent(group.id)).length > 0;
-    store.setAlarmAdded(group.id, added, added ? group.next : '', added);
-  }
+  const updates = groups.map(group => {
+    const ev = store.getEvent(group.id);
+    const added = futureAlarms(ev).length > 0;
+    return { ...ev, alarmAdded: added, alarmSig: added ? group.next : '', alarmTagged: added };
+  });
+  store.upsertEvents(updates);
   return true;
 }
 
@@ -109,7 +111,9 @@ export function openAlarmBatchSheet(eventIds) {
       location.href = callback ? alarmBatchUrl(refreshed, callback.url) : link;
     };
     if (done) done.onclick = () => {
-      if (!launched || !confirmAlarmBatch(snapshots)) { toast('日程已有变化，请核对有效时间'); return; }
+      let confirmed;
+      if (!trySave(() => { confirmed = launched && confirmAlarmBatch(snapshots); })) return;
+      if (!confirmed) { toast('日程已有变化，请核对有效时间'); return; }
       closeSheet();
       toast('已确认本组闹钟');
     };
@@ -196,8 +200,10 @@ export function openAlarmSheet(ev) {
     if (confirm) confirm.onclick = () => {
       const current = currentEvent();
       if (!current) return;
-      store.setAlarmAdded(ev.id, true, signature, !!alarmSnapshot(current)?.tagged);
-      localStorage.removeItem(PENDING + ev.id);
+      if (!trySave(() => {
+        store.setAlarmAdded(ev.id, true, signature, !!alarmSnapshot(current)?.tagged);
+        localStorage.removeItem(PENDING + ev.id);
+      })) return;
       openAlarmSheet(store.getEvent(ev.id));
       window.dispatchEvent(new CustomEvent('rerender'));
     };
@@ -205,8 +211,10 @@ export function openAlarmSheet(ev) {
     if (cleared) cleared.onclick = () => {
       const current = currentEvent();
       if (!current) return;
-      localStorage.removeItem(PENDING + ev.id);
-      if (current.alarmAdded) store.setAlarmAdded(ev.id, false);
+      if (!trySave(() => {
+        if (current.alarmAdded) store.setAlarmAdded(ev.id, false);
+        localStorage.removeItem(PENDING + ev.id);
+      })) return;
       openAlarmSheet(store.getEvent(ev.id));
       window.dispatchEvent(new CustomEvent('rerender'));
     };
