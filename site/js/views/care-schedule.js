@@ -12,12 +12,19 @@ import { openPlannedSheet } from './planned.js';
 const appointment = (event) => ['vaccine', 'paidvax', 'checkup'].includes(event.category) || isK1Schedule(event);
 const byTime = (a, b) => (a.time || '99').localeCompare(b.time || '99');
 
+// 普通日程只提前一天展示，逾期无下限。这里只读原约日，不增加响铃实例。
+export const ordinarySchedule = event => ['other', 'unknown'].includes(event.category) &&
+  !isBath(event) && !eventDoseKey(event);
+export const inScheduleWindow = (event, tomorrow) => !!event.date && event.date <= tomorrow &&
+  !event.done && !event.cancelled && !event.deleted;
+
 export function careSchedule(all, date, current) {
   const tomorrow = addDays(date, 1);
   const replaced = replacementHints(all);
   const events = [], arranged = [];
   let nextBath;
   for (const event of all) {
+    if (event.cancelled || event.deleted) continue;
     if (isBath(event) && !event.done) {
       if (current) {
         if (event.date <= date) events.push(event);
@@ -30,8 +37,7 @@ export function careSchedule(all, date, current) {
     if (!event.done && event.category === 'vaccine' && replaced.has(event.scheduleId)) continue;
     if (event.date === date) {
       events.push(event);
-    } else if (current && !event.done && appointment(event)
-        && (event.date === tomorrow || event.date < date)) {
+    } else if (current && inScheduleWindow(event, tomorrow) && (appointment(event) || ordinarySchedule(event))) {
       arranged.push(event);
     }
   }
@@ -53,7 +59,7 @@ export function scheduleRow(event, date, current) {
   const due = event.date === date;
   const late = event.date < date;
   const day = cnDate(event.date, event.date.slice(0, 4) !== date.slice(0, 4));
-  const original = event.date.slice(0, 7) === date.slice(0, 7) ? Number(event.date.slice(8)) + '日' : day;
+  const original = !ordinarySchedule(event) && event.date.slice(0, 7) === date.slice(0, 7) ? Number(event.date.slice(8)) + '日' : day;
   const status = due ? event.done ? completionText(event) : [event.time, '未完成'].filter(Boolean).join(' · ')
     : late ? `原约${original} · 待确认` : `明天 · ${day}${event.time ? ' ' + event.time : ''}`;
   const title = esc(event.title);
@@ -64,7 +70,7 @@ export function scheduleRow(event, date, current) {
     ${due || late ? `<button type="button" class="care-plan-main" data-plan-action="${late ? 'confirm' : 'toggle'}"
       aria-label="${action}，${title}，${esc(status)}">${check}${copy}</button>`
       : `<div class="care-plan-main"><span class="care-plan-icon">${lineIcon('cal')}</span>${copy}</div>`}
-    ${current && appointment(event) && !event.done ? `<button type="button" class="care-link" data-plan-action="move" aria-label="改期，${title}">改期</button>` : ''}
+    ${current && !event.done && (appointment(event) || !due) ? `<button type="button" class="care-link" data-plan-action="move" aria-label="改期，${title}">改期</button>` : ''}
   </div>`;
 }
 

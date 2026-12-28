@@ -88,8 +88,9 @@ export function isK1DoseName(name) {
 }
 
 export function isK1Schedule(event) {
+  if (event.specialType) return event.specialType === 'k1';
   return /^vitk:\d+$/i.test(event.scheduleId || '') ||
-    event.category === 'other' && isK1DoseName(event.title);
+    (event.category === 'other' || event.category == null) && isK1DoseName(event.title);
 }
 
 export function k1DosesForEvent(records, event) {
@@ -138,7 +139,8 @@ export function doseKey(name) {
 
 export function eventDoseKey(event) {
   if (isK1Schedule(event)) return 'k1';
-  return event.category === 'other' && doseKey(event.title) === 'ad' ? 'ad' : '';
+  if (event.specialType) return event.specialType === 'ad' ? 'ad' : '';
+  return (event.category === 'other' || event.category == null) && doseKey(event.title) === 'ad' ? 'ad' : '';
 }
 
 // 相同日期、相同分钟视作一顿。保持两类明细独立。

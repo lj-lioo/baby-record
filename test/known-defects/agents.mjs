@@ -81,24 +81,3 @@ await defect({
   assert.equal(queued, 'pending');
   return { revoked, remoteTitles: remote.events.map(e => e.title), queued };
 });
-
-// P0-13 · isBath 依赖标题，normalizeEvent 丢失 bathDue 后 eligible 放行，应保留特殊类型。
-await defect({
-  id: 'P0-13',
-  source: 'site/js/bath.js isBath → site/js/store.js normalizeEvent → site/js/agent-owner.js eligible',
-  currentDefect: '只改洗澡事项标题，bathDue 消失，原特殊事项被识别为可共享普通日程。',
-  expectedSafeBehavior: '特殊事项身份独立于可编辑标题，改名仍保留到期规则且不能共享给智能体。',
-}, async ({ device }) => {
-  const phone = await device();
-  const result = await phone.evaluate(async () => {
-    const { BATH_TITLE, isBath } = await import('/js/bath.js');
-    const { eligible } = await import('/js/agent-owner.js');
-    const bath = store.upsertEvent({ ...fixture, title: BATH_TITLE });
-    const renamed = store.upsertEvent({ ...bath, title: fixture.title });
-    return { before: [isBath(bath), bath.bathDue, eligible(bath)],
-      after: [isBath(renamed), Object.hasOwn(disk().events[0], 'bathDue'), eligible(renamed)] };
-  });
-  assert.deepEqual(result.before, [true, event.date, false]);
-  assert.deepEqual(result.after, [false, false, true]);
-  return result;
-});

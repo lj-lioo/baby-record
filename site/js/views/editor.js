@@ -3,7 +3,7 @@ import { store, uid } from '../store.js';
 import { CATEGORIES } from '../categories.js';
 import { PRESETS, fireAtOf, reminderLabel, defaultReminders } from '../reminders.js';
 import { fmtDateTime, toLocalInput, addDays, cnDate, weekday } from '../dates.js';
-import { esc, openSheet, closeSheet, toast, confirmSheet } from '../ui.js';
+import { esc, openSheet, closeSheet, toast, confirmSheet, trySave } from '../ui.js';
 import { openICS } from '../ics.js';
 import { alarmState, openAlarmSheet, offerOldAlarmCleanup } from './actions.js';
 import { alarmSig } from '../shortcuts.js';
@@ -21,7 +21,9 @@ const QUICK = {
 export function openEditor({ id = null, date = null } = {}) {
   if (!requireEditEvents()) return;
   const existing = id ? store.getEvent(id) : null;
-  const ev = existing ? JSON.parse(JSON.stringify(existing)) : {
+  if (id && !existing) { toast('这条事项已删除，请刷新核对'); return; }
+  const snapshot = existing ? JSON.stringify(existing) : null;
+  const ev = existing ? JSON.parse(snapshot) : {
     id: uid(), date, time: '', title: '', category: 'vaccine', note: '', done: false, reminders: defaultReminders(false),
   };
   let touchedReminders = !!existing;
@@ -37,7 +39,7 @@ export function openEditor({ id = null, date = null } = {}) {
     <div class="field">
       <div class="flabel">类别</div>
       <div class="seg" id="f-cat">
-        ${Object.entries(CATEGORIES).map(([k, c]) => `<button type="button" data-cat="${k}" class="cat-${k}">${c.icon} ${k === 'other' ? '其他重要事项' : c.label}</button>`).join('')}
+        ${Object.entries(CATEGORIES).filter(([k]) => k !== 'unknown').map(([k, c]) => `<button type="button" data-cat="${k}" class="cat-${k}">${c.icon} ${k === 'other' ? '其他重要事项' : c.label}</button>`).join('')}
       </div>
     </div>
     <div class="row2">
@@ -62,6 +64,11 @@ export function openEditor({ id = null, date = null } = {}) {
       </div>
       ${alarmState(ev) !== 'none' ? '<p class="small muted">修改日程或提醒时间后，请核对苹果「提醒事项」里的对应条目。自定义提醒是固定时间，需要单独改。</p>' : ''}
       </div>` : ''}
+    ${existing ? `<div id="f-conflict" hidden>
+      <p class="bad" role="alert"></p>
+      <button type="button" class="btn secondary" id="f-reload">放弃本次修改，刷新核对</button>
+      <button type="button" class="btn ghost" id="f-exit">放弃并退出</button>
+    </div>` : ''}
     <div class="btn-row" style="margin-top:6px">
       ${existing ? '<button type="button" class="btn danger" id="f-del">删除</button>' : '<button type="button" class="btn ghost" id="f-cancel">取消</button>'}
       <button type="button" class="btn" id="f-save">保存</button>
@@ -77,7 +84,7 @@ export function openEditor({ id = null, date = null } = {}) {
     };
     const renderCat = () => {
       s.querySelectorAll('#f-cat button').forEach((b) => b.classList.toggle('on', b.dataset.cat === ev.category));
-      q('#f-quick').innerHTML = QUICK[ev.category].map((t) => `<button type="button">${esc(t)}</button>`).join('');
+      q('#f-quick').innerHTML = (QUICK[ev.category] || []).map((t) => `<button type="button">${esc(t)}</button>`).join('');
       q('#f-quick').querySelectorAll('button').forEach((b) => { b.onclick = () => { q('#f-title').value = b.textContent; }; });
     };
     const renderReminders = () => {
@@ -141,12 +148,20 @@ export function openEditor({ id = null, date = null } = {}) {
       if (!ev.title) { toast('请填写标题'); q('#f-title').focus(); return; }
       if (!ev.date) { toast('请选择日期'); return; }
       // 去掉无效的提醒（需要时间但未填时间、或自定义时间为空）
-      ev.reminders = ev.reminders.filter((r) => fireAtOf(ev, r) != null);
-      const current = existing ? store.getEvent(ev.id) : null;
-      if (existing && !current) { toast('这条事项已删除'); closeSheet(); return; }
-      try {
-        return store.upsertEvent(current ? { ...ev, alarmAdded: current.alarmAdded, alarmSig: current.alarmSig, alarmTagged: current.alarmTagged } : ev);
-      } catch { toast('本机保存失败，请检查存储空间后重试'); }
+      const reminders = ev.reminders.filter((r) => fireAtOf(ev, r) != null);
+      let saved;
+      if (trySave(() => {
+        try { saved = store.upsertEvent({ ...ev, reminders }, snapshot); }
+        catch (error) {
+          if (!error.eventConflict) throw error;
+          const warning = q('#f-conflict');
+          warning.querySelector('p').textContent = error.message;
+          warning.hidden = false;
+          warning.scrollIntoView({ block: 'nearest' });
+          toast(error.message);
+          return false;
+        }
+      })) return saved;
     };
     q('#f-save').onclick = () => {
       const saved = saveEvent();
@@ -158,13 +173,19 @@ export function openEditor({ id = null, date = null } = {}) {
       if (existing && alarmState(saved) === 'changed' && alarmSig(existing) !== alarmSig(saved)) openAlarmSheet(saved);
     };
     if (existing) {
+      q('#f-exit').onclick = closeSheet;
+      q('#f-reload').onclick = () => {
+        if (!trySave(() => store.refresh())) return;
+        closeSheet();
+        openEditor({ id });
+      };
       q('#f-del').onclick = async () => {
         if (!requireEditEvents()) return;
         const ok = await confirmSheet(`确定删除「${ev.title}」吗？`, '删除', true);
         if (ok && requireEditEvents()) {
           const old = store.getEvent(ev.id);
-          try { store.deleteEvent(ev.id); }
-          catch { toast('本机保存失败，未删除事项，请重试'); return; }
+          try { store.deleteEvent(ev.id, snapshot); }
+          catch (error) { toast(error.eventConflict || error.roleDenied ? error.message : '本机保存失败，未删除事项，请重试'); return; }
           toast('已删除');
           offerOldAlarmCleanup([old], `「${ev.title}」已删除`); // v1.7.1：设过闹钟的，提示删除「提醒事项」里的旧闹钟
         }
