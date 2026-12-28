@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os';
 import { extname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
+import { memoryD1 } from '../test/support/memory-d1.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const workerTest = 'sync/worker/test/worker.test.mjs';
@@ -25,12 +26,20 @@ const suites = {
     'test/album-optimized-ui.mjs', 'test/download-ui.mjs',
   ],
 };
+// 已知缺陷始终独立于 all。修复后将对应断言反转并迁入必过套件，同时移除这里的编号。
+const defects = {
+  'test/known-defects/storage.mjs': ['P0-01', 'P0-02', 'P0-04', 'P0-05', 'P1-07'],
+  'test/known-defects/sync.mjs': ['P0-03', 'P0-06', 'P1-02', 'P1-06'],
+  'test/known-defects/agents.mjs': ['P0-08', 'P0-09', 'P0-13'],
+  'test/known-defects/ui.mjs': ['P0-07', 'P1-01', 'P1-09'],
+};
 const suite = process.argv[2] ?? 'all';
-if (suite !== 'all' && !Object.hasOwn(suites, suite)) {
-  console.error('用法：node tools/run-tests.mjs [unit|service|ui|all]');
+if (suite !== 'all' && suite !== 'defects' && !Object.hasOwn(suites, suite)) {
+  console.error('用法：node tools/run-tests.mjs [unit|service|ui|all|defects]');
   process.exit(2);
 }
-const files = suite === 'all' ? Object.values(suites).flat() : suites[suite];
+const files = suite === 'defects' ? Object.keys(defects) : suite === 'all' ? Object.values(suites).flat() : suites[suite];
+const reproduced = [];
 const started = performance.now();
 const version = createRequire(import.meta.url)('playwright/package.json').version;
 console.log('Node', process.version, '| Playwright', version, '|', process.platform, '|', suite);
@@ -54,29 +63,7 @@ console.log('已排除的历史/副作用脚本（均在 test/ 下）：\n' +
 // 两个旧入口需要 HTTP。每个脚本单独使用真实 Worker 处理器和一次性的内存 SQLite。
 async function withSyncServer(run) {
   const { default: worker } = await import('../sync/worker/src/index.js');
-  const { DatabaseSync } = await import('node:sqlite');
-  const db = new DatabaseSync(':memory:');
-  const DB = {
-    prepare(sql) {
-      const stmt = db.prepare(sql);
-      return { bind: (...args) => ({
-        first: () => stmt.get(...args),
-        all: () => ({ results: stmt.all(...args) }),
-        run: () => ({ meta: { changes: stmt.run(...args).changes } }),
-      }) };
-    },
-    batch(statements) {
-      db.exec('BEGIN');
-      try {
-        const results = statements.map(stmt => stmt.run());
-        db.exec('COMMIT');
-        return results;
-      } catch (error) {
-        db.exec('ROLLBACK');
-        throw error;
-      }
-    },
-  };
+  const { db, DB } = await memoryD1();
   const types = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.png': 'image/png' };
   const server = createServer(async (req, res) => {
     try {
@@ -105,7 +92,6 @@ async function withSyncServer(run) {
     }
   });
   try {
-    db.exec(readFileSync(join(root, 'sync/worker/migrations/0001_init.sql'), 'utf8'));
     server.listen(0, '127.0.0.1');
     await once(server, 'listening');
     const origin = 'http://127.0.0.1:' + server.address().port;
@@ -121,8 +107,20 @@ async function runFile(file, overrides = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'baby-tests-'));
   try {
     const env = { ...process.env, TZ: 'Asia/Shanghai', TMPDIR: dir, TMP: dir, TEMP: dir, ...overrides };
-    const child = spawn(process.execPath, args, { cwd: root, env, stdio: 'inherit' });
+    const expected = defects[file];
+    const reported = [];
+    const stdio = expected ? ['inherit', 'inherit', 'inherit', 'ipc'] : 'inherit';
+    const child = spawn(process.execPath, args, { cwd: root, env, stdio });
+    if (expected) child.on('message', ({ id, status }) => {
+      reported.push(id);
+      if (status === 'reproduced') reproduced.push(id);
+    });
     const [code, signal] = await once(child, 'close');
+    if (expected) {
+      const missing = expected.filter(id => !reported.includes(id));
+      if (missing.length) throw new Error('缺少复现结果 ' + missing.join(', ') + '，子进程 ' + (signal || code));
+      if (reported.length !== expected.length) throw new Error('重复或未登记的复现结果 ' + reported.join(', '));
+    }
     if (code !== 0) throw new Error(signal || 'exit ' + code);
   } finally {
     rmSync(dir, { recursive: true, force: true, maxRetries: 3 });
@@ -142,6 +140,12 @@ for (const file of files) {
     failures.push(file);
     console.error('FAIL', file, elapsed(start), error.message);
   }
+}
+if (suite === 'defects') {
+  const ids = Object.values(defects).flat();
+  const unconfirmed = ids.filter(id => !reproduced.includes(id));
+  console.log(JSON.stringify({ suite, total: ids.length, reproduced, unconfirmed }));
+  if (unconfirmed.length) process.exitCode = 1;
 }
 console.log('\n脚本汇总 | 通过', files.length - failures.length, '| 失败', failures.length, '| 耗时', elapsed(started));
 if (failures.length) {
