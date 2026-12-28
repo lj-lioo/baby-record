@@ -60,7 +60,11 @@ for (const role of ['爸爸', '妈妈', ...elders]) {
       await page.uncheck('#soundOn');
       if (!edit) {
         await page.click('#btnPickRole');
-        assert.deepEqual(await page.locator('.role-pick').evaluateAll(nodes => nodes.map(n => n.dataset.role)), elders);
+        assert.deepEqual(await page.locator('.role-pick').evaluateAll(nodes => nodes.map(n => [n.dataset.role, n.disabled])),
+          [['爸爸', true], ['妈妈', true]]);
+        assert.match(await page.innerText('#sheet'), /请重新选择爸爸或妈妈/);
+        assert.deepEqual(await page.evaluate(() => [roles.selectLocalRole('爸爸'), roles.selectLocalRole('妈妈'),
+          roles.getRole(), disk().settings.memberRole]), [false, false, role, role]);
         await page.evaluate(() => document.querySelector('#sheetBackdrop').click());
       }
       const before = await raw(page);

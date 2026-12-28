@@ -71,7 +71,13 @@ await check('设置、配置与 SW 版本一致', APP_V === configVersion && APP
 
 // 首装引导：选爸爸
 const sheetH = page.locator('#sheet h3');
+async function checkPicker(name, disabled) {
+  const buttons = await page.locator('#sheet .role-pick').evaluateAll(nodes =>
+    nodes.map(n => [n.dataset.role, n.innerText, n.disabled]));
+  await check(name, JSON.stringify(buttons) === JSON.stringify([['爸爸', '爸爸', disabled], ['妈妈', '妈妈', disabled]]));
+}
 await check('首装身份引导', await sheetH.innerText() === '选择你的身份');
+await checkPicker('首装仅可选爸爸和妈妈', false);
 await page.click('.role-pick[data-role="爸爸"]');
 await page.waitForTimeout(400);
 
@@ -91,12 +97,31 @@ await page.click('a[data-tab=home]');
 await page.waitForTimeout(400);
 await check('爸爸可见＋添加', await page.locator('#addHere').count() === 1);
 
-// 切换为爷爷
+// 设置页切换，再模拟旧设备重新打开应用
 await page.click('a[data-tab=settings]');
 await page.waitForTimeout(300);
-await page.selectOption('#familyRole', '爷爷');
-await page.waitForTimeout(500);
-await check('切到爷爷', (await page.locator('#familyRoleLab').innerText()).includes('爷爷'));
+await check('设置仅可选爸爸和妈妈', (await page.locator('#familyRole option').allTextContents()).join(',') === '爸爸,妈妈');
+await page.selectOption('#familyRole', '妈妈');
+await check('切到妈妈', (await page.locator('#familyRoleLab').innerText()).includes('妈妈'));
+for (const role of ['旧身份', '爷爷']) {
+  await page.evaluate(role => {
+    const db = JSON.parse(localStorage.getItem('babyrecord.v1'));
+    db.settings.memberRole = role;
+    localStorage.setItem('babyrecord.v1', JSON.stringify(db));
+  }, role);
+  await page.reload();
+  await check(role + '只读并提示重选', (await page.innerText('#familyCard')).includes('请重新选择爸爸或妈妈')
+    && await page.locator('#familyRole, [data-inv], #babyProfileCard').count() === 0);
+  if (role === '爷爷') await page.click('#btnPickRole');
+  await sheetH.waitFor();
+  await checkPicker(role + '切换弹窗仅展示禁用的爸爸和妈妈', true);
+  await check(role + '仍无编辑权限且原值保留', await page.evaluate(async role => {
+    const roles = await import('./js/roles.js');
+    return !roles.canEditEvents() && JSON.parse(localStorage.getItem('babyrecord.v1')).settings.memberRole === role;
+  }, role));
+  await page.evaluate(() => document.querySelector('#sheetBackdrop').click());
+}
+await check('保留爷爷身份', (await page.locator('#familyRoleLab').innerText()).includes('爷爷'));
 await check('老人设置无宝宝资料编辑区', await page.locator('#babyProfileCard').count() === 0);
 await check('老人设置无疫苗计划卡', await page.locator('#vaxCard').count() === 0);
 await check('老人设置无照片服务卡', await page.locator('#photoCard').count() === 0);
@@ -127,7 +152,8 @@ await page.evaluate(async () => {
 });
 await page.click('a[data-tab=settings]');
 await page.waitForTimeout(500);
-await check('恢复爸爸后可见邀请按钮', await page.locator('[data-inv="姥姥"]').count() === 1);
+await check('恢复爸爸后仅可邀请爸爸和妈妈', (await page.locator('[data-inv]').evaluateAll(nodes =>
+  nodes.map(n => n.dataset.inv))).join(',') === '爸爸,妈妈');
 
 // 构造邀请：调用页面内 createInvite
 const inviteUrl = await page.evaluate(async () => {

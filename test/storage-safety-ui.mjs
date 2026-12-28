@@ -556,7 +556,7 @@ await test('P0-05 设置页渲染后资料变化，失败回填取最新值和�
         pushApi: 'https://fixture.test', videoMaxMB: 300, videoCacheMB: 0 });
     });
     for (const [selector, input, expected] of [
-      ['#soundOn', true, false], ['#familyRole', '爷爷', '妈妈'], ['#scName', '其他', '新名称'],
+      ['#soundOn', true, false], ['#familyRole', '爸爸', '妈妈'], ['#scName', '其他', '新名称'],
       ['#pushApi', '', 'https://fixture.test'], ['#videoMaxMB', '90', '300'], ['#videoCacheMB', '100', '500'],
     ]) {
       const prop = selector === '#soundOn' ? 'checked' : 'value';
