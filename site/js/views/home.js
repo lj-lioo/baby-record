@@ -4,7 +4,7 @@ import { store } from '../store.js';
 import { CATEGORIES } from '../categories.js';
 import { todayStr, toLocalInput, addDays, ymd, parseYmd, cnDate, weekday, countdown, pad } from '../dates.js';
 import { fireAtOf, reminderLabel } from '../reminders.js';
-import { esc, toast, openSheet, closeSheet, lineIcon } from '../ui.js';
+import { esc, toast, trySave, openSheet, closeSheet, lineIcon } from '../ui.js';
 import { openEditor } from './editor.js';
 import { canEditEvents, requireEditEvents, requireAlarm } from '../roles.js';
 import { openAlarmSheet, alarmState } from './actions.js';
@@ -460,7 +460,7 @@ function renderMonthList(el) {
             return;
           }
           if (isBath(e)) updateBath(id, false);
-          else store.setDone(id, false);
+          else trySave(() => store.setDone(id, false));
         }
       };
     });

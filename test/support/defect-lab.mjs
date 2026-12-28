@@ -11,12 +11,12 @@ export const event = { id: 'fixture', date: '2027-01-15', time: '12:00', categor
 
 // 只加载被测模块，避免 app.js 的定时同步、自动响铃和初始化写入影响操作顺序。
 // 同一用例的设备共享内存 Worker，各自拥有独立浏览器上下文。只有显式传入 context 才共享存储。
-async function isolated(run) {
+export async function isolated(run) {
   const { db, DB } = await memoryD1();
   const requests = [], errors = [];
   let browser;
   const send = request => worker.fetch(request, { DB });
-  async function device(context) {
+  async function device(context, beforeLoad) {
     browser ??= await chromium.launch();
     if (!context) {
       context = await browser.newContext({
@@ -60,6 +60,7 @@ async function isolated(run) {
     page.on('pageerror', error => errors.push(error.message));
     await page.clock.setFixedTime(now);
     await page.goto(origin);
+    if (beforeLoad) await page.evaluate(beforeLoad);
     await page.evaluate(async fixture => {
       window.BABY_CONFIG = { syncApi: location.origin };
       window.fixture = fixture;

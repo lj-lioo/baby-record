@@ -1,7 +1,7 @@
 // v1.7.0 自费疫苗「待定」目录：自费疫苗默认不排进日程；「➕ 加入计划」选第1剂日期后按说明书间隔自动生成全部剂次；
 // 改了前面剂次的计划日/实际接种日时提示「后续剂次一起顺延」；可把整个系列移出计划（回到待定，已完成的剂次不动）。
 import { store, uid } from '../store.js';
-import { esc, openSheet, closeSheet, toast, confirmSheet } from '../ui.js';
+import { esc, openSheet, closeSheet, toast, trySave, confirmSheet } from '../ui.js';
 import { todayStr, cnDate, weekday, addDays, parseYmd } from '../dates.js';
 import { defaultReminders } from '../reminders.js';
 import { offerOldAlarmCleanup, openAlarmBatchSheet } from './actions.js';
@@ -175,8 +175,8 @@ export function openSeriesPicker(fam, back = null) {
         reminders: defaultReminders(false), scheduleId: x.scheduleId,
         earliest: x.earliest, latest: x.latest || '', windowNote: x.windowNote || '',
       }));
-      if (!store.state.settings.babyBirthday) store.updateSettings({ babyBirthday: b });
-      const added = store.addEvents(list);
+      let added;
+      if (!trySave(() => { added = store.addPlanEvents(list, store.state.settings.babyBirthday || b); })) return;
       closeSheet();
       openFam = fam;
       toast(`已加入计划：${S.short || S.title} ${added.length} 剂，第1剂 ${cnDate(plan[0].date)} ${weekday(plan[0].date)}`, 3500);
@@ -199,7 +199,7 @@ export async function removeSeries(fam, back = null) {
   const ok = await confirmSheet(`把「${S.short || S.title}」移出计划？将删除 ${pending.length} 个未完成的剂次${doneN ? `（已完成的 ${doneN} 剂保留）` : ''}，回到「待定」。${alarmN ? `其中 ${alarmN} 剂设过 iPhone 闹钟，下一步可以删除旧闹钟。` : ''}`, '移出计划', true);
   if (!ok) { if (back) back(); return; }
   const old = pending.map((e) => ({ ...e }));
-  store.deleteEvents(pending.map((e) => e.id));
+  if (!trySave(() => store.deleteEvents(pending.map((e) => e.id)))) return;
   toast(`已把${S.short || S.title}移出计划（${pending.length} 剂），回到待定`, 3000);
   // v1.7.1：设过闹钟的剂次 → 提示删除「提醒事项」里的旧闹钟，关掉后再回到目录
   if (offerOldAlarmCleanup(old, `「${S.short || S.title}」已移出计划`, back)) return;
@@ -218,7 +218,7 @@ export function maybeCascade(id) {
   const keep = reflowSeries(s.family, bday(), famEvents(s.family), s.n, ev.date, { keepDates: true });
   const windowOnly = () => keep.map((c) => ({ ...store.getEvent(c.ev.id), earliest: c.earliest, latest: c.latest }));
   const moved = changes.filter((c) => c.dateChanged);
-  if (!moved.length) { store.upsertEvents(windowOnly()); return false; } // 只是最早/最迟变了：直接更新窗口
+  if (!moved.length) { trySave(() => store.upsertEvents(windowOnly())); return false; } // 只是最早/最迟变了：直接更新窗口
   openSheet(`
     <h3>⏩ 后续剂次一起顺延？</h3>
     <p class="small" style="margin-top:0"><b>${esc(ev.title)}</b>${ev.done ? '实际接种日' : '计划日'}改为 <b>${esc(fmt(ev.date))}</b>。按最短间隔和推荐月龄，后面未完成的剂次建议改为：</p>
@@ -231,9 +231,10 @@ export function maybeCascade(id) {
       <button type="button" class="btn" id="cc-yes">后续剂次一起顺延</button>
     </div>`, (sh) => {
     sh.dataset.kind = 'cascade';
-    sh.querySelector('#cc-no').onclick = () => { store.upsertEvents(windowOnly()); closeSheet(); };
+    sh.querySelector('#cc-no').onclick = () => { if (trySave(() => store.upsertEvents(windowOnly()))) closeSheet(); };
     sh.querySelector('#cc-yes').onclick = () => {
-      store.upsertEvents(changes.map((c) => ({ ...store.getEvent(c.ev.id), date: c.date, earliest: c.earliest, latest: c.latest })));
+      const updates = changes.map((c) => ({ ...store.getEvent(c.ev.id), date: c.date, earliest: c.earliest, latest: c.latest }));
+      if (!trySave(() => store.upsertEvents(updates))) return;
       closeSheet();
       const al = moved.filter((c) => c.ev.alarmAdded).length;
       toast(`已顺延 ${moved.length} 剂${al ? `，其中 ${al} 剂需重设闹钟` : ''}`, 3000);
@@ -254,7 +255,10 @@ export function markDone(id, { confirmDate = false, onSaved } = {}) {
   const version = ev.updatedAt;
   const s = ev && seriesOfSid(ev.scheduleId);
   const later = s ? famEvents(s.family).filter((e) => !e.done && nOf(e) > s.n) : [];
-  if (!later.length && !confirmDate) { store.setDone(id, true); toast('已标记为已完成 ✅'); return; }
+  if (!later.length && !confirmDate) {
+    if (trySave(() => store.setDone(id, true))) toast('已标记为已完成 ✅');
+    return;
+  }
   const today = todayStr();
   openSheet(`
     <h3>✅ 标记已完成</h3>

@@ -3,7 +3,7 @@
 // 二期加固：服务端成员表、吊销、邀请签名与同步密钥解耦、只读不再下发完整密钥。
 import { store } from './store.js';
 import { b64u, unb64u, extractSyncKey } from './sync-core.js';
-import { toast, openSheet, closeSheet, esc } from './ui.js';
+import { toast, trySave, openSheet, closeSheet, esc } from './ui.js';
 
 export const ROLES = ['爸爸', '妈妈', '爷爷', '奶奶', '姥姥', '姥爷'];
 export const ADMIN_ROLES = ['爸爸', '妈妈'];
@@ -188,7 +188,7 @@ export function openRolePicker({ force = false, onDone } = {}) {
   `, (sh) => {
     sh.querySelectorAll('.role-pick').forEach((b) => {
       b.onclick = () => {
-        setRole(b.dataset.role);
+        if (!trySave(() => setRole(b.dataset.role))) return;
         closeSheet();
         toast(`已设为「${b.dataset.role}」`);
         window.dispatchEvent(new CustomEvent('rerender'));

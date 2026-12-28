@@ -39,8 +39,9 @@ await defect({
   await page.locator('#aDone').click();
   const result = await page.evaluate(() => ({
     calls: doneCalls, persisted: disk().events.find(e => e.id === fixture.id).done,
+    fired: disk().fired[fixture.id + ':due:' + Date.now()],
   }));
-  assert.deepEqual(result, { calls: [[event.id, true]], persisted: true });
+  assert.deepEqual(result, { calls: [[event.id, true, event.id + ':due:' + now]], persisted: true, fired: now });
   return { role: initial[0], ...result };
 });
 

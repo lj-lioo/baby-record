@@ -143,7 +143,9 @@ export function openEditor({ id = null, date = null } = {}) {
       ev.reminders = ev.reminders.filter((r) => fireAtOf(ev, r) != null);
       const current = existing ? store.getEvent(ev.id) : null;
       if (existing && !current) { toast('这条事项已删除'); closeSheet(); return; }
-      return store.upsertEvent(current ? { ...ev, alarmAdded: current.alarmAdded, alarmSig: current.alarmSig, alarmTagged: current.alarmTagged } : ev);
+      try {
+        return store.upsertEvent(current ? { ...ev, alarmAdded: current.alarmAdded, alarmSig: current.alarmSig, alarmTagged: current.alarmTagged } : ev);
+      } catch { toast('本机保存失败，请检查存储空间后重试'); }
     };
     q('#f-save').onclick = () => {
       const saved = saveEvent();
@@ -159,7 +161,9 @@ export function openEditor({ id = null, date = null } = {}) {
         const ok = await confirmSheet(`确定删除「${ev.title}」吗？`, '删除', true);
         if (ok) {
           const old = store.getEvent(ev.id);
-          store.deleteEvent(ev.id); toast('已删除');
+          try { store.deleteEvent(ev.id); }
+          catch { toast('本机保存失败，未删除事项，请重试'); return; }
+          toast('已删除');
           offerOldAlarmCleanup([old], `「${ev.title}」已删除`); // v1.7.1：设过闹钟的，提示删除「提醒事项」里的旧闹钟
         }
       };

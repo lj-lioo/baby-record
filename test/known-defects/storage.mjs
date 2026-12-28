@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { event, failWrites, knownDefects, now, syncNow } from '../support/defect-lab.mjs';
+import { event, knownDefects, now, syncNow } from '../support/defect-lab.mjs';
 
 // reproCommand: node test/known-defects/storage.mjs
 const defect = knownDefects(import.meta.url);
@@ -14,32 +14,6 @@ async function seed(page, db) {
   assert.equal(deleted(db, rid), 0);
   assert.equal(await page.evaluate(id => meta().acked[id], rid), now);
 }
-
-// P0-01 · load 回退空库后 collectChanges 误删，应阻断同步并提示恢复。
-await defect({
-  id: 'P0-01',
-  source: 'site/js/store.js load → site/js/sync.js collectChanges / syncNow',
-  currentDefect: '损坏的主 JSON 回退为空，仅控制台警告，已确认日程被同步删除且状态无错误。',
-  expectedSafeBehavior: '本机读取失败时提示恢复并暂停危险同步，不因数据缺失发出删除。',
-}, async ({ device, db, requests }) => {
-  const page = await device();
-  await seed(page, db);
-  await page.evaluate(() => localStorage.setItem('babyrecord.v1', '{"events":['));
-  const warnings = [];
-  page.context().on('console', message => {
-    if (message.type() === 'warning') warnings.push(message.text());
-  });
-  const reopened = await device(page.context());
-  assert.ok(warnings.some(text => text.includes('读取数据失败')));
-  const initial = await reopened.evaluate(id => [store.events().length, meta().acked[id]], rid);
-  assert.deepEqual(initial, [0, now]);
-  const { lastError } = await syncNow(reopened);
-  assert.equal(requests.at(-1).changes.find(c => c.id === rid)?.deleted, true);
-  assert.equal(deleted(db, rid), 1);
-  assert.deepEqual(await reopened.evaluate(() => syncErrors), []);
-  assert.equal(await reopened.locator('#toast').isVisible(), false);
-  return { loaded: initial[0], deleted: deleted(db, rid), lastError };
-});
 
 // P0-02 · importJSON 覆盖日程和生长但合并照护，应统一缺项保护。
 await defect({
@@ -83,26 +57,6 @@ await defect({
   const persisted = await first.evaluate(() => disk().events.map(e => e.id));
   assert.deepEqual(persisted, ['second']);
   return { before: before[1], persisted };
-});
-
-// P0-05 · deleteEvent 保存异常未回滚，collectChanges 继续删云端，应保留原记录。
-await defect({
-  id: 'P0-05',
-  source: 'site/js/store.js deleteEvent / save → site/js/sync.js collectChanges',
-  currentDefect: '删除落盘失败后内存已移除日程，恢复写入再同步仍删除云端记录。',
-  expectedSafeBehavior: '保存失败回滚内存，不发布未成功保存的删除。',
-}, async ({ device, db, requests }) => {
-  const page = await device();
-  await seed(page, db);
-  const restore = await failWrites(page, 'babyrecord.v1');
-  await assert.rejects(page.evaluate(() => store.deleteEvent(fixture.id)), /fixture quota/);
-  assert.equal(await restore(), 1);
-  const before = await page.evaluate(() => ({ memory: store.events().length, disk: disk().events.map(e => e.id) }));
-  assert.deepEqual(before, { memory: 0, disk: [event.id] });
-  await syncNow(page);
-  assert.equal(requests.at(-1).changes.find(c => c.id === rid)?.deleted, true);
-  assert.equal(deleted(db, rid), 1);
-  return { before, deleted: deleted(db, rid) };
 });
 
 // P1-07 · upsertEvents 只清理跨日稍后提醒，同日改时也应使旧实例失效。

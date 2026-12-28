@@ -14,9 +14,19 @@
 - **测试入口**：推荐 Node 24（含 `node:sqlite`）。根目录无锁文件，用 `npm install --no-package-lock --ignore-scripts --no-audit --no-fund`，缺浏览器时运行 `npx playwright install chromium`。用 `npm test` 串行跑安全基线，或分跑 `npm run test:unit`、`npm run test:service`、`npm run test:ui`。脚本清单、排除原因和失败文件见 [运行器](../tools/run-tests.mjs) 输出。Worker 协议与批量同步用运行器提供的临时服务，勿直接连现有服务。发布后分开确认 Actions、页面版本和真机。
 
 - **静态护栏与发布**：`npm run check:guard` 只读检查 JS/MJS 语法、三处版本、SW 预缓存路径（含大小写）与修订号空占位行。`npm run verify` 先跑护栏，再跑 `npm test`。面向 main 的 PR、main 推送和手动 CI 在 verify 后单跑缺陷套件。main 的 `site/**` 推送或手动重发 main 时，发布工作流独立重跑 verify，成功才允许写入 gh-pages。清单中的图标也须随源码提交，缺失会在发布任务的图标生成步骤前被拦截。
-- **已知缺陷**：单独运行 `npm run test:defects`，默认 `npm test`（all）只跑原 27 项。每条 JSON 给出来源、当前缺陷、安全目标、复现命令和证据。退出 0 仅表示清单中的缺陷均可复现。缺项、断言失败或环境异常时查对应编号和原因。修复后将该条改为验证 `expectedSafeBehavior` 的必过回归，移出缺陷目录并同步调整两份白名单。
+- **已知缺陷**：单独运行 `npm run test:defects` 复现剩余 13 项，默认 `npm test`（all）跑 28 个安全基线脚本。每条 JSON 给出来源、当前缺陷、安全目标、复现命令和证据。退出 0 仅表示清单中的缺陷均可复现。缺项、断言失败或环境异常时查对应编号和原因。修复后将该条改为验证 `expectedSafeBehavior` 的必过回归，移出缺陷目录并同步调整两份白名单。
 
 ## 变更日志（新在前）
+### 2026-12-28 · PR-04 本机读取保护与写入失败回滚
+- 基于 `d0ec7bf`。P0-01 由 `site/js/store.js` 的只读 `loadStatus` / `loadError` 区分首次空库、正常和保护态。读取异常、JSON 或结构损坏时保留原文，拒绝保存与空备份导出。`app.js` 提示恢复，暂停初始化写入和提醒推送刷新。`sync.js` 通过 `lastError` 报告，自动、手动和开启同步均在生成删除前中止。恢复原值后重载解锁。
+- P0-05 统一先持久化副本再发布状态和通知，覆盖日程单条与批量增改删、完成与撤销、闹钟标记、稍后提醒、已响记录、照护、生长、用药、相册、设置及远端合并。导入与清空沿用原语义。`photos.js` 主库失败时清理新增临时缩略图，删除成功才清队列和缓存。`ui.js` 和 `views/{editor,growth,home,paidcat,vaxplan,settings,album-viewer}.js` 处理失败提示和控件复原，计划与关联生日一次提交。
+- 首轮盲审发现三组调用方遗漏。① `views/alarm.js` 通过 `store.markFired`、`setDone` 的可选参数把稍后或完成与已响标记一次保存，失败留窗重试。「知道了」失败也止铃，仅本页轮询忽略该次提醒，重载后仍以落盘结果为准。② `views/actions.js` 通过一次 `upsertEvents` 确认整批闹钟，单条保存成功才清待核对标记。`app.js` 提示回执保存异常，保护态拦截重绘、选日期。③ `views/settings.js`、`roles.js` 捕获清空、关闭同步、导出及选身份异常，控件按最新设置回填。
+- 踩坑：旧库可缺后来新增的集合，但若仍有对应的未删除同步确认，整类缺失（含主键丢失）会触发保护。下载未落盘就确认也会引发下轮误删，现同批保存照护与其他记录，成功后才提交确认、删除标记和游标。同步元数据写失败仍可重试。工作树原有未跟踪根锁文件已移至仓库外保留，按指定无锁命令安装。
+- `test/known-defects/storage.mjs` 移出两项，`test/support/defect-lab.mjs` 复用隔离设备与读故障注入，`tools/run-tests.mjs` 纳入 `test/storage-safety-ui.mjs`。`test/alarm-tag-ui.mjs` 补齐批量接口模拟，`test/known-defects/ui.mjs` 在原长辈越权复现中加验提醒编号和已响时间，角色规则未变。
+- Windows Node 24.22.1、npm 11.19.1、Playwright 1.66.1、Chromium 161.0.8219.4。改动脚本 `node --check` 21/21，`check:guard` 61 个脚本、三处 1.20.0、64 个预缓存文件和唯一 REVISION 占位行通过。无版本或资源清单变更，发布仍按 site 树哈希更新缓存。
+- `npm run verify` 28/28（单测 14、服务 2、UI 12，含离线和同版本升级）。存储专项 12/12，含 29 种操作各两种写入故障、两设备重试、旧库与主键缺失、已确认删除、保护态导入与清空拒写、全屏止铃、单次写盘和通知、模拟快捷指令回执、设置及身份失败回填。`npm run test:defects` 4/4 脚本、剩余 13/13 逐项复现。仅隔离合成数据，未验证 Linux Actions、线上、真机响铃或系统快捷指令。
+- 保留键名、结构、旧调用方式与云协议。未处理多页覆盖、导入/清空与家庭隔离、权限、业务规则、同步冲突与离线删除、助手回执等后续风险。二轮盲审通过，已提交 PR 待 Linux CI 验收。回退只撤本批代码、测试及文档，无需迁移或清库。旧版会重新暴露两项风险，遇读取异常应保持暂停同步。
+
 ### 2026-12-28 · PR-03 自动测试与发布门禁
 - 基于 `ac48596`。新增 `tools/check-guard.mjs`，在 `package.json` 注册两个命令，沿用原测试白名单。新增 `.github/workflows/ci.yml`，修改 `.github/workflows/deploy.yml`，移除外部压缩包导入及直推 main 入口（P0-15）。验证任务只读，只有通过 `needs: verify` 的 deploy 任务可写，保留图标、.nojekyll、SW 树哈希注入校验与 `./site` 发布配置。
 - 踩坑：另一个已启动的普通 npm 安装同时写入本工作树，首次无锁安装报 Playwright 目录非空。将并发安装留下的根锁文件移至仓库外保留，重试指定无锁安装成功。Windows 检出为 CRLF，护栏按行核对占位符，不放宽行内格式。

@@ -3,11 +3,13 @@ import { store, uid } from '../store.js';
 import { CATEGORIES } from '../categories.js';
 import { allReminderInstances, eventWhenText, whyText, eventStart } from '../reminders.js';
 import { pad, fmtDateTime } from '../dates.js';
-import { esc, toast } from '../ui.js';
+import { esc, toast, trySave } from '../ui.js';
 import { startAlarmSound, stopAlarmSound, unlockAudio } from '../sound.js';
 import { syncReminders } from '../push.js';
 
 let current = null, clockTimer = null;
+// 「知道了」写入失败也允许止铃，避免本页轮询立即重开；重载后仍以持久化结果为准。
+const dismissed = new Set();
 export const alarmShowing = () => !!current;
 
 export function showAlarm({ rid, eventId, fireAt, label, ev: evOverride }) {
@@ -52,16 +54,26 @@ export function showAlarm({ rid, eventId, fireAt, label, ev: evOverride }) {
       hint.querySelector('button').onclick = () => { unlockAudio(); startAlarmSound(); hint.innerHTML = ''; };
     }
   }
-  el.querySelector('#aOk').onclick = () => { store.markFired(rid); closeAlarm(); };
+  el.querySelector('#aOk').onclick = () => {
+    try { store.markFired(rid); }
+    catch {
+      dismissed.add(rid);
+      toast('本机保存失败，已暂停本次响铃，请检查存储空间');
+    } finally { closeAlarm(); }
+  };
   el.querySelector('#aSnooze').onclick = () => {
-    store.markFired(rid);
-    store.addSnooze({ id: `snz-${uid()}`, eventId, fireAt: Date.now() + 10 * 60000, label: '稍后提醒（10分钟）' });
+    const snooze = { id: `snz-${uid()}`, eventId, fireAt: Date.now() + 10 * 60000, label: '稍后提醒（10分钟）' };
+    if (!trySave(() => store.markFired(rid, snooze))) return;
     syncReminders(true);
     closeAlarm();
     toast('好的，10分钟后再提醒你 ⏰');
   };
   const done = el.querySelector('#aDone');
-  if (done) done.onclick = () => { store.markFired(rid); store.setDone(eventId, true); closeAlarm(); toast('已标记为已完成 ✅'); };
+  if (done) done.onclick = () => {
+    if (!trySave(() => store.setDone(eventId, true, rid))) return;
+    closeAlarm();
+    toast('已标记为已完成 ✅');
+  };
 }
 
 export function closeAlarm() {
@@ -79,6 +91,6 @@ export function closeAlarm() {
 export function checkDueAlarms() {
   if (current) return;
   const now = Date.now();
-  const due = allReminderInstances().find((x) => x.fireAt <= now && now - x.fireAt < 15 * 60000 && !store.isFired(x.rid));
+  const due = allReminderInstances().find((x) => x.fireAt <= now && now - x.fireAt < 15 * 60000 && !store.isFired(x.rid) && !dismissed.has(x.rid));
   if (due) showAlarm(due);
 }

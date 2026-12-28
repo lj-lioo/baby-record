@@ -2,7 +2,7 @@
 // 疫苗：国家免疫规划疫苗儿童免疫程序（vaccines.js）；体检：0～6岁儿童健康管理（checkups.js）。
 // v1.7.0：自费疫苗不再一键生成，改为「待定」目录（paidcat.js），按需加入计划。
 import { store, uid } from '../store.js';
-import { esc, openSheet, closeSheet, toast } from '../ui.js';
+import { esc, openSheet, closeSheet, toast, trySave } from '../ui.js';
 import { todayStr, cnDate, weekday } from '../dates.js';
 import { defaultReminders } from '../reminders.js';
 import { planVaccines, NIP_SOURCE } from '../vaccines.js';
@@ -107,8 +107,8 @@ export function openPlan(kind) {
         scheduleId: d.scheduleId,
         earliest: d.earliest || '', latest: d.latest || '', windowNote: d.windowNote || '',
       }));
-      if (bday !== store.state.settings.babyBirthday) store.updateSettings({ babyBirthday: bday });
-      const added = store.addEvents(list);
+      let added;
+      if (!trySave(() => { added = store.addPlanEvents(list, bday); })) return;
       closeSheet();
       const next = added.filter((e) => !e.done).sort((a, b) => a.date.localeCompare(b.date))[0];
       toast(`已添加 ${added.length} 个${K.noun}${next ? `，${K.next}：${cnDate(next.date)} ${next.title}` : ''}`, 3500);
