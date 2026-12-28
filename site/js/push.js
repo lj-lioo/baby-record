@@ -1,5 +1,6 @@
 // Web Push（iOS 16.4+，需先“添加到主屏幕”并允许通知）
 import { store } from './store.js';
+import { assertEditable } from './role-policy.js';
 import { pushPayloads } from './reminders.js';
 
 const DEV_KEY = 'babyrecord.device';
@@ -53,6 +54,7 @@ export async function pushStatus() {
 
 // 必须在用户点击按钮时调用（iOS 要求用户手势）
 export async function enablePush() {
+  assertEditable(store.state);
   if (!pushSupported()) {
     if (isIOS() && !isStandalone()) throw new Error('请先把本App“添加到主屏幕”，再从主屏幕图标打开后开启通知。');
     throw new Error('当前浏览器不支持推送通知（iPhone 需 iOS 16.4 及以上，并从主屏幕打开）。');
@@ -62,6 +64,7 @@ export async function enablePush() {
   const { publicKey } = await api('/api/vapid-public-key');
   const reg = await navigator.serviceWorker.ready;
   let sub = await reg.pushManager.getSubscription();
+  assertEditable(store.state);
   if (!sub) sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: urlB64ToUint8(publicKey) });
   await api('/api/subscribe', { deviceId: deviceId(), subscription: sub.toJSON(), appUrl: appBaseUrl() });
   await syncReminders(true);
@@ -69,7 +72,9 @@ export async function enablePush() {
 }
 
 export async function disablePush() {
+  assertEditable(store.state);
   const sub = await getSubscription();
+  assertEditable(store.state);
   if (sub) await sub.unsubscribe();
   try { await api('/api/unsubscribe', { deviceId: deviceId() }); } catch (e) { /* ignore */ }
 }
@@ -100,6 +105,8 @@ export async function refreshOnLaunch() {
 }
 
 export async function sendTestPush(delaySec = 0) {
+  assertEditable(store.state);
   await syncReminders(true);
+  assertEditable(store.state);
   return api('/api/test', { deviceId: deviceId(), delaySec, appUrl: appBaseUrl() });
 }

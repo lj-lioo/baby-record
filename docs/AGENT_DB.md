@@ -14,9 +14,18 @@
 - **测试入口**：推荐 Node 24（含 `node:sqlite`）。根目录无锁文件，用 `npm install --no-package-lock --ignore-scripts --no-audit --no-fund`，缺浏览器时运行 `npx playwright install chromium`。用 `npm test` 串行跑安全基线，或分跑 `npm run test:unit`、`npm run test:service`、`npm run test:ui`。脚本清单、排除原因和失败文件见 [运行器](../tools/run-tests.mjs) 输出。Worker 协议与批量同步用运行器提供的临时服务，勿直接连现有服务。发布后分开确认 Actions、页面版本和真机。
 
 - **静态护栏与发布**：`npm run check:guard` 只读检查 JS/MJS 语法、三处版本、SW 预缓存路径（含大小写）与修订号空占位行。`npm run verify` 先跑护栏，再跑 `npm test`。面向 main 的 PR、main 推送和手动 CI 在 verify 后单跑缺陷套件。main 的 `site/**` 推送或手动重发 main 时，发布工作流独立重跑 verify，成功才允许写入 gh-pages。清单中的图标也须随源码提交，缺失会在发布任务的图标生成步骤前被拦截。
-- **已知缺陷**：单独运行 `npm run test:defects` 复现剩余 10 项，默认 `npm test`（all）跑 29 个安全基线脚本。每条 JSON 给出来源、当前缺陷、安全目标、复现命令和证据。退出 0 仅表示清单中的缺陷均可复现。缺项、断言失败或环境异常时查对应编号和原因。修复后将该条改为验证 `expectedSafeBehavior` 的必过回归，移出缺陷目录并同步调整两份白名单。
+- **已知缺陷**：单独运行 `npm run test:defects` 复现剩余 9 项，默认 `npm test`（all）跑 30 个安全基线脚本。每条 JSON 给出来源、当前缺陷、安全目标、复现命令和证据。退出 0 仅表示清单中的缺陷均可复现。缺项、断言失败或环境异常时查对应编号和原因。修复后将该条改为验证 `expectedSafeBehavior` 的必过回归，移出缺陷目录并同步调整两份白名单。
 
 ## 变更日志（新在前）
+### 2026-12-28 · PR-06 本机六角色写入校验与全屏止铃
+- 基于 `5c45ff4`，修复 P0-07，落实 A2。`site/js/role-policy.js` 提供无界面依赖的判定，`roles.js` 保留六种名称和原调用方式。爸爸、妈妈可编辑，爷爷、奶奶、姥姥、姥爷可浏览、上传/补传、保存缩略图和开关本机铃声，不能编辑记录、照片说明、删除照片或改关键设置。长辈重新选择身份只显示长辈。首装与无身份旧库仍可初始化，原 `setRole`、邀请及无密钥软接受机制保留，仅防本机误操作，不提供可信身份认证。
+- `store.js` 的私有提交函数默认检查页面及最新磁盘角色，重试仍检查，照护异步保存前后都检查。相册允许新增及上传状态回填，禁止倒退已上传状态。远端合并、跨页修复和缩略图维护走内部路径。`sync.js` 限制手动改同步设置，计划去重走 `applyRemote`，避免长辈设备被手动删除权限阻断。`photos.js`、`push.js` 保护删除、迁移、清缓存与手动推送设置。
+- `views/alarm.js` 长辈仅「知道了」止铃，本页忽略该提醒，不写 fired 或日程，重载仍可能在 15 分钟内再响。爸妈保留完成/稍后与已响一次提交及失败止铃。`alarm-callback.js` 与 `views/actions.js` 复核发起、回执及手动确认。`ui.js`、`views/{home,editor,care,care-voice,growth,paidcat,vaxplan,album,album-viewer,settings}.js` 补齐入口、旧弹窗检查与权限提示。`site/sw.js` 预缓存新模块，版本、存储结构和同步协议不变。
+- `test/known-defects/ui.mjs` 与 `tools/run-tests.mjs` 移出 P0-07，注册 `test/role-writes-ui.mjs`。踩坑：相册测试页须设 `#/album` 才会在上传后刷新。四位长辈各测 46 种直调拒写，另测旧弹窗、异步降权、模拟上传、两设备同步和跨页刷新。工作树原有未跟踪根锁文件已移到仓库外保留，按规定无锁离线安装。
+- 首轮盲审三项阻断已在 `test/role-writes-ui.mjs` 先复现再验证修复。双页并发时磁盘会省略已存入 IDB 的缩略图，`store.js` 仅允许同一照片经 IDB 确认的缩略图与空值互换，三种上传状态可回填，替换图片仍拒绝。`role-policy.js` 仅兼容空字符串、null 和 undefined 作为未选角色，拒绝 false 和 0。`alarm-callback.js` 遇主库或 settings 结构损坏拒绝发起且不写回执键，保留跨浏览器代转。
+- Windows 合成数据验证：Node 24.22.1、Playwright 1.66.1、Chromium 161.0.8219.4。改动脚本 `node --check` 24/24，`npm run check:guard` 通过（62 个脚本、三处 1.20.0、65 个预缓存文件和唯一修订号占位行）。`npm run verify` 30/30（95.25 秒，含离线与同版本升级，原角色 26/26、存储 12/12、导入与多页 14/14、新权限 13/13）。`npm run test:defects` 4/4 脚本，9/9 精确复现（P1-07、P0-06、P1-02、P1-06、P0-08、P0-09、P0-13、P1-01、P1-09）。`git diff --check` 通过。
+- 二轮盲审 PASS，已提交 PR 待 Linux CI 验收。未验证 Linux Actions、线上或真机。改期与特殊事项、同步冲突、容量、助手回执及方案 C 身份体系留待后续。回退撤回本批代码、预缓存项、测试与文档，无需清库或迁移，会恢复原越权风险。
+
 ### 2026-12-28 · PR-05 备份导入、家庭切换隔离与多标签页防覆盖
 - 基于 `90c1a2f`。完成 P0-02、P0-03、P0-04 三项安全保护，保留全部既有 `localStorage` 键名、数据结构、对外 API 签名、三处版本号 `1.20.0` 及旧版/云端协议兼容。未触碰 `server/`、`sync/worker/`、`sync/add-item.js`、`.github/workflows/`。
 - P0-02（备份导入与清空本机）：`site/js/store.js` 新增 `parseBackup` / `planImport` / `previewImport`，校验备份结构、唯一/合法编号、日期、提醒、照护记录及 `updatedAt`，损坏备份与保护态均拒绝导入且不改原文。导出自动剥离内部 `_local`。`site/js/views/settings.js` 导入前通过 `pauseSync()` 暂停同步并展示新增、更新、本机独有、已确认待重拉与跳过摘要，默认「安全合并」保留缺项；「仅恢复本机」写入新随机 `localScope`、暂停同步并清空 `acked`/`dels`/`cursor`；「清空本机并断开同步」只清本机与旧家庭辅助键并断开同步，绝不向云端发送删除标记。整库替换及 `meta`/辅助键清理均支持写失败完整回滚。

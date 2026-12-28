@@ -32,7 +32,7 @@ export function renderGrowth(root) {
       <h1>生长记录</h1>
       ${canEditGrowth() ? '<button class="btn" id="btnAddGrowth" aria-label="添加">＋ 添加</button>' : ''}
     </header>
-    ${!bday ? `<div class="banner"><div class="bt"><b>还没填宝宝生日</b>设置里填生日后，列表会显示日龄/月龄。</div>
+    ${!bday && canEditGrowth() ? `<div class="banner"><div class="bt"><b>还没填宝宝生日</b>设置里填生日后，列表会显示日龄/月龄。</div>
       <button class="btn secondary" id="btnGoSetBday" style="flex:none">去设置</button></div>` : ''}
     <div class="gr-tabs" role="tablist">
       ${TABS.map((t) => `<button type="button" role="tab" class="gr-tab${activeTab === t.id ? ' on' : ''}" data-tab="${t.id}" aria-selected="${activeTab === t.id}">${esc(t.label)}</button>`).join('')}
@@ -195,6 +195,7 @@ function openEditor(id, growthRoot) {
   `, (sh) => {
     sh.querySelector('#grCancel').onclick = closeSheet;
     sh.querySelector('#grSave').onclick = () => {
+      if (!requireEditEvents('当前身份不能修改生长记录')) return;
       const payload = {
         id: existing?.id,
         date: sh.querySelector('#gr-date').value,
@@ -214,8 +215,9 @@ function openEditor(id, growthRoot) {
     };
     const del = sh.querySelector('#grDel');
     if (del) del.onclick = async () => {
+      if (!requireEditEvents('当前身份不能删除记录')) return;
       const ok = await confirmSheet('确定删除这条生长记录吗？其他家人同步后也会删掉。', '删除', true);
-      if (!ok) return;
+      if (!ok || !requireEditEvents('当前身份不能删除记录')) return;
       if (!trySave(() => store.deleteGrowth(existing.id))) return;
       toast('已删除');
       closeSheet();
@@ -287,6 +289,7 @@ function openMedEditor(id, growthRoot) {
   `, (sh) => {
     const v = (s) => sh.querySelector(s).value;
     const save = (patch = {}) => {
+      if (!requireEditEvents('当前身份不能修改用药')) return;
       const p = { id: existing?.id, planOnly: !existing || existing.planOnly, createdAt: existing?.createdAt, series: existing?.series || '', name: v('#md-name'), dose: v('#md-dose'), start: v('#md-start'), end: v('#md-end'), note: v('#md-note'), ...patch };
       const errEl = sh.querySelector('#mdErr');
       const err = !p.name.trim() ? '请填写药品' : !/^\d{4}-\d{2}-\d{2}$/.test(p.start) ? '请选择开始日期' : (p.end && p.end < p.start ? '结束日期不能早于开始日期' : '');
@@ -302,8 +305,9 @@ function openMedEditor(id, growthRoot) {
     if (stop) stop.onclick = () => save({ end: todayStr() });
     const del = sh.querySelector('#mdDel');
     if (del) del.onclick = async () => {
+      if (!requireEditEvents('当前身份不能删除记录')) return;
       const ok = await confirmSheet('确定删除这条用药记录吗？其他家人同步后也会删掉。', '删除', true);
-      if (!ok) return;
+      if (!ok || !requireEditEvents('当前身份不能删除记录')) return;
       if (!trySave(() => store.deleteMed(existing.id))) return;
       toast('已删除');
       closeSheet();

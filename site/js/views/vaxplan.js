@@ -99,6 +99,7 @@ export function openPlan(kind) {
     q('#vp-bday').onchange = render;
     q('#vp-cancel').onclick = closeSheet;
     q('#vp-ok').onclick = () => {
+      if (!requireEditEvents('当前身份不能生成或修改计划')) return;
       const bday = q('#vp-bday').value;
       const list = plan.filter((d) => picked.has(d.scheduleId) && !d.existing).map((d) => ({
         id: uid(), date: d.date, time: TIME, title: d.title, category: K.category, note: d.note,

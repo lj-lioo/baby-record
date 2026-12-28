@@ -175,7 +175,7 @@ export function openEventDetail(e) {
     </div></div>`, (sh) => {
     sh.querySelector('#evdClose').onclick = closeSheet;
     const d = sh.querySelector('#evdDone'), a = sh.querySelector('#evdAlarm');
-    sh.querySelector('#evdUndoBath')?.addEventListener('click', () => { closeSheet(); updateBath(e.id, false); });
+    sh.querySelector('#evdUndoBath')?.addEventListener('click', () => { if (!requireEditEvents()) return; closeSheet(); updateBath(e.id, false); });
     if (d) d.onclick = () => { if (!requireEditEvents()) return; closeSheet(); completeEvent(e.id); };
     if (a) a.onclick = () => { if (!requireAlarm()) return; closeSheet(); openAlarmSheet(store.getEvent(e.id)); };
   });

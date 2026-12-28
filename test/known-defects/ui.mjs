@@ -4,47 +4,6 @@ import { event, knownDefects, now, paired, syncNow } from '../support/defect-lab
 // reproCommand: node test/known-defects/ui.mjs
 const defect = knownDefects(import.meta.url);
 
-// P0-07 · showAlarm 直接 setDone 绕过 canEditEvents，A2 要求长辈只读。
-await defect({
-  id: 'P0-07',
-  source: 'site/js/roles.js canEditEvents → site/js/views/alarm.js showAlarm → site/js/store.js setDone',
-  currentDefect: '长辈在首页没有编辑和完成按钮，却能在全屏提醒把体检标为完成。',
-  expectedSafeBehavior: 'A2：长辈在全屏提醒也不能修改日程完成状态。',
-}, async ({ device }) => {
-  const page = await device();
-  const initial = await page.evaluate(async () => {
-    const roles = await import('/js/roles.js');
-    const { renderHome } = await import('/js/views/home.js');
-    roles.setRole('奶奶');
-    store.updateSettings({ sound: false });
-    const item = store.upsertEvent({ ...fixture, title: '合成体检', category: 'checkup',
-      reminders: [{ id: 'due', kind: 'preset', preset: 'm0' }] });
-    renderHome(document.querySelector('#view'));
-    return [roles.getRole(), roles.canEditEvents(), item.done];
-  });
-  assert.deepEqual(initial, ['奶奶', false, false]);
-  assert.match(await page.locator('#dayCard').innerText(), /合成体检/);
-  assert.equal(await page.locator('#dayCard [data-act="edit"], #dayCard [data-act="done"], #remindCard [data-done]').count(), 0);
-  await page.evaluate(async () => {
-    const { checkDueAlarms } = await import('/js/views/alarm.js');
-    const original = store.setDone;
-    window.doneCalls = [];
-    store.setDone = function (...args) {
-      doneCalls.push(args);
-      return original.apply(this, args);
-    };
-    checkDueAlarms();
-  });
-  assert.equal(await page.locator('#alarm .a-title').innerText(), '合成体检');
-  await page.locator('#aDone').click();
-  const result = await page.evaluate(() => ({
-    calls: doneCalls, persisted: disk().events.find(e => e.id === fixture.id).done,
-    fired: disk().fired[fixture.id + ':due:' + Date.now()],
-  }));
-  assert.deepEqual(result, { calls: [[event.id, true, event.id + ':due:' + now]], persisted: true, fired: now });
-  return { role: initial[0], ...result };
-});
-
 // P1-01 · openEditor 保存陈旧副本覆盖改期，应校验版本或保留未编辑的远端字段。
 await defect({
   id: 'P1-01',

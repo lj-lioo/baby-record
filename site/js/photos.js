@@ -2,6 +2,7 @@
 // v1.14.0 起原图/视频明文分块传到 /v1/file（极空间存成普通照片，按 年/年-月 分文件夹）；
 // 旧的 AES 密文（storage='chunks' 或整文件 /v1/photo）仍可读取，不自动转换旧原图。
 import { store, uid } from './store.js';
+import { assertEditable } from './role-policy.js';
 import * as core from './sync-core.js';
 import { syncStatus } from './sync.js';
 import { readThumb, writeThumb, deleteThumb, albumKey, albumId } from './thumbs.js';
@@ -239,6 +240,7 @@ export async function fetchEncryptedPhoto(id) {
 }
 
 export async function deleteRemotePhoto(id) {
+  assertEditable(store.state);
   const base = photoApiBase();
   if (!base) return false;
   try {
@@ -526,10 +528,12 @@ export async function videoCacheInfo() {
   return { count: all.length, bytes: all.reduce((s, [, v]) => s + (v?.size || 0), 0) };
 }
 export async function clearVideoCache() {
+  assertEditable(store.state);
   const scope = store.scope;
   // 还没上传成功的视频（只有本机有）不删，免得丢失
   for (const [k] of (await idbAll()).filter(([k]) => String(k).startsWith('v:'))) {
     if (store.getPhoto(String(k).slice(2))?.remoteReady === false) continue;
+    assertEditable(store.state);
     store.assertScope(scope);
     await idbDel(k);
   }
@@ -691,6 +695,7 @@ export function legacyEncryptedPhotos() {
 
 /** v1.14.0 迁移：逐个 拉密文→本机解密→明文回传 /v1/file→删旧密文。需在有同步密钥的手机前台运行 */
 export async function migrateLegacyToPlain({ onProgress } = {}) {
+  assertEditable(store.state);
   const scope = store.scope;
   const base = photoApiBase();
   if (!base) throw new Error('请先填写照片服务地址');
@@ -723,9 +728,11 @@ export async function migrateLegacyToPlain({ onProgress } = {}) {
       }
       const ext = p.ext || EXT_BY_MIME[String(p.mime || '').toLowerCase()] || (p.kind === 'video' ? 'mp4' : 'jpg');
       store.assertScope(scope);
+      assertEditable(store.state);
       const patch = await uploadOriginal(p.id, data, { taken: p.takenAt, ext, mime: p.mime }, null);
       store.assertScope(scope);
       if (patch.storage !== 'file') throw new Error('照片服务是旧版，请先在极空间更新');
+      assertEditable(store.state);
       store.upsertPhoto({ ...store.getPhoto(p.id), ...patch, remoteReady: true });
       await photoFetch(`${base}/v1/legacy/${encodeURIComponent(p.id)}`, { method: 'DELETE' }).catch(() => {});
       ok++;

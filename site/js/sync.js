@@ -3,6 +3,7 @@ import { ensureRemoteThumb } from './photos.js';
 // 只有 config.js 里配置了 syncApi（同步服务地址）才会显示/启用；数据在本机加密后再上传（见 sync-core.js）。
 // 合并：每个事项按 updatedAt「最后写入者胜」；删除用 tombstone 同步；一键生成的计划按 scheduleId 去重。
 import { store } from './store.js';
+import { assertEditable } from './role-policy.js';
 import * as core from './sync-core.js';
 import { normalizeCare } from './care.js';
 
@@ -78,6 +79,7 @@ globalThis.window?.addEventListener?.('storage', e => {
 
 // 从选择文件到取消/确认期间不启动上传，已经发出的旧请求也不再落盘。
 export function pauseSync() {
+  assertEditable(store.state);
   pauses++;
   invalidate();
   return merged => {
@@ -99,6 +101,7 @@ function keys(key) {
 // 开启同步：没有密钥就生成一个；key 参数 = 在另一台设备上粘贴的密钥
 export async function enableSync(key, { confirmSwitch } = {}) {
   refreshMeta();
+  assertEditable(store.state);
   if (pauses) throw Error('请先完成备份核对');
   const k = key ? core.extractSyncKey(key) : (meta.key || core.newSyncKey());
   if (!k) throw new Error('同步密钥格式不正确（应以 brs1_ 开头）');
@@ -114,6 +117,7 @@ export async function enableSync(key, { confirmSwitch } = {}) {
       invalidate();
       if (inFlight) await inFlight.catch(() => {});
       refreshMeta();
+      assertEditable(store.state);
       const switching = !!(meta.key || meta.spaceId || Object.keys(meta.acked).length || Object.keys(meta.dels).length || store.hasFamilyData());
       const expected = store.state, previous = metaRaw;
       if (switching) {
@@ -157,6 +161,7 @@ export async function enableSync(key, { confirmSwitch } = {}) {
 }
 export function disableSync() {
   refreshMeta();
+  assertEditable(store.state);
   saveMeta({ ...meta, enabled: false });
   invalidate();
   emit();
@@ -390,7 +395,8 @@ function dedupeSchedules() {
     if (!e.scheduleId) continue;
     if (keep.has(e.scheduleId)) drop.push(e.id); else keep.set(e.scheduleId, e.id);
   }
-  if (drop.length) store.deleteEvents(drop);
+  // 同步合并的去重是系统写入，不能走本机角色受限的手动删除。
+  if (drop.length) store.applyRemote({ deletes: drop });
   return drop.length;
 }
 

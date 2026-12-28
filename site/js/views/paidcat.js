@@ -168,7 +168,7 @@ export function openSeriesPicker(fam, back = null) {
     s.querySelectorAll('#sp-chips button').forEach((c) => { c.onclick = () => { q('#sp-date').value = c.dataset.d; render(); }; });
     q('#sp-cancel').onclick = () => (back ? back() : closeSheet());
     q('#sp-ok').onclick = () => {
-      if (!plan.length) return;
+      if (!requireEditEvents() || !plan.length) return;
       const time = q('#sp-time').value || '';
       const list = plan.map((x) => ({
         id: uid(), date: x.date, time, title: x.title, category: PAID_CATEGORY, note: x.note, done: false,
@@ -198,6 +198,7 @@ export async function removeSeries(fam, back = null) {
   const alarmN = pending.filter((e) => e.alarmAdded).length;
   const ok = await confirmSheet(`把「${S.short || S.title}」移出计划？将删除 ${pending.length} 个未完成的剂次${doneN ? `（已完成的 ${doneN} 剂保留）` : ''}，回到「待定」。${alarmN ? `其中 ${alarmN} 剂设过 iPhone 闹钟，下一步可以删除旧闹钟。` : ''}`, '移出计划', true);
   if (!ok) { if (back) back(); return; }
+  if (!requireEditEvents()) return;
   const old = pending.map((e) => ({ ...e }));
   if (!trySave(() => store.deleteEvents(pending.map((e) => e.id)))) return;
   toast(`已把${S.short || S.title}移出计划（${pending.length} 剂），回到待定`, 3000);
@@ -209,6 +210,7 @@ export async function removeSeries(fam, back = null) {
 // ———————————————— 顺延后续剂次 ————————————————
 // 某剂的计划日/实际接种日变了之后调用：后面未完成的剂次需要变时弹出「后续剂次一起顺延」
 export function maybeCascade(id) {
+  if (!requireEditEvents()) return false;
   const ev = store.getEvent(id);
   const s = ev && seriesOfSid(ev.scheduleId);
   if (!s || SERIES[s.family].doses.length < 2) return false;
@@ -231,8 +233,9 @@ export function maybeCascade(id) {
       <button type="button" class="btn" id="cc-yes">后续剂次一起顺延</button>
     </div>`, (sh) => {
     sh.dataset.kind = 'cascade';
-    sh.querySelector('#cc-no').onclick = () => { if (trySave(() => store.upsertEvents(windowOnly()))) closeSheet(); };
+    sh.querySelector('#cc-no').onclick = () => { if (requireEditEvents() && trySave(() => store.upsertEvents(windowOnly()))) closeSheet(); };
     sh.querySelector('#cc-yes').onclick = () => {
+      if (!requireEditEvents()) return;
       const updates = changes.map((c) => ({ ...store.getEvent(c.ev.id), date: c.date, earliest: c.earliest, latest: c.latest }));
       if (!trySave(() => store.upsertEvents(updates))) return;
       closeSheet();

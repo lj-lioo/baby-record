@@ -135,7 +135,7 @@ function openCareVoice() {
       try {
         lastSaved = await store.recordCare(result.records);
       } catch (error) {
-        message(error.careConflict ? error.message : '本机保存失败，请保留这句话后重试。');
+        message(error.roleDenied || error.careConflict ? error.message : '本机保存失败，请保留这句话后重试。');
         return;
       } finally {
         saving = false;

@@ -1,4 +1,5 @@
 // 数据层：元数据保存在本机 localStorage，缩略图在 IndexedDB，无需登录。
+import { assertEditable, canUploadAlbum, ELDER_ROLES, isValidRole } from './role-policy.js';
 import { fillWindow } from './windows.js';
 import { readThumb, writeThumb, hasStoredThumb, deleteThumb, setAlbumScope } from './thumbs.js';
 import { activeSleep, doseKey, eventDoseKey, faceProgress, normalizeCare } from './care.js';
@@ -238,7 +239,7 @@ function persistThumbs() {
     thumbPersistTimer = null;
     try {
       // 缩略图压缩不能拿旧整库覆盖另一页。若已换页写过，由新版本自行迁移。
-      if (storage.getItem(KEY) === lastRaw && serialize(state) !== lastRaw) commit(state, { reason: 'thumb' });
+      if (storage.getItem(KEY) === lastRaw && serialize(state) !== lastRaw) commit(state, { reason: 'thumb', authorize: null });
     } catch { /* localStorage 旧副本仍在，IDB 已提交 */ }
   }, 16);
 }
@@ -339,7 +340,7 @@ function refresh() {
   if (branch && next._local?.parent === revision(branch.base) && revision(next) !== revision(state)) {
     const merged = rebase(branch.base, state, next, true);
     if (serialize(merged) !== serialize(next)) {
-      commit(merged, { base: next, reason: 'repair' });
+      commit(merged, { base: next, reason: 'repair', authorize: null });
       return;
     }
   }
@@ -348,8 +349,12 @@ function refresh() {
 }
 
 // 只有本页实际发布成功后才换内存、缓存或通知。整库操作不能基于过期预览。
-function commit(draft, { base = state, reason, replace, meta, remove = [] } = {}) {
+// 普通写入默认只允许爸妈。内部同步、缓存维护、身份选择和本机铃声有明确例外。
+// 在重放增量前再核对磁盘身份，避免另一页改了身份但 storage 事件还没到。
+function commit(draft, { base = state, reason, replace, meta, remove = [], authorize = assertEditable } = {}) {
   const { raw, next } = latestDisk();
+  authorize?.(state);
+  if (next !== state) authorize?.(next);
   if (replace && next !== base) throw Error('另一页已更新，请重新核对');
   const result = next === base ? draft : rebase(base, draft, next, reason === 'repair');
   const value = { ...result, _local: {
@@ -358,7 +363,7 @@ function commit(draft, { base = state, reason, replace, meta, remove = [] } = {}
   const saved = serialize(value);
   if (storage.getItem(KEY) !== raw) {
     if (replace) throw Error('另一页已更新，请重新核对');
-    return commit(draft, { base, reason });
+    return commit(draft, { base, reason, authorize });
   }
   if (meta) {
     // 先暂停/更换同步上下文，主库最后写。两键的隔离代号不一致时，其他页面和重启都拒绝同步。
@@ -539,6 +544,33 @@ function planImport(text) {
   return { next, backup, meta, metaChanged, summary };
 }
 
+// 保留首装、管理员切换和邀请原有的独立身份入口，不接受夹带的设置。
+export function setRole(role) {
+  if (!isValidRole(role)) throw Error('身份无效');
+  commit({ ...state, settings: { ...state.settings, memberRole: role } }, { authorize: null });
+  return role;
+}
+
+// 上传和补传会回填大小、缩略图和原图状态，不能借此替换已有照片或修改说明。
+function authorizePhoto(data, photo) {
+  if (!canUploadAlbum()) return assertEditable(data);
+  const existing = data.photos.find(p => p.id === photo.id);
+  if (!existing) return;
+  for (const key of Object.keys(photo)) {
+    if (existing[key] === photo[key] || key === 'updatedAt') continue;
+    // serialize 只剥离已入库的缩略图。跨页重读时，仅将同一张已确认的缩略图与空值视作相等。
+    if (key === 'thumbData' && (
+      (!existing.thumbData && hasStoredThumb(photo.id, photo.thumbData)) ||
+      (!photo.thumbData && hasStoredThumb(photo.id, existing.thumbData))
+    )) continue;
+    if (['thumbRemote', 'mediumReady', 'remoteReady'].includes(key) && photo[key]) continue;
+    if (!existing.remoteReady && key === 'size') continue;
+    if (!existing.remoteReady && photo.remoteReady && photo.storage === 'file' &&
+        ['storage', 'chunks', 'chunkSize', 'ext'].includes(key)) continue;
+    return assertEditable(data);
+  }
+}
+
 export const store = {
   refresh,
   get scope() { return scopeOf(state); },
@@ -583,7 +615,7 @@ export const store = {
   getPhoto(id) { return state.photos.find((p) => p.id === id); },
   upsertPhoto(ph) {
     const p = normalizePhoto({ ...ph, updatedAt: Date.now() });
-    commit({ ...state, photos: upsert(state.photos, p) });
+    commit({ ...state, photos: upsert(state.photos, p) }, { authorize: data => authorizePhoto(data, p) });
     return p;
   },
   deletePhoto(id) {
@@ -628,6 +660,7 @@ export const store = {
   },
   // 手动与语音共用一次事务。先校验整批，再一起保存记录和对应日程。
   async recordCare(inputs, { plan, originalUpdatedAt } = {}) {
+    assertEditable(state);
     const scope = this.scope;
     const reject = (message) => { throw Object.assign(new Error(message), { careConflict: true }); };
     const drafts = await Promise.all(inputs.map(async (input) => {
@@ -749,7 +782,9 @@ export const store = {
   applyRemoteCare(records) {
     if (!records.length) return;
     const next = mergeCare(state.care, records);
-    if (next.size !== state.care.length || state.care.some((record) => next.get(record.id) !== record)) commitCare(next);
+    if (next.size !== state.care.length || state.care.some((record) => next.get(record.id) !== record)) {
+      commit({ ...state, care: [...next.values()] }, { authorize: null });
+    }
   },
   eventsOn(date) {
     return withBathPlan(state.events).filter((e) => e.date === date)
@@ -841,7 +876,13 @@ export const store = {
   },
   isFired(rid) { return !!state.fired[rid]; },
   updateSettings(patch) {
-    commit({ ...state, settings: patchedSettings(patch) });
+    patch = { ...patch };
+    const keys = Object.keys(patch);
+    const localOnly = keys.length === 1 && (
+      (keys[0] === 'sound' && typeof patch.sound === 'boolean') ||
+      (keys[0] === 'memberRole' && ELDER_ROLES.includes(patch.memberRole))
+    );
+    commit({ ...state, settings: patchedSettings(patch) }, { authorize: localOnly ? null : assertEditable });
   },
   // 云同步：应用其他设备的修改（保留对方的 updatedAt，只保存一次）
   applyRemote({ upserts = [], deletes = [], photosUpserts = [], photosDeletes = [], growthUpserts = [], growthDeletes = [], medsUpserts = [], medsDeletes = [], profile = null, care = [] } = {}) {
@@ -886,16 +927,18 @@ export const store = {
       next.settings = { ...state.settings, babyName: profile.babyName || '', babyBirthday, babyBirthTime, babySex, profileUpdatedAt: profile.updatedAt };
     }
     if (care.length) next.care = [...mergeCare(state.care, care).values()];
-    commit(next);
+    commit(next, { authorize: null });
     pdel.forEach((id) => deleteThumb(id).catch(() => {}));
   },
   exportJSON() {
     assertReadable();
+    assertEditable(state);
     const { _local, ...data } = state;
     return JSON.stringify({ app: 'baby-record', exportedAt: new Date().toISOString(), data }, null, 2);
   },
-  previewImport(text) { return planImport(text).summary; },
+  previewImport(text) { assertEditable(state); return planImport(text).summary; },
   importJSON(text, { mode = 'merge', expected } = {}) {
+    assertEditable(state);
     const { next, backup, meta, metaChanged, summary } = planImport(text);
     if (expected && state !== expected) throw Error('记录已更新，请重新选择备份核对');
     if (mode === 'merge') {
@@ -909,6 +952,7 @@ export const store = {
   },
   resetAll({ key, keepSettings = false, expected, incoming, pending } = {}) {
     assertReadable();
+    assertEditable(state);
     if (expected && state !== expected) throw Error('记录已更新，请重新确认');
     const empty = defaults();
     if (keepSettings) empty.settings = { ...state.settings };
