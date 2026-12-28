@@ -56,6 +56,12 @@ let diaperPromptSince;
 let diaperAcknowledgment;
 try { diaperAcknowledgment = JSON.parse(localStorage.getItem(DIAPER_REMINDER_KEY)); }
 catch { /* 本机存储不可用时，继续使用当前页面的计时 */ }
+store.subscribe((_, reason) => {
+  if (reason !== 'isolate' && reason !== 'detached') return;
+  undoRecords = [];
+  diaperAcknowledgment = diaperPromptSince = undefined;
+  clearTimeout(diaperRefresh);
+});
 
 // 在其他页面保存记录后，下次打开喂养时显示对应的记录周期。
 window.addEventListener('select-care-day', ({ detail }) => {

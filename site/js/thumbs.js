@@ -1,6 +1,18 @@
 // 缩略图独立存储。只有事务提交后才允许从 localStorage 删除旧副本。
 const confirmed = new Map();
 const pending = new Map();
+// 旧库沿用原键。隔离后用随机本机代号分区，同编号也不能读到上个家庭的缓存。
+let scope = '';
+export function setAlbumScope(value) {
+  scope = value;
+  confirmed.clear();
+  pending.clear();
+}
+export function albumKey(id) { return scope ? scope + '\0' + id : id; }
+export function albumId(key) {
+  if (!scope) return key.includes('\0') ? null : key;
+  return key.startsWith(scope + '\0') ? key.slice(scope.length + 1) : null;
+}
 let dbPromise;
 function db() {
   if (!dbPromise) dbPromise = new Promise((resolve, reject) => {
@@ -12,8 +24,9 @@ function db() {
   }).catch((e) => { dbPromise = null; throw e; });
   return dbPromise;
 }
-export function hasStoredThumb(id, src) { return confirmed.get(id) === src; }
+export function hasStoredThumb(id, src) { return confirmed.get(albumKey(id)) === src; }
 export async function readThumb(id) {
+  id = albumKey(id);
   const d = await db();
   return new Promise((resolve, reject) => {
     const tx = d.transaction('thumbs');
@@ -24,6 +37,7 @@ export async function readThumb(id) {
 }
 export function writeThumb(id, src) {
   if (!src || hasStoredThumb(id, src)) return Promise.resolve();
+  id = albumKey(id);
   const prev = pending.get(id);
   if (prev?.src === src) return prev.promise;
   const promise = (async () => {
@@ -41,6 +55,7 @@ export function writeThumb(id, src) {
   return promise;
 }
 export async function deleteThumb(id) {
+  id = albumKey(id);
   await pending.get(id)?.promise.catch(() => {});
   confirmed.delete(id);
   const d = await db();

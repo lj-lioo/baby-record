@@ -4,6 +4,9 @@ import { canDeleteAlbum } from '../roles.js';
 import { photosByDay, fmtAlbumDayTitle, photoThumb, viewerSource, removePhoto, retryUpload, photoApiBase } from '../photos.js';
 
 let disposeViewer = null;
+store.subscribe((_, reason) => {
+  if (reason === 'isolate' || reason === 'detached') disposeViewer?.(false);
+});
 const clamp = (n, lo, hi) => Math.max(lo, Math.min(hi, n));
 const isHeic = (p) => /hei[cf]/i.test(`${p.mime} ${p.ext}`);
 export function openAlbumViewer(id, albumRoot, helpers) {

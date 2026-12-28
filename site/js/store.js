@@ -1,11 +1,14 @@
 // 数据层：元数据保存在本机 localStorage，缩略图在 IndexedDB，无需登录。
 import { fillWindow } from './windows.js';
-import { readThumb, writeThumb, hasStoredThumb, deleteThumb } from './thumbs.js';
+import { readThumb, writeThumb, hasStoredThumb, deleteThumb, setAlbumScope } from './thumbs.js';
 import { activeSleep, doseKey, eventDoseKey, faceProgress, normalizeCare } from './care.js';
 import { bathPlan, finishBath, isBath, nextBathId, reopenBath, withBathPlan } from './bath.js';
 import { toLocalInput, todayStr } from './dates.js';
-import { EVENT_PREFIX, PHOTO_PREFIX, GROWTH_PREFIX, MEDS_PREFIX } from './sync-core.js';
+import { EVENT_PREFIX, PHOTO_PREFIX, GROWTH_PREFIX, MEDS_PREFIX, CARE_PREFIX } from './sync-core.js';
 const KEY = 'babyrecord.v1';
+const SYNC = 'babyrecord.sync';
+const prefixes = { events: EVENT_PREFIX, photos: PHOTO_PREFIX, growth: GROWTH_PREFIX, meds: MEDS_PREFIX };
+const collections = [...Object.keys(prefixes), 'care', 'snoozes'];
 const SCHEMA_VERSION = 1;
 export const CATEGORY_KEYS = ['vaccine', 'paidvax', 'checkup', 'other'];
 
@@ -37,8 +40,11 @@ function defaults() {
 }
 
 let loadStatus = 'empty';
-const loadError = '本机数据读取失败，已暂停保存和同步。请勿清空数据，恢复后重新打开。';
+let loadError = '本机数据读取失败，已暂停保存和同步。请勿清空数据，恢复后重新打开。';
+let storage, lastRaw, lastWrite;
 let state = load();
+const scopeOf = data => data._local?.scope || '';
+setAlbumScope(scopeOf(state));
 const listeners = new Set();
 
 function isObject(value) {
@@ -47,16 +53,15 @@ function isObject(value) {
 
 // 旧版可以没有后来新增的集合。但已有同步确认的整类数据丢失时，不能把缺项补成空数组再推送删除。
 function missingSyncedList(data) {
-  const prefixes = { events: EVENT_PREFIX, photos: PHOTO_PREFIX, growth: GROWTH_PREFIX, meds: MEDS_PREFIX };
   const missing = Object.keys(prefixes).filter(key => !(key in data));
   if (!missing.length) return false;
-  const { acked = {}, dels = {} } = JSON.parse(localStorage.getItem('babyrecord.sync') || '{}');
+  const { acked = {}, dels = {} } = readSync();
   return Object.keys(acked).some(id => acked[id] !== dels[id] && missing.some(key => id.startsWith(prefixes[key])));
 }
 
-function validStorage(data) {
+function validStorage(data, backup = false) {
   if (!isObject(data)) return false;
-  const lists = ['events', 'photos', 'growth', 'meds', 'care', 'snoozes'];
+  const lists = collections;
   if (!('settings' in data) && !lists.some(key => key in data)) return false;
   if (['settings', 'fired'].some(key => key in data && !isObject(data[key]))) return false;
   for (const key of lists) {
@@ -67,19 +72,30 @@ function validStorage(data) {
     if (key !== 'snoozes' && list.some(item => typeof item.id !== 'string' || !item.id.trim())) return false;
   }
   if (data.care?.some(record => !normalizeCare(record))) return false;
-  return !missingSyncedList(data);
+  return backup || !missingSyncedList(data);
+}
+
+function readSync() {
+  const m = JSON.parse(storage.getItem(SYNC) ?? '{}');
+  if (!isObject(m) || ['acked', 'dels'].some(k => k in m && !isObject(m[k]))) throw Error(loadError);
+  return m;
+}
+
+function fromDisk(raw) {
+  if (raw == null && !missingSyncedList({})) return defaults();
+  const data = JSON.parse(raw);
+  if (!validStorage(data)) throw Error(loadError);
+  return migrate(data);
 }
 
 function load() {
   try {
-    const raw = localStorage.getItem(KEY);
-    if (raw == null && !missingSyncedList({})) return defaults();
-    const data = JSON.parse(raw);
-    if (validStorage(data)) {
-      const next = migrate(data);
-      loadStatus = 'ready';
-      return next;
-    }
+    storage = localStorage;
+    lastRaw = storage.getItem(KEY);
+    const next = fromDisk(lastRaw);
+    if ((next._local?.scope || '') !== (readSync().localScope || '')) throw Error(loadError);
+    if (lastRaw != null) loadStatus = 'ready';
+    return next;
   } catch { /* 原始内容和解析异常可能包含家庭数据，不写入日志。 */ }
   loadStatus = 'protected';
   console.warn(loadError);
@@ -208,10 +224,9 @@ function validHm(s) { return /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(s || '') ? s : '
 function validBabySex(s) { return s === 'male' || s === 'female' ? s : ''; }
 function bdayNow() { try { return state?.settings?.babyBirthday || ''; } catch (e) { return ''; } } // 加载期间 state 尚未赋值时也安全
 
-function persist(next) {
-  assertReadable();
+function serialize(next) {
   const photos = next.photos.map((p) => hasStoredThumb(p.id, p.thumbData) ? { ...p, thumbData: '' } : p);
-  localStorage.setItem(KEY, JSON.stringify({ ...next, photos }));
+  return JSON.stringify({ ...next, photos });
 }
 const hydrating = new Set();
 let thumbEmitTimer, thumbPersistTimer;
@@ -221,31 +236,160 @@ function notifyThumbs() {
 function persistThumbs() {
   if (!thumbPersistTimer) thumbPersistTimer = setTimeout(() => {
     thumbPersistTimer = null;
-    try { persist(state); } catch { /* localStorage 旧副本仍在，IDB 已提交 */ }
+    try {
+      // 缩略图压缩不能拿旧整库覆盖另一页。若已换页写过，由新版本自行迁移。
+      if (storage.getItem(KEY) === lastRaw && serialize(state) !== lastRaw) commit(state, { reason: 'thumb' });
+    } catch { /* localStorage 旧副本仍在，IDB 已提交 */ }
   }, 16);
 }
 function hydrateThumbs() {
+  const scope = scopeOf(state);
   for (const p of state.photos) {
     if (p.thumbData) {
-      if (!hasStoredThumb(p.id, p.thumbData)) writeThumb(p.id, p.thumbData).then(persistThumbs).catch(() => { /* 旧副本保留，稍后重试 */ });
+      if (!hasStoredThumb(p.id, p.thumbData)) writeThumb(p.id, p.thumbData).then(() => {
+        if (scope === scopeOf(state)) persistThumbs();
+      }).catch(() => { /* 旧副本保留，稍后重试 */ });
     } else if (!hydrating.has(p.id)) {
       hydrating.add(p.id);
       readThumb(p.id).then((src) => {
         const cur = store.getPhoto(p.id);
-        if (src && cur && !cur.thumbData) { cur.thumbData = src; notifyThumbs(); }
-      }).catch(() => {}).finally(() => hydrating.delete(p.id));
+        if (scope === scopeOf(state) && src && cur && !cur.thumbData) { cur.thumbData = src; notifyThumbs(); }
+      }).catch(() => {}).finally(() => { if (scope === scopeOf(state)) hydrating.delete(p.id); });
     }
   }
 }
-function emit() { listeners.forEach((fn) => { try { fn(state); } catch (e) { console.error(e); } }); }
-// 调用方只修改副本。落盘成功才发布新状态、处理缩略图并通知订阅者。
-function commit(next) {
-  persist(next);
+function emit(reason) { listeners.forEach((fn) => { try { fn(state, reason); } catch (e) { console.error(e); } }); }
+
+function publish(next, raw, reason) {
+  if (reason === 'isolate') {
+    clearTimeout(thumbPersistTimer);
+    clearTimeout(thumbEmitTimer);
+    thumbPersistTimer = thumbEmitTimer = null;
+    hydrating.clear();
+    setAlbumScope(scopeOf(next));
+  }
   state = next;
-  loadStatus = 'ready';
+  lastRaw = raw;
+  loadStatus = raw == null ? 'empty' : 'ready';
   hydrateThumbs();
-  emit();
+  if (reason !== 'thumb') emit(reason);
 }
+
+// 只重放本次动过的编号和字段。两页改同一编号时以最后一次实际落盘为准；
+// 修复同时从同一版本起写的分支时，已落盘的同编号优先，不能复活对方明确删除的条目。
+function rebase(base, draft, latest, repairing = false) {
+  const out = { ...latest };
+  const same = (a, b) => a === b || JSON.stringify(a) === JSON.stringify(b);
+  for (const key of collections) {
+    if (draft[key] === base[key]) continue;
+    const index = list => new Map(list.map(row => [row.id, row]));
+    const before = index(base[key]), after = index(draft[key]), result = index(latest[key]);
+    for (const id of new Set([...before.keys(), ...after.keys()])) {
+      const old = before.get(id), change = after.get(id), current = result.get(id);
+      if (same(old, change) || (repairing && !same(old, current))) continue;
+      if (!change) result.delete(id);
+      else if (old && !old.deleted && (!current || (current.deleted && !change.deleted))) {
+        throw Error('另一页已删除这条记录，请刷新后核对');
+      } else if (old && current?.deleted && change.deleted) {
+        if (change.updatedAt > current.updatedAt) result.set(id, change);
+      } else result.set(id, change);
+    }
+    out[key] = [...result.values()];
+  }
+  for (const key of ['settings', 'fired']) {
+    if (draft[key] === base[key]) continue;
+    const result = { ...latest[key] };
+    for (const field of new Set([...Object.keys(base[key]), ...Object.keys(draft[key])])) {
+      if (same(base[key][field], draft[key][field]) || (repairing && !same(base[key][field], result[field]))) continue;
+      if (Object.hasOwn(draft[key], field)) result[field] = draft[key][field];
+      else delete result[field];
+    }
+    out[key] = result;
+  }
+  return out;
+}
+
+function latestDisk() {
+  assertReadable();
+  let changedFamily = false;
+  try {
+    const raw = storage.getItem(KEY);
+    const next = raw === lastRaw ? state : fromDisk(raw);
+    changedFamily = scopeOf(state) !== scopeOf(next) || scopeOf(state) !== (readSync().localScope || '');
+    if (!changedFamily) return { raw, next };
+  } catch { /* 不回写损坏的原文 */ }
+  loadStatus = 'protected';
+  if (changedFamily) {
+    loadError = '本机已在另一页清空、恢复或切换家庭，请重新打开。';
+    state = defaults();
+    lastWrite = null;
+    setAlbumScope('');
+  }
+  emit(changedFamily ? 'detached' : 'protected');
+  throw Error(loadError);
+}
+
+const revision = data => data._local?.rev || '';
+function refresh() {
+  const { raw, next } = latestDisk();
+  if (raw === lastRaw) return;
+  // localStorage 没有跨进程 CAS。若双方在各自 setItem 前都读到了相同父版本，
+  // 由被覆盖的一页补写缺失增量。普通顺序写（包括明确删除）只读、只通知。
+  const branch = lastWrite;
+  if (branch && next._local?.parent === revision(branch.base) && revision(next) !== revision(state)) {
+    const merged = rebase(branch.base, state, next, true);
+    if (serialize(merged) !== serialize(next)) {
+      commit(merged, { base: next, reason: 'repair' });
+      return;
+    }
+  }
+  lastWrite = null;
+  publish(next, raw, 'external');
+}
+
+// 只有本页实际发布成功后才换内存、缓存或通知。整库操作不能基于过期预览。
+function commit(draft, { base = state, reason, replace, meta, remove = [] } = {}) {
+  const { raw, next } = latestDisk();
+  if (replace && next !== base) throw Error('另一页已更新，请重新核对');
+  const result = next === base ? draft : rebase(base, draft, next, reason === 'repair');
+  const value = { ...result, _local: {
+    rev: uid(), parent: revision(next), scope: meta?.localScope ?? scopeOf(next),
+  } };
+  const saved = serialize(value);
+  if (storage.getItem(KEY) !== raw) {
+    if (replace) throw Error('另一页已更新，请重新核对');
+    return commit(draft, { base, reason });
+  }
+  if (meta) {
+    // 先暂停/更换同步上下文，主库最后写。两键的隔离代号不一致时，其他页面和重启都拒绝同步。
+    const undo = [];
+    try {
+      for (const key of remove) {
+        const old = storage.getItem(key);
+        storage.removeItem(key);
+        undo.push([key, old]);
+      }
+      const previous = storage.getItem(SYNC);
+      storage.setItem(SYNC, JSON.stringify(meta));
+      undo.push([SYNC, previous]);
+      if (storage.getItem(KEY) !== raw) throw Error('另一页已更新，请重新核对');
+      storage.setItem(KEY, saved);
+    } catch (error) {
+      for (const [key, old] of undo.reverse()) {
+        if (old == null) storage.removeItem(key);
+        else storage.setItem(key, old);
+      }
+      throw error;
+    }
+  } else storage.setItem(KEY, saved);
+  lastWrite = replace ? null : { base: next };
+  publish(value, saved, reason);
+}
+
+globalThis.window?.addEventListener?.('storage', e => {
+  if (loadStatus === 'protected' || (e.key && e.key !== KEY && e.key !== SYNC)) return;
+  try { refresh(); } catch { /* 保护态保持锁定；下次保存或同步前会再次核对 */ }
+});
 
 function upsert(list, item) {
   const next = list.slice();
@@ -315,7 +459,100 @@ function patchedSettings(patch) {
   return { ...state.settings, ...patch };
 }
 
+function familyKeys() {
+  const keys = [];
+  for (let i = 0; i < storage.length; i++) {
+    const key = storage.key(i);
+    if (/^babyrecord\.(agenda\.|alarmPending\.|alarmCallback|inviteSecret$|diaperAcknowledgment$|hide(?:Vax|Chk)Cta$)|^agenda\.(web|wait)$/.test(key)) keys.push(key);
+  }
+  return keys;
+}
+
+function parseBackup(text) {
+  try {
+    const parsed = JSON.parse(text);
+    const data = parsed?.data ?? parsed;
+    if (!Array.isArray(data?.events) || !validStorage(data, true)) throw Error();
+    for (const key of collections) {
+      const rows = data[key] || [];
+      if (new Set(rows.map(r => r.id)).size !== rows.length ||
+          rows.some(r => typeof r.id !== 'string' || !r.id.trim() || r.id.includes('\0') ||
+            ('updatedAt' in r && (!Number.isSafeInteger(r.updatedAt) || r.updatedAt < 1)))) throw Error();
+    }
+    if (data.events.some(e => !validYmd(e.date) || (e.reminders != null &&
+        (!Array.isArray(e.reminders) || !e.reminders.every(isObject))))) throw Error();
+    const backup = migrate(data);
+    // 备份里的删除标记不是本机发起的删除。旧文件无修改时间时不能赢过本机已有记录。
+    backup.care = backup.care.filter(r => !r.deleted);
+    for (const key of Object.keys(prefixes)) {
+      backup[key].forEach((r, i) => { if (!data[key][i].updatedAt) r.updatedAt = 1; });
+    }
+    return backup;
+  } catch { throw Error('备份文件损坏或格式不正确，未导入'); }
+}
+
+function planImport(text) {
+  assertReadable();
+  const backup = parseBackup(text);
+  refresh();
+  const next = { ...state };
+  const meta = readSync();
+  let metaChanged = false;
+  const summary = { added: 0, updated: 0, localOnly: 0, syncedOnly: 0, skipped: 0 };
+  for (const [key, prefix] of Object.entries({ ...prefixes, care: CARE_PREFIX })) {
+    const records = new Map(state[key].map(r => [r.id, r]));
+    const ids = new Set(backup[key].map(r => r.id));
+    summary.localOnly += state[key].filter(r => !r.deleted && !ids.has(r.id)).length;
+    const schedules = new Map(key === 'events' ? state.events.filter(e => e.scheduleId).map(e => [e.scheduleId, e.id]) : []);
+    for (const r of backup[key]) {
+      const old = records.get(r.id);
+      const rid = prefix + r.id;
+      if (old?.deleted || (old && old.updatedAt >= r.updatedAt) || meta.dels?.[rid] >= r.updatedAt ||
+          (r.scheduleId && schedules.has(r.scheduleId) && schedules.get(r.scheduleId) !== r.id)) {
+        summary.skipped++;
+        continue;
+      }
+      if (r.scheduleId) schedules.set(r.scheduleId, r.id);
+      records.set(r.id, r);
+      if (meta.dels?.[rid]) {
+        delete meta.dels[rid];
+        metaChanged = true;
+      }
+      summary[old ? 'updated' : 'added']++;
+    }
+    next[key] = [...records.values()];
+    // 已确认且本机也缺失的条目，重新从云端拉取，不能拿旧确认推断删除。
+    for (const rid of Object.keys(meta.acked || {})) {
+      if (!rid.startsWith(prefix) || records.has(rid.slice(prefix.length)) || meta.dels?.[rid] === meta.acked[rid]) continue;
+      summary.syncedOnly++;
+      delete meta.acked[rid];
+      if (meta.dels) delete meta.dels[rid];
+      meta.cursor = 0;
+    }
+  }
+  // 本机角色、服务地址和令牌不随文件迁移。
+  const profile = {};
+  for (const field of ['babyName', 'babyBirthday', 'babyBirthTime', 'babySex', 'profileUpdatedAt']) profile[field] = backup.settings[field];
+  const profileVersion = s => s.profileUpdatedAt || (s.babyBirthday || s.babyName || s.babySex ? 1 : 0);
+  if (profileVersion(profile) > profileVersion(state.settings)) next.settings = { ...state.settings, ...profile };
+  backup.settings = { ...state.settings, ...profile };
+  return { next, backup, meta, metaChanged, summary };
+}
+
 export const store = {
+  refresh,
+  get scope() { return scopeOf(state); },
+  assertScope(scope) {
+    assertReadable();
+    if (scope !== scopeOf(state) || scope !== (readSync().localScope || '')) throw Error('本机家庭已变化，操作已停止');
+  },
+  hasFamilyData() {
+    refresh();
+    const s = state.settings;
+    return collections.some(k => state[k].length) || Object.keys(state.fired).length > 0 ||
+      !!(s.babyName || s.babyBirthday || s.babySex || s.profileUpdatedAt || s.photoApi || s.photoToken || s.pushApi) ||
+      familyKeys().length > 0;
+  },
   get loadStatus() { return loadStatus; },
   get loadError() { return loadStatus === 'protected' ? loadError : ''; },
   get state() { return state; },
@@ -391,6 +628,7 @@ export const store = {
   },
   // 手动与语音共用一次事务。先校验整批，再一起保存记录和对应日程。
   async recordCare(inputs, { plan, originalUpdatedAt } = {}) {
+    const scope = this.scope;
     const reject = (message) => { throw Object.assign(new Error(message), { careConflict: true }); };
     const drafts = await Promise.all(inputs.map(async (input) => {
       const key = input.kind === 'dose' && doseKey(input.name);
@@ -409,6 +647,7 @@ export const store = {
       ).slice(0, 16), (byte) => byte.toString(16).padStart(2, '0')).join('') : key + '-' + input.date);
       return { input, id, key, event };
     }));
+    this.assertScope(scope);
     const events = [...state.events];
     const care = new Map(state.care.map((r) => [r.id, r]));
     const saved = [];
@@ -652,19 +891,40 @@ export const store = {
   },
   exportJSON() {
     assertReadable();
-    return JSON.stringify({ app: 'baby-record', exportedAt: new Date().toISOString(), data: state }, null, 2);
+    const { _local, ...data } = state;
+    return JSON.stringify({ app: 'baby-record', exportedAt: new Date().toISOString(), data }, null, 2);
   },
-  importJSON(text) {
-    const parsed = JSON.parse(text);
-    const data = parsed && parsed.data ? parsed.data : parsed;
-    if (!data || !Array.isArray(data.events)) throw new Error('文件格式不正确');
-    const next = migrate(data);
-    // 老备份不含照护记录；新版备份按修改时间合并，保留已知的删除标记。
-    next.care = [...mergeCare(state.care, next.care).values()];
-    commit(next);
+  previewImport(text) { return planImport(text).summary; },
+  importJSON(text, { mode = 'merge', expected } = {}) {
+    const { next, backup, meta, metaChanged, summary } = planImport(text);
+    if (expected && state !== expected) throw Error('记录已更新，请重新选择备份核对');
+    if (mode === 'merge') {
+      commit(next, { replace: true, reason: 'import', meta: summary.syncedOnly || metaChanged ? meta : null });
+    } else if (mode === 'local') {
+      commit(backup, { replace: true, reason: 'isolate', remove: familyKeys(), meta: {
+        enabled: false, key: meta.key, url: meta.url, acked: {}, dels: {}, cursor: 0, localScope: uid(),
+      } });
+    } else throw Error('请选择导入方式');
     return state.events.length;
   },
-  resetAll() { commit(defaults()); },
+  resetAll({ key, keepSettings = false, expected, incoming, pending } = {}) {
+    assertReadable();
+    if (expected && state !== expected) throw Error('记录已更新，请重新确认');
+    const empty = defaults();
+    if (keepSettings) empty.settings = { ...state.settings };
+    if (incoming) {
+      const { profile, ...records } = incoming;
+      Object.assign(empty, records);
+      if (profile) Object.assign(empty.settings, {
+        babyName: profile.babyName || '', babyBirthday: profile.babyBirthday || '',
+        babyBirthTime: profile.babyBirthTime || '', babySex: profile.babySex || '', profileUpdatedAt: profile.updatedAt,
+      });
+    }
+    commit(migrate(empty), { replace: true, reason: 'isolate', remove: familyKeys(), meta: {
+      enabled: !!key, key, url: key ? readSync().url : undefined, acked: {}, dels: {}, cursor: 0, localScope: uid(),
+      ...pending, lastSyncAt: key ? Date.now() : 0,
+    } });
+  },
 };
 
 // 延至模块初始化完成，旧数据迁移失败不会覆盖 localStorage 的缩略图。

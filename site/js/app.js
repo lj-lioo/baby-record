@@ -8,7 +8,7 @@ import { openHelpSheet } from './views/help.js';
 import { renderAlbum, updateAlbum } from './views/album.js';
 import { renderGrowth } from './views/growth.js';
 import { renderCare } from './views/care.js';
-import { showAlarm, checkDueAlarms, alarmShowing } from './views/alarm.js';
+import { showAlarm, closeAlarm, checkDueAlarms, alarmShowing } from './views/alarm.js';
 import { syncReminders, refreshOnLaunch } from './push.js';
 import { unlockAudio } from './sound.js';
 import { initSync, syncAvailable, takePendingPairKey } from './sync.js';
@@ -100,7 +100,12 @@ window.addEventListener('select-date', (e) => {
   selectDate(e.detail);
   if (parseHash().path === 'home') renderHome(view);
 });
-store.subscribe(() => {
+store.subscribe((_, reason) => {
+  if (reason === 'isolate' || store.loadError) {
+    closeSheet();
+    if (alarmShowing()) closeAlarm();
+    if (store.loadError) { render(); return; }
+  }
   const p = parseHash().path;
   if (p === 'album') { updateAlbum(view); syncReminders(); return; }
   if (p === 'home' || p === 'alarm' || p === 'care' || p === 'growth' || p === 'settings') render();
@@ -178,7 +183,7 @@ else consumePendingJoin().then((joined) => {
   setTimeout(checkDueAlarms, 800);
   const pairKey = takePendingPairKey();
   if (pairKey && syncAvailable()) openPairSheet(pairKey);
-  if (!hasRole() && !bootedWithJoin && !joined) {
+  if (!pairKey && !hasRole() && !bootedWithJoin && !joined) {
     setTimeout(() => openRolePicker(), 400);
   }
 });

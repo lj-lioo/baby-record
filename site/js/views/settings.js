@@ -11,7 +11,7 @@ import { createShortcutName, testAlarmUrl } from '../shortcuts.js';
 import { alarmCallbackStatus, startAlarmCallback } from '../alarm-callback.js';
 import { openVaxPlan, openCheckupPlan, planCounts } from './vaxplan.js';
 import { openPaidCatalog, catalogCounts } from './paidcat.js';
-import { syncAvailable, syncStatus, enableSync, disableSync, syncNow } from '../sync.js';
+import { syncAvailable, syncStatus, enableSync, disableSync, syncNow, pauseSync } from '../sync.js';
 import { extractSyncKey } from '../sync-core.js';
 import { pingPhotoServer, videoCacheInfo, clearVideoCache } from '../photos.js';
 import {
@@ -209,7 +209,7 @@ export function renderSettings(root) {
         <div class="field" style="margin-top:8px"><input id="pushApi" class="input" placeholder="留空使用默认" value="${esc(st.pushApi)}">
         <div class="small muted">当前使用：${esc(apiBase() || '未配置')}</div></div>
       </details>
-      <button class="btn danger block" id="btnReset" style="margin-top:12px">清空所有数据</button>
+      <button class="btn danger block" id="btnReset" style="margin-top:12px">清空本机并断开同步</button>
       <p class="small muted" style="text-align:center" id="appVer">宝宝记录 v${esc(APP_BUILD)}${(window.BABY_CONFIG?.appVersion || APP_BUILD) !== APP_BUILD ? ` · 正在更新到 v${esc(window.BABY_CONFIG.appVersion)}，请关闭后重新打开` : ''}</p>
     </section>
     ${HELP_ENTRY}`;
@@ -304,7 +304,10 @@ export function renderSettings(root) {
     const el = root.querySelector('#videoCacheInfo'); if (el) el.textContent = t; // 页面可能已切走
   };
   showVC();
-  q('#btnVideoCacheClear').onclick = async () => { await clearVideoCache(); toast('已清空本机视频缓存'); showVC(); };
+  q('#btnVideoCacheClear').onclick = async () => {
+    try { await clearVideoCache(); toast('已清空本机视频缓存'); showVC(); }
+    catch { toast('未能清理缓存，请重新打开后重试'); }
+  };
   // 用户确认旧加密文件不必转换；新上传已是明文。转换入口隐藏（代码仍保留 migrateLegacyToPlain 备用）
   const box = q('#migrateBox'); if (box) box.innerHTML = '';
   q('#btnPhotoTest').onclick = async () => {
@@ -320,16 +323,66 @@ export function renderSettings(root) {
   q('#btnImport').onclick = () => q('#fileImport').click();
   q('#fileImport').onchange = async (e) => {
     const f = e.target.files[0]; if (!f) return;
-    const text = await f.text();
     e.target.value = '';
-    const ok = await confirmSheet('导入会用备份文件替换当前所有数据，确定吗？', '导入');
-    if (!ok) return;
-    try { const n = store.importJSON(text); toast(`导入成功，共 ${n} 个事项`); } catch (err) { toast('导入失败：' + err.message, 4000); }
+    const scope = store.scope;
+    const resume = pauseSync();
+    let merged = false;
+    try {
+      const text = await f.text();
+      store.assertScope(scope);
+      const summary = store.previewImport(text);
+      const expected = store.state;
+      const mode = await chooseImport(summary);
+      if (!mode) return;
+      const n = store.importJSON(text, { mode, expected });
+      merged = mode === 'merge';
+      renderSettings(root);
+      toast(merged ? `合并成功，共 ${n} 个事项` : '已仅恢复本机，云同步已暂停', 4000);
+    } catch (err) {
+      toast('导入失败：' + (err.name === 'Error' ? err.message : '本机保存失败，请检查文件和存储空间后重试'), 4500);
+    } finally { resume(merged); }
   };
   q('#btnReset').onclick = async () => {
-    const ok = await confirmSheet('确定清空所有事项和设置吗？此操作不可恢复（建议先导出备份）。', '清空', true);
-    if (ok && trySave(() => store.resetAll())) toast('已清空');
+    const expected = store.state;
+    const ok = await confirmSheet('只清本机，不删云端全家记录。将断开同步、移除本机密钥和设置。' + isolationWarning, '清空本机', true);
+    if (!ok) return;
+    try {
+      store.resetAll({ expected });
+      renderSettings(root);
+      toast('已清空本机并断开同步，云端记录保留');
+    } catch (e) {
+      toast(e.name === 'Error' ? e.message : '本机保存失败，请检查存储空间后重试', 4000);
+    }
   };
+}
+
+const isolationWarning = '本机记录、待传照片和缓存将无法再用。请先导出备份、另存原图和密钥，并撤销 AI 授权。本机清理不会撤销远端授权。';
+function chooseImport({ added, updated, localOnly, syncedOnly, skipped }) {
+  return new Promise(resolve => {
+    let mode;
+    openSheet(`<h3>核对备份 · 本页同步已暂停</h3>
+      <p>安全合并会新增 ${added} 条、更新 ${updated} 条，保留备份里没有的 ${localOnly} 条本机记录。跳过 ${skipped} 条旧版或重复记录。</p>
+      <p class="small muted">另有 ${syncedOnly} 条曾同步的记录两边都缺少，将重新从云端核对。仅导入本家庭的备份。合并后按原设置同步，不会因为缺项删除云端记录。</p>
+      <button class="btn block" data-mode="merge">安全合并（推荐）</button>
+      <details><summary>仅恢复本机</summary>
+        <p>用备份覆盖本机记录并暂停同步，不删除云端记录。重新开启会与云端合并。保留本机身份和服务设置。${isolationWarning}</p>
+        <button class="btn danger block" data-mode="local">确认覆盖本机并暂停同步</button>
+      </details>
+      <button class="btn ghost block" data-a="no">取消</button>`, sheet => {
+      sheet.querySelector('[data-a=no]').onclick = closeSheet;
+      sheet.querySelectorAll('[data-mode]').forEach(btn => {
+        btn.onclick = () => { mode = btn.dataset.mode; closeSheet(); };
+      });
+    }, () => resolve(mode));
+  });
+}
+
+function connectFamily(text) {
+  const key = extractSyncKey(text);
+  if (!key) throw Error('请先粘贴正确的同步密钥');
+  return enableSync(key, { confirmSwitch: () => confirmSheet(
+    '本机已有记录或绑定了其他家庭。建议先清空本机旧家庭数据，再加入新家庭。不上传旧记录，不删除原家庭的云端数据。' + isolationWarning,
+    '清空本机并加入新家庭', true) });
 }
 
 // ===== 云同步 =====
@@ -359,10 +412,10 @@ function syncCardHtml() {
       <div class="field" style="margin-top:8px"><label for="syncPaste">同步密钥（从助手或另一台设备得到的，以 brs1_ 开头）</label>
         <textarea id="syncPaste" class="input" rows="2" placeholder="粘贴同步密钥"></textarea></div>
       <div class="btn-row"><button class="btn secondary" id="btnSyncClip">从剪贴板粘贴</button><button class="btn" id="btnSyncJoin">连接并同步</button></div>
-      <p class="small muted">本机已有的事项（包括已生成的疫苗、体检计划）会上传并和云端合并，不会被清空。</p>
-      <details style="margin-top:6px"><summary class="small">没有密钥？在这台设备上生成新密钥</summary>
-        <p class="small muted">只在第一台设备上这样做；其他设备都要粘贴同一个密钥，才能看到同一份数据。</p>
-        <button class="btn secondary block" id="btnSyncOn">生成新密钥并开启</button>
+      <p class="small muted">同一家庭重连会合并记录。换家庭前需要确认清空本机，不会自动上传旧记录。</p>
+      <details style="margin-top:6px"><summary class="small">${s.key ? '重新连接原家庭' : '没有密钥？在这台设备上生成新密钥'}</summary>
+        <p class="small muted">${s.key ? '将本机记录与原家庭的云端记录合并。' : '在第一台设备上创建新家庭并上传本机记录。其他设备请粘贴同一密钥。'}</p>
+        <button class="btn secondary block" id="btnSyncOn">${s.key ? '重新开启原家庭同步' : '生成新密钥并开启'}</button>
       </details>`}
     </section>`;
 }
@@ -370,12 +423,12 @@ function bindSyncCard(root) {
   const q = (s) => root.querySelector(s);
   const run = async (btn, fn, okMsg) => {
     btn.disabled = true;
-    try { await fn(); if (okMsg) toast(okMsg); } catch (e) { toast(e.message, 4000); }
+    try { await fn(); if (okMsg) toast(okMsg); } catch (e) { toast(e.name === 'Error' ? e.message : '本机保存失败，请检查存储空间后重试', 4000); }
     btn.disabled = false;
     renderSettings(root);
   };
   q('#btnSyncOn') && (q('#btnSyncOn').onclick = () => run(q('#btnSyncOn'), () => enableSync(), '云同步已开启 ☁️'));
-  q('#btnSyncJoin') && (q('#btnSyncJoin').onclick = () => run(q('#btnSyncJoin'), () => enableSync(q('#syncPaste').value), '已连接，数据已合并 ☁️'));
+  q('#btnSyncJoin') && (q('#btnSyncJoin').onclick = () => run(q('#btnSyncJoin'), () => connectFamily(q('#syncPaste').value), '已连接家庭同步 ☁️'));
   q('#btnSyncClip') && (q('#btnSyncClip').onclick = async () => {
     try {
       const t = await navigator.clipboard.readText();
@@ -402,7 +455,7 @@ export function openPairSheet(key) {
   openSheet(`
     <h3>☁️ 连接云同步</h3>
     ${inApp || !isIOS() ? `<p>用这个同步密钥（${esc(fp)}）和其他设备、助手共享同一份数据。</p>
-      <p class="small muted">本机已有的事项会上传并和云端合并，不会被清空。</p>
+      <p class="small muted">同一家庭重连会合并记录。换家庭前需要确认清空本机，不会自动上传旧记录。</p>
       <div class="btn-row"><button class="btn ghost" id="pairCancel">取消</button><button class="btn" id="pairJoin">连接并同步</button></div>
       ${inApp ? '' : '<button class="btn secondary block" id="pairCopy" style="margin-top:10px">复制同步密钥</button>'}`
     : `<p>你现在是在 <b>Safari</b> 里打开的。主屏幕上的「宝宝记录」App 和 Safari 的数据是分开的，请把密钥带到 App 里：</p>
@@ -421,7 +474,8 @@ export function openPairSheet(key) {
     };
     sh.querySelector('#pairJoin').onclick = async () => {
       closeSheet();
-      try { await enableSync(key); toast('已连接，数据已合并 ☁️'); } catch (e) { toast(e.message, 4000); }
+      try { await connectFamily(key); toast('已连接家庭同步 ☁️'); }
+      catch (e) { toast(e.name === 'Error' ? e.message : '本机保存失败，请检查存储空间后重试', 4000); }
       if (location.hash.startsWith('#/settings')) window.dispatchEvent(new CustomEvent('hashchange'));
     };
   });

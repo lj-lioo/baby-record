@@ -15,34 +15,6 @@ async function readFromEmpty(device, key) {
   }, key);
 }
 
-// P0-03 · enableSync 换密钥未隔离本机 Store，应阻止旧家庭记录自动上传。
-await defect({
-  id: 'P0-03',
-  source: 'site/js/sync.js enableSync / collectChanges',
-  currentDefect: '切换家庭仅重置同步元数据，A 的日程自动进入 B，B 的新设备可读。',
-  expectedSafeBehavior: '切换家庭隔离数据和同步状态，未经明确迁移不得跨家庭上传。',
-}, async ({ device, db, requests }) => {
-  const page = await device();
-  const a = await page.evaluate(async () => {
-    store.upsertEvent(fixture);
-    return (await sync.enableSync()).key;
-  });
-  const spaces = () => db.prepare('SELECT COUNT(DISTINCT space) n FROM records WHERE id=? AND deleted=0').get(rid).n;
-  assert.equal(spaces(), 1);
-  const b = await page.evaluate(async () => {
-    const { newSyncKey } = await import('/js/sync-core.js');
-    return (await sync.enableSync(newSyncKey())).key;
-  });
-  assert.ok(a !== b);
-  assert.equal(requests.at(-1).since, 0);
-  assert.deepEqual(requests.at(-1).response.accepted, [rid]);
-  assert.equal(spaces(), 2);
-  const original = await readFromEmpty(device, a);
-  assert.equal(original.title, event.title);
-  assert.deepEqual(await readFromEmpty(device, b), original);
-  return { spaces: spaces(), readableInB: original.title };
-});
-
 // P0-06 · applyRemote 把同版本冲突当成已确认，应收敛或显式提示。
 await defect({
   id: 'P0-06',
@@ -55,7 +27,9 @@ await defect({
     store.upsertEvent({ ...fixture, title: '标题 A' });
     return (await sync.enableSync()).key;
   });
+  // 两台设备已绑定同一家庭，B 离线编辑后重连，仍需观察原来的同版本冲突。
   await b.evaluate(async key => {
+    localStorage.setItem('babyrecord.sync', JSON.stringify({ key, enabled: false }));
     store.upsertEvent({ ...fixture, title: '标题 B' });
     await sync.enableSync(key);
   }, key);
