@@ -65,12 +65,15 @@ const current = (g,key) => storageKey()===key && isAdmin() && syncStatus().enabl
   grants().some(x=>x.id===g.id && !x.revoked);
 export async function grant(name,write,ids) {
   const key=storageKey();
+  const scope=store.scope;
   if (!isAdmin() || !syncStatus().enabled) throw Error('请先以爸妈身份开启家庭同步');
   if (ids.length>40) throw Error('一次最多共享 40 项');
   const g={id:crypto.randomUUID(),name,write,ids,secret:issue(),history:[]};
   const box=await channel(syncApiBase(),g.secret);
+  store.assertScope(scope);
   if (key!==storageKey() || !isAdmin() || !syncStatus().enabled) throw Error('授权环境已变化');
   if (!await box.put('view',snapshot(g))) throw Error('连接失败');
+  store.assertScope(scope);
   save(g);
   return g;
 }

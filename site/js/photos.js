@@ -4,7 +4,7 @@
 import { store, uid } from './store.js';
 import * as core from './sync-core.js';
 import { syncStatus } from './sync.js';
-import { readThumb, writeThumb, deleteThumb } from './thumbs.js';
+import { readThumb, writeThumb, deleteThumb, albumKey, albumId } from './thumbs.js';
 import { daysBetween } from './dates.js';
 
 const IDB_NAME = 'babyrecord.photos';
@@ -28,14 +28,20 @@ export function mediaUrl(id) {
   return url.href;
 }
 async function photoFetch(url, opts = {}) {
+  const scope = store.scope;
+  store.assertScope(scope);
   const headers = new Headers(opts.headers || {});
   const token = String(store.state.settings.photoToken || '').trim();
   if (token && String(url).startsWith(photoApiBase() + '/')) headers.set('Authorization', `Bearer ${token}`);
-  return fetch(url, { ...opts, headers });
+  const response = await fetch(url, { ...opts, headers });
+  store.assertScope(scope);
+  return response;
 }
 export async function photoThumb(meta) {
+  const scope = store.scope;
   if (meta.thumbData) return meta.thumbData;
   const local = await readThumb(meta.id).catch(() => '');
+  store.assertScope(scope);
   if (local) return local;
   if (!meta.thumbRemote || !photoApiBase()) return '';
   const r = await photoFetch(mediaUrl(`${meta.id}-t`));
@@ -44,7 +50,9 @@ export async function photoThumb(meta) {
   const src = await new Promise((resolve, reject) => {
     const reader = new FileReader(); reader.onload = () => resolve(reader.result); reader.onerror = reject; reader.readAsDataURL(blob);
   });
+  store.assertScope(scope);
   await writeThumb(meta.id, src).catch(() => {});
+  store.assertScope(scope);
   const cur = store.getPhoto(meta.id);
   if (cur) cur.thumbData = src;
   return src;
@@ -52,16 +60,19 @@ export async function photoThumb(meta) {
 const thumbUploads = new Map();
 const deletedIds = new Set();
 export async function ensureRemoteThumb(meta) {
+  const scope = store.scope;
   if (meta.thumbRemote || !photoApiBase()) return meta;
   if (thumbUploads.has(meta.id)) return thumbUploads.get(meta.id);
   const task = (async () => {
     const src = await photoThumb(meta);
     if (!src) return meta;
     const blob = await (await fetch(src)).blob();
+    store.assertScope(scope);
     await putRawChunks(`${meta.id}-t`, blob, { taken: meta.takenAt, ext: 'jpg', mime: 'image/jpeg' });
+    store.assertScope(scope);
     const cur = store.getPhoto(meta.id);
     return cur ? store.upsertPhoto({ ...cur, thumbRemote: true }) : meta;
-  })().finally(() => thumbUploads.delete(meta.id));
+  })().finally(() => { if (thumbUploads.get(meta.id) === task) thumbUploads.delete(meta.id); });
   thumbUploads.set(meta.id, task);
   return task;
 }
@@ -70,7 +81,9 @@ function patchPhoto(id, patch) {
   return cur ? store.upsertPhoto({ ...cur, ...patch }) : null;
 }
 async function uploadDerivatives(id, plain, meta) {
+  const scope = store.scope;
   await ensureRemoteThumb(store.getPhoto(id) || meta);
+  store.assertScope(scope);
   if (meta.kind === 'video' || meta.mediumReady) return;
   let medium = await idbGet(`m:${id}`).catch(() => null);
   if (!medium) {
@@ -79,15 +92,19 @@ async function uploadDerivatives(id, plain, meta) {
     try { result = await makeThumb(blob, 1280); } catch { result = await makeThumbViaImg(blob, 1280); }
     medium = await (await fetch(result.dataUrl)).blob();
     if (deletedIds.has(id)) throw new Error('记录已删除');
-    await idbPut(`m:${id}`, medium);
+    await idbPut(`m:${id}`, medium, scope);
   }
+  store.assertScope(scope);
   await putRawChunks(`${id}-m`, medium, { taken: meta.takenAt, ext: 'jpg', mime: 'image/jpeg' });
+  store.assertScope(scope);
   if (store.getPhoto(id)) store.upsertPhoto({ ...store.getPhoto(id), mediumReady: true });
 }
 /** 返回原生媒体 URL；仅旧密文走解密并创建临时 URL（调用方必须 release）。 */
 export async function viewerSource(meta, original = false) {
+  const scope = store.scope;
   if (meta.kind !== 'video' && !original) {
     const local = await idbGet(`m:${meta.id}`).catch(() => null);
+    store.assertScope(scope);
     if (local) return { url: URL.createObjectURL(local), temporary: true };
     if (meta.mediumReady && photoApiBase()) return { url: mediaUrl(`${meta.id}-m`) };
   }
@@ -112,16 +129,18 @@ function openDb() {
   return blobsDb;
 }
 
-async function idbPut(id, value) {
+async function idbPut(id, value, scope) {
   const db = await openDb();
+  store.assertScope(scope);
   return new Promise((resolve, reject) => {
     const tx = db.transaction(IDB_STORE, 'readwrite');
-    tx.objectStore(IDB_STORE).put(value, id);
+    tx.objectStore(IDB_STORE).put(value, albumKey(id));
     tx.oncomplete = () => resolve();
     tx.onerror = () => reject(tx.error);
   });
 }
 async function idbGet(id) {
+  id = albumKey(id);
   const db = await openDb();
   return new Promise((resolve, reject) => {
     const tx = db.transaction(IDB_STORE, 'readonly');
@@ -131,6 +150,7 @@ async function idbGet(id) {
   });
 }
 async function idbDel(id) {
+  id = albumKey(id);
   const db = await openDb();
   return new Promise((resolve, reject) => {
     const tx = db.transaction(IDB_STORE, 'readwrite');
@@ -183,10 +203,12 @@ function corsHeaders() {
 
 /** 隧道慢链路上单次 PUT 易超时；小图仍可走整文件，失败由调用方改分块 */
 export async function putEncryptedPhoto(id, packedBytes, { timeoutMs = 90000 } = {}) {
+  const scope = store.scope;
   const base = photoApiBase();
   if (!base) throw new Error('未配置照片服务地址');
   let lastErr;
   for (let tryN = 0; tryN < 3; tryN++) {
+    store.assertScope(scope);
     const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
     const timer = ctrl ? setTimeout(() => ctrl.abort(), timeoutMs) : null;
     try {
@@ -276,6 +298,15 @@ const uploadSession = {
   pendingIds: new Set(),
 };
 const uploadListeners = new Set();
+store.subscribe((_, reason) => {
+  if (reason !== 'isolate' && reason !== 'detached') return;
+  uploadingIds.clear();
+  deletedIds.clear();
+  thumbUploads.clear();
+  uploadSession.pendingIds.clear();
+  Object.assign(uploadSession, { active: false, total: 0, done: 0, fail: 0, text: '' });
+  notifyUpload();
+});
 function notifyUpload() {
   for (const fn of [...uploadListeners]) {
     try { fn(getUploadSession()); } catch { /* ignore */ }
@@ -352,7 +383,9 @@ export const UPLOAD_CONCURRENCY = 1; // 隧道串行，避免挤垮慢上行
 async function saveNewPhoto(meta, willUpload) {
   // 先把新缩略图放入 IDB 以节省主库存储空间。主库失败时撤掉临时副本，不登记待上传。
   if (store.loadError) throw new Error(store.loadError);
+  const scope = store.scope;
   await writeThumb(meta.id, meta.thumbData).catch(() => {});
+  store.assertScope(scope);
   let photo;
   try { photo = store.upsertPhoto(meta); }
   catch (error) {
@@ -366,6 +399,7 @@ async function saveNewPhoto(meta, willUpload) {
 /** 选图/拍照后入库：先写缩略图+本机缓存立刻可见，再后台分块上传原图 */
 /** @param {{ upload?: boolean }} opts upload=false 时只写缩略图+本机缓存，原图留给调用方排队上传 */
 export async function addPhotoFromFile(file, { note = '', takenAt, onLocalReady, onProgress, upload = true } = {}) {
+  const scope = store.scope;
   const isImg = String(file?.type || '').startsWith('image/') || /\.(jpe?g|png|heic|heif|gif|webp)$/i.test(file?.name || '');
   if (!file || !isImg) throw new Error('请选择图片文件');
   const id = uid();
@@ -374,6 +408,7 @@ export async function addPhotoFromFile(file, { note = '', takenAt, onLocalReady,
   try { thumb = await makeThumb(file); }
   catch { thumb = await makeThumbViaImg(file).catch(() => { throw new Error('这张图片格式无法读取（可在 iPhone 设置→相机→格式 选「兼容性最佳」）'); }); }
   const { dataUrl, width, height } = thumb;
+  store.assertScope(scope);
 
   // 先入库缩略图（remoteReady=false），相册立刻可见；原图缓存/上传稍后
   const willUpload = !!photoApiBase();
@@ -395,7 +430,8 @@ export async function addPhotoFromFile(file, { note = '', takenAt, onLocalReady,
 
   // 缩略图已进相册后再读原图进本机缓存（供补传）
   const buf = file.slice(0, file.size, file.type || 'image/jpeg');
-  await idbPut(id, { plain: buf, mime: file.type || 'image/jpeg', savedAt: Date.now() });
+  await idbPut(id, { plain: buf, mime: file.type || 'image/jpeg', savedAt: Date.now() }, scope);
+  store.assertScope(scope);
   if ((store.getPhoto(id)?.size || 0) !== buf.size) {
     photo = patchPhoto(id, { size: buf.size });
   }
@@ -408,7 +444,9 @@ export async function addPhotoFromFile(file, { note = '', takenAt, onLocalReady,
   let uploadError = '';
   try {
     await uploadDerivatives(id, buf, store.getPhoto(id));
+    store.assertScope(scope);
     const patch = await uploadOriginal(id, buf, { taken, ext: extOf(file), mime: file.type || 'image/jpeg' }, (x) => onProgress?.({ phase: 'upload', id, ratio: x }));
+    store.assertScope(scope);
     photo = patchPhoto(id, { ...patch, remoteReady: true });
     trackPending(id, false);
     onProgress?.({ phase: 'done', id });
@@ -464,12 +502,20 @@ export function makeVideoThumb(file, max = THUMB_MAX) {
 }
 
 async function idbAll() {
+  const scope = store.scope;
   const db = await openDb();
   return new Promise((resolve, reject) => {
     const out = [];
     const tx = db.transaction(IDB_STORE, 'readonly');
     const r = tx.objectStore(IDB_STORE).openCursor();
-    r.onsuccess = () => { const c = r.result; if (c) { out.push([c.key, c.value]); c.continue(); } else resolve(out); };
+    r.onsuccess = () => {
+      if (scope !== store.scope) return reject(Error('相册已切换'));
+      const c = r.result;
+      if (!c) return resolve(out);
+      const id = albumId(c.key);
+      if (id !== null) out.push([id, c.value]);
+      c.continue();
+    };
     r.onerror = () => reject(r.error);
   });
 }
@@ -480,20 +526,24 @@ export async function videoCacheInfo() {
   return { count: all.length, bytes: all.reduce((s, [, v]) => s + (v?.size || 0), 0) };
 }
 export async function clearVideoCache() {
+  const scope = store.scope;
   // 还没上传成功的视频（只有本机有）不删，免得丢失
   for (const [k] of (await idbAll()).filter(([k]) => String(k).startsWith('v:'))) {
     if (store.getPhoto(String(k).slice(2))?.remoteReady === false) continue;
+    store.assertScope(scope);
     await idbDel(k);
   }
 }
 /** 超上限时按最早缓存先删（keepId 不删） */
 async function evictVideoCache(keepId) {
+  const scope = store.scope;
   const cap = videoCacheBytes();
   const all = (await idbAll()).filter(([k]) => String(k).startsWith('v:')).sort((a, b) => (a[1]?.savedAt || 0) - (b[1]?.savedAt || 0));
   let total = all.reduce((s, [, v]) => s + (v?.size || 0), 0);
   for (const [k, v] of all) {
     if (total <= cap) break;
     if (k === vkey(keepId) || store.getPhoto(String(k).slice(2))?.remoteReady === false) continue;
+    store.assertScope(scope);
     await idbDel(k); total -= v?.size || 0;
   }
 }
@@ -559,6 +609,7 @@ export function extOf(fileOrMeta) {
 
 /** v1.14.0：明文按 UPLOAD_CHUNK 分块 PUT /v1/file/:id/:n，服务端收齐后存成普通照片/视频。旧服务（无 /v1/file）抛 code=old_server */
 async function putRawChunks(id, plainOrBlob, { taken, ext, mime } = {}, onProgress) {
+  const scope = store.scope;
   const base = photoApiBase();
   if (!base) throw new Error('未配置照片服务地址');
   if (photoApiBlockedByMixedContent(base)) {
@@ -567,7 +618,7 @@ async function putRawChunks(id, plainOrBlob, { taken, ext, mime } = {}, onProgre
     throw e;
   }
   const originalId = store.getPhoto(id) ? id : id.replace(/-[tm]$/, '');
-  const cancelled = () => deletedIds.has(id) || deletedIds.has(originalId) || !store.getPhoto(originalId);
+  const cancelled = () => scope !== store.scope || deletedIds.has(id) || deletedIds.has(originalId) || !store.getPhoto(originalId);
   const isU8 = plainOrBlob instanceof Uint8Array;
   const size = isU8 ? plainOrBlob.byteLength : plainOrBlob.size;
   const chunkSize = UPLOAD_CHUNK;
@@ -584,9 +635,11 @@ async function putRawChunks(id, plainOrBlob, { taken, ext, mime } = {}, onProgre
       // 首块用短超时，尽快判断旧服务/连不上；后续块仍 90s
       const timer = ctrl ? setTimeout(() => ctrl.abort(), n === 0 && tryN === 0 ? 15000 : 90000) : null;
       try {
+        store.assertScope(scope);
         res = await photoFetch(`${base}/v1/file/${encodeURIComponent(id)}/${n}?${qs}`, {
           method: 'PUT', headers: { 'Content-Type': 'application/octet-stream' }, body: part, signal: ctrl?.signal,
         });
+        store.assertScope(scope);
         if (cancelled()) {
           await photoFetch(`${base}/v1/file/${encodeURIComponent(id)}`, { method: 'DELETE' }).catch(() => {});
           throw new Error('记录已删除');
@@ -638,13 +691,16 @@ export function legacyEncryptedPhotos() {
 
 /** v1.14.0 迁移：逐个 拉密文→本机解密→明文回传 /v1/file→删旧密文。需在有同步密钥的手机前台运行 */
 export async function migrateLegacyToPlain({ onProgress } = {}) {
+  const scope = store.scope;
   const base = photoApiBase();
   if (!base) throw new Error('请先填写照片服务地址');
   await getEncKey();
+  store.assertScope(scope);
   const list = legacyEncryptedPhotos();
   let ok = 0, fail = 0;
   const errors = [];
   for (const [i, p] of list.entries()) {
+    store.assertScope(scope);
     onProgress?.({ index: i, total: list.length, ok, fail });
     try {
       let data;
@@ -666,7 +722,9 @@ export async function migrateLegacyToPlain({ onProgress } = {}) {
         data = cached?.plain || await fetchLegacyPlain(p.id, p);
       }
       const ext = p.ext || EXT_BY_MIME[String(p.mime || '').toLowerCase()] || (p.kind === 'video' ? 'mp4' : 'jpg');
+      store.assertScope(scope);
       const patch = await uploadOriginal(p.id, data, { taken: p.takenAt, ext, mime: p.mime }, null);
+      store.assertScope(scope);
       if (patch.storage !== 'file') throw new Error('照片服务是旧版，请先在极空间更新');
       store.upsertPhoto({ ...store.getPhoto(p.id), ...patch, remoteReady: true });
       await photoFetch(`${base}/v1/legacy/${encodeURIComponent(p.id)}`, { method: 'DELETE' }).catch(() => {});
@@ -683,6 +741,7 @@ export async function migrateLegacyToPlain({ onProgress } = {}) {
 
 /** 选视频后入库：先封面+本机缓存立刻可见，再分块上传普通文件 */
 export async function addVideoFromFile(file, { note = '', takenAt, onLocalReady, onProgress, upload = true } = {}) {
+  const scope = store.scope;
   if (!file || !String(file.type || '').startsWith('video/')) throw new Error('请选择视频文件');
   const max = videoMaxBytes();
   if (file.size > max) {
@@ -691,6 +750,7 @@ export async function addVideoFromFile(file, { note = '', takenAt, onLocalReady,
   const id = uid();
   const taken = takenAt || (file.lastModified ? Number(file.lastModified) : Date.now());
   const { dataUrl, width, height, duration } = await makeVideoThumb(file);
+  store.assertScope(scope);
   const mime = file.type || 'video/mp4';
   const estChunks = Math.max(1, Math.ceil(file.size / VIDEO_CHUNK));
   const willUpload = !!photoApiBase();
@@ -702,7 +762,8 @@ export async function addVideoFromFile(file, { note = '', takenAt, onLocalReady,
   }, willUpload);
   onLocalReady?.(photo);
   onProgress?.({ phase: (!upload || !willUpload) ? 'local' : 'upload', id });
-  try { await idbPut(vkey(id), { blob: file.slice(0, file.size, mime), mime, size: file.size, savedAt: Date.now(), kind: 'video' }); await evictVideoCache(id); } catch (e) { console.warn('视频本机缓存失败', e); }
+  try { await idbPut(vkey(id), { blob: file.slice(0, file.size, mime), mime, size: file.size, savedAt: Date.now(), kind: 'video' }, scope); await evictVideoCache(id); } catch (e) { console.warn('视频本机缓存失败', e); }
+  store.assertScope(scope);
 
   if (!upload || !willUpload) {
     return { photo: store.getPhoto(id) || photo, uploadError: '', needsPhotoApi: !photoApiBase(), deferred: !!willUpload };
@@ -711,7 +772,9 @@ export async function addVideoFromFile(file, { note = '', takenAt, onLocalReady,
   let uploadError = '';
   try {
     await uploadDerivatives(id, file, store.getPhoto(id));
+    store.assertScope(scope);
     const patch = await uploadOriginal(id, file, { taken, ext: extOf(file), mime }, (x) => onProgress?.({ phase: 'upload', id, ratio: x }));
+    store.assertScope(scope);
     photo = patchPhoto(id, { ...patch, remoteReady: true });
     trackPending(id, false);
     onProgress?.({ phase: 'done', id });
@@ -726,11 +789,13 @@ export async function addVideoFromFile(file, { note = '', takenAt, onLocalReady,
 
 /** 播放：本机缓存 → 用户点了才分块下载解密（绝不自动调用） */
 export async function loadVideoBlob(id, { onProgress } = {}) {
+  const scope = store.scope;
   const meta = store.getPhoto(id);
   if (!meta || meta.kind !== 'video') throw new Error('视频不存在');
   const cached = await idbGet(vkey(id)).catch(() => null);
+  store.assertScope(scope);
   if (cached?.blob) {
-    cached.savedAt = Date.now(); idbPut(vkey(id), cached).catch(() => {});
+    cached.savedAt = Date.now(); idbPut(vkey(id), cached, scope).catch(() => {});
     return { blob: cached.blob, source: 'local' };
   }
   const base = photoApiBase();
@@ -738,27 +803,32 @@ export async function loadVideoBlob(id, { onProgress } = {}) {
   if (!meta.remoteReady) throw new Error('这个视频还没上传到照片服务（需在上传的那台手机上补传）');
   if (meta.storage === 'file') {
     const blob = await fetchPlainFile(id, meta.mime || 'video/mp4', onProgress);
-    try { await idbPut(vkey(id), { blob, mime: meta.mime, size: blob.size, savedAt: Date.now(), kind: 'video' }); await evictVideoCache(id); } catch { /* ignore */ }
+    try { await idbPut(vkey(id), { blob, mime: meta.mime, size: blob.size, savedAt: Date.now(), kind: 'video' }, scope); await evictVideoCache(id); } catch { /* ignore */ }
     return { blob, source: 'remote' };
   }
   const enc = await getEncKey();
   const parts = [];
   for (let n = 0; n < meta.chunks; n++) {
+    store.assertScope(scope);
     const res = await photoFetch(`${base}/v1/video/${encodeURIComponent(id)}/${n}`);
     if (!res.ok) throw new Error(res.status === 404 ? '照片服务上找不到这个视频' : `照片服务返回 ${res.status}`);
     parts.push(await core.unsealBytes(enc, `${id}:${n}`, new Uint8Array(await res.arrayBuffer())));
     onProgress?.((n + 1) / meta.chunks);
   }
   const blob = new Blob(parts, { type: meta.mime || 'video/mp4' });
-  try { await idbPut(vkey(id), { blob, mime: meta.mime, size: blob.size, savedAt: Date.now(), kind: 'video' }); await evictVideoCache(id); } catch { /* 存不下就只播不缓存 */ }
+  try { await idbPut(vkey(id), { blob, mime: meta.mime, size: blob.size, savedAt: Date.now(), kind: 'video' }, scope); await evictVideoCache(id); } catch { /* 存不下就只播不缓存 */ }
   return { blob, source: 'remote' };
 }
 
 async function retryVideoUpload(id, meta, onProgress) {
+  const scope = store.scope;
   const cached = await idbGet(vkey(id));
+  store.assertScope(scope);
   if (!cached?.blob) throw new Error('本机没有这个视频的缓存，无法补传（需在上传的那台手机上操作）');
   await uploadDerivatives(id, cached.blob, meta);
+  store.assertScope(scope);
   const patch = await uploadOriginal(id, cached.blob, { taken: meta.takenAt, ext: meta.ext, mime: meta.mime || cached.mime }, (x) => onProgress?.({ phase: 'upload', id, ratio: x }));
+  store.assertScope(scope);
   patchPhoto(id, { ...patch, remoteReady: true });
 }
 
@@ -770,10 +840,12 @@ export async function hasLocalPhoto(id) {
 
 /** 打开大图：优先本机明文缓存 →（已上传）从照片服务拉密文解密 → 仅缩略图 */
 export async function loadPhotoBlob(id) {
+  const scope = store.scope;
   const meta = store.getPhoto(id);
   if (!meta) throw new Error('照片不存在');
 
   const cached = await idbGet(id);
+  store.assertScope(scope);
   if (cached?.plain) {
     return { blob: new Blob([cached.plain], { type: cached.mime || meta.mime }), source: 'local' };
   }
@@ -806,7 +878,7 @@ export async function loadPhotoBlob(id) {
     } else {
       plain = await fetchLegacyPlain(id, meta);
     }
-    await idbPut(id, { plain, mime: meta.mime, savedAt: Date.now() });
+    await idbPut(id, { plain, mime: meta.mime, savedAt: Date.now() }, scope);
     return { blob: new Blob([plain], { type: meta.mime }), source: 'remote' };
   } catch (e) {
     if (meta.thumbData) {
@@ -844,27 +916,36 @@ async function fetchLegacyPlain(id, meta) {
 
 /** 删除：元数据 tombstone（同步层）、本机缓存、尽量删远程密文 */
 export async function removePhoto(id) {
+  const scope = store.scope;
   const meta = store.getPhoto(id);
   store.deletePhoto(id);
   deletedIds.add(id);
   uploadSession.pendingIds.delete(id); uploadingIds.delete(id);
   notifyUpload();
   for (const suffix of ['-t', '-m']) {
+    store.assertScope(scope);
     if (photoApiBase()) await photoFetch(mediaUrl(id + suffix), { method: 'DELETE' }).catch(() => {});
   }
+  store.assertScope(scope);
   await idbDel(`m:${id}`).catch(() => {});
+  store.assertScope(scope);
   if (meta?.kind === 'video') {
     await idbDel(vkey(id)).catch(() => {});
+    store.assertScope(scope);
     const base = photoApiBase();
     if (base) {
       await photoFetch(`${base}/v1/file/${encodeURIComponent(id)}`, { method: 'DELETE' }).catch(() => {});
+      store.assertScope(scope);
       await photoFetch(`${base}/v1/video/${encodeURIComponent(id)}`, { method: 'DELETE' }).catch(() => {});
     }
     return;
   }
   await idbDel(id).catch(() => {});
+  store.assertScope(scope);
   if (photoApiBase()) await photoFetch(`${photoApiBase()}/v1/file/${encodeURIComponent(id)}`, { method: 'DELETE' }).catch(() => {});
+  store.assertScope(scope);
   await deleteRemotePhoto(id);
+  store.assertScope(scope);
   // 分块存的照片走 /v1/video 目录
   if (meta?.chunks || meta?.storage === 'chunks') {
     const base = photoApiBase();
@@ -876,6 +957,7 @@ export async function removePhoto(id) {
 
 /** 有地址但 remoteReady=false 时，用本机缓存补传（失败抛错，不静默） */
 export async function retryUpload(id, { onProgress } = {}) {
+  const scope = store.scope;
   const meta = store.getPhoto(id);
   if (!meta) throw new Error('照片不存在');
   if (!photoApiBase()) throw new Error('请先填写照片服务地址');
@@ -886,11 +968,15 @@ export async function retryUpload(id, { onProgress } = {}) {
       await retryVideoUpload(id, meta, onProgress);
     } else {
       const cached = await idbGet(id);
+      store.assertScope(scope);
       if (!cached?.plain) throw new Error('本机没有原图缓存，无法补传。删过 App 后需删除这条，再从手机相册重新选图上传');
       await uploadDerivatives(id, cached.plain, meta);
+      store.assertScope(scope);
       const patch = await uploadOriginal(id, cached.plain, { taken: meta.takenAt, ext: meta.ext, mime: meta.mime || cached.mime }, (x) => onProgress?.({ phase: 'upload', id, ratio: x }));
+      store.assertScope(scope);
       patchPhoto(id, { ...patch, remoteReady: true });
     }
+    store.assertScope(scope);
     trackPending(id, false);
     onProgress?.({ phase: 'done', id });
   } catch (e) {
@@ -903,6 +989,7 @@ export async function retryUpload(id, { onProgress } = {}) {
 
 /** 对本机仍有缓存、remoteReady=false 的项串行补传（限并发=1） */
 export async function retryAllPendingUploads({ onProgress, onlyIds } = {}) {
+  const scope = store.scope;
   if (!photoApiBase()) throw new Error('请先填写照片服务地址');
   const idSet = onlyIds ? new Set(onlyIds) : null;
   const list = store.photos().filter((p) => {
@@ -915,6 +1002,7 @@ export async function retryAllPendingUploads({ onProgress, onlyIds } = {}) {
     const has = p.kind === 'video' ? await hasLocalVideo(p.id) : await hasLocalPhoto(p.id);
     if (has) todo.push(p);
   }
+  store.assertScope(scope);
   if (!todo.length) return { ok: 0, fail: 0, skipped: list.length };
   beginUploadBatch(todo.length, `补传 0/${todo.length}…`);
   let ok = 0, fail = 0;
@@ -923,10 +1011,12 @@ export async function retryAllPendingUploads({ onProgress, onlyIds } = {}) {
     onProgress?.({ phase: 'upload', id: p.id, index: i, total: todo.length });
     try {
       await retryUpload(p.id, { onProgress });
+      store.assertScope(scope);
       ok++;
       uploadSession.done = ok;
     } catch (e) {
       fail++;
+      store.assertScope(scope);
       uploadSession.fail = fail;
       onProgress?.({ phase: 'error', id: p.id, error: e.message || String(e) });
     }

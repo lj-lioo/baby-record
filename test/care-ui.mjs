@@ -527,9 +527,11 @@ test('手机喂养页支持喂奶切换、分别补记大小便、快捷用药�
   await timeline.getByRole('button', { name: /时间未记.*示例补充剂/ }).first().waitFor();
   assert.equal(await timeline.getByRole('button', { name: /时间未记.*示例补充剂/ }).count(), 2);
   const after = await readStore();
-  const { care: prevCare, ...prevOther } = before;
-  const { care: nextCare, ...nextOther } = after;
+  const { care: prevCare, _local: prevLocal, ...prevOther } = before;
+  const { care: nextCare, _local: nextLocal, ...nextOther } = after;
   assert.deepEqual(nextOther, prevOther);
+  assert.equal(nextLocal.scope, prevLocal.scope);
+  assert.equal(nextLocal.parent, prevLocal.rev);
   assert.deepEqual(nextCare.slice(0, prevCare.length), prevCare);
   assert.equal(nextCare.length, prevCare.length + 4);
 

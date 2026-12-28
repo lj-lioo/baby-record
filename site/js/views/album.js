@@ -178,6 +178,8 @@ export function renderAlbum(root) {
   q('#btnGoPhotoSet') && (q('#btnGoPhotoSet').onclick = () => { location.hash = '#/settings'; });
   q('#btnAddPhoto').onclick = () => openAddPhotoSheet(root);
   const onFiles = async (e) => {
+    const scope = store.scope;
+    const current = () => scope === store.scope && !store.loadError;
     const files = [...(e.target.files || [])];
     try { e.target.value = ''; } catch { /* ignore */ }
     if (!files.length) { toast('没有选到照片'); return; }
@@ -215,7 +217,7 @@ export function renderAlbum(root) {
         refresh();
       };
       const workers = Array.from({ length: Math.min(LOCAL_CONCURRENCY, total) }, async () => {
-        while (cursor < files.length) {
+        while (current() && cursor < files.length) {
           const i = cursor++;
           try {
             await runLocalOne(files[i]);
@@ -227,12 +229,14 @@ export function renderAlbum(root) {
         }
       });
       await Promise.all(workers);
+      if (!current()) return;
 
       // 阶段 2：原图串行上传（隧道限速）
       const upTotal = pendingUpload.length;
       if (upTotal) {
         setProg(`已进相册 ${localOk}/${total}，原图上传中 0/${upTotal}…`);
         for (const [ui, item] of pendingUpload.entries()) {
+          if (!current()) return;
           const n = ui + 1;
           try {
             await retryUpload(item.id, {
@@ -254,10 +258,11 @@ export function renderAlbum(root) {
         }
       }
     } finally {
-      endUploadBatch();
+      if (current()) endUploadBatch();
       releaseAlbumWakeLock(wake);
       syncAlbumProgressUi(albumRootRef || root);
     }
+    if (!current()) return;
     if (fail && !localOk) toast(lastErr[0] || '添加失败', 4500);
     else if (uploadFail) toast(`已进相册 ${localOk} 项，其中 ${uploadFail} 项原图上传失败：${lastErr[lastErr.length - 1]}。可点「一键补传」`, 5500);
     else if (localOk && lastErr.length && !uploadFail) toast(lastErr[0], 4000);

@@ -53,10 +53,12 @@ export function closeSheet() {
 }
 export function confirmSheet(message, okText = '确定', danger = false) {
   return new Promise((resolve) => {
+    let decided = false;
+    const finish = (value) => { if (!decided) { decided = true; resolve(value); } };
     openSheet(`<h3>${esc(message)}</h3><div class="btn-row"><button class="btn ghost" data-a="no">取消</button><button class="btn ${danger ? 'danger' : ''}" data-a="yes">${esc(okText)}</button></div>`, (s) => {
-      s.querySelector('[data-a=no]').onclick = () => { closeSheet(); resolve(false); };
-      s.querySelector('[data-a=yes]').onclick = () => { closeSheet(); resolve(true); };
-    });
+      s.querySelector('[data-a=no]').onclick = () => { finish(false); closeSheet(); };
+      s.querySelector('[data-a=yes]').onclick = () => { finish(true); closeSheet(); };
+    }, () => finish(false));
   });
 }
 
