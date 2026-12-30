@@ -4,6 +4,9 @@ main = "src/index.js"
 compatibility_date = "2026-09-01"
 workers_dev = true
 
+# 在国内访问：*.workers.dev 在中国大陆被屏蔽。若有托管在 Cloudflare 的域名，取消下面注释绑定自定义域名：
+routes = [ { pattern = "sync.jiayouzhaozhao.cn", custom_domain = true } ]
+
 [vars]
 # 允许跨域调用的网页来源（逗号分隔）
 ALLOWED_ORIGINS = "https://lj-lioo.github.io,http://localhost:8080,http://127.0.0.1:8080"
@@ -18,6 +21,4 @@ database_name = "baby-record-sync"
 database_id = "b72d832b-751d-46cd-ab37-8c1d762112a3"
 migrations_dir = "migrations"
 
-# 在国内访问：*.workers.dev 在中国大陆被屏蔽。若有托管在 Cloudflare 的域名，取消下面注释绑定自定义域名：
-routes = [ { pattern = "sync.jiayouzhaozhao.cn", custom_domain = true } ]
 # 账号：域名所在 Cloudflare 账户 4678aa04…（Nbacba100201@gmail.com）；旧 Worker/D1 曾在 aa62ab9c…（163 邮箱）
