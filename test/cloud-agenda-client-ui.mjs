@@ -1,5 +1,4 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
@@ -100,7 +99,7 @@ async function openApp(browser, { configJs, initData, routeHandler, routePath = 
   return { ctx, page, errors, cloudRequests };
 }
 
-test('C12：默认 cloudAgendaEnabled: false 零请求、零存储写入、babyrecord.v1 零变化', async (t) => {
+test('C12：显式关闭时零请求、零存储写入、babyrecord.v1 零变化', async (t) => {
   const browser = await chromium.launch();
   t.after(() => browser.close());
 
@@ -109,11 +108,8 @@ test('C12：默认 cloudAgendaEnabled: false 零请求、零存储写入、babyr
     photos: [], growth: [], meds: [], care: [], snoozes: [], fired: {},
     settings: { memberRole: '爸爸' },
   });
-  const defaultConfig = readFileSync(new URL('../site/config.js', import.meta.url), 'utf8');
-  assert.match(defaultConfig, /cloudAgendaEnabled\s*:\s*false\b/);
-  assert.match(defaultConfig, /cloudAgendaApi\s*:\s*''/);
-
   const { ctx, page, errors, cloudRequests } = await openApp(browser, {
+    configJs: `window.BABY_CONFIG = { cloudAgendaEnabled: false, cloudAgendaApi: '' };`,
     initData: { 'babyrecord.v1': initialV1 },
     routePath: '/#/',
   });
@@ -124,15 +120,19 @@ test('C12：默认 cloudAgendaEnabled: false 零请求、零存储写入、babyr
     v1: localStorage.getItem('babyrecord.v1'),
     cloudKeys: Object.keys(localStorage).filter((k) => k.startsWith('babyrecord.cloudAgenda.')),
     enabled: window.BABY_CONFIG?.cloudAgendaEnabled,
+    api: window.BABY_CONFIG?.cloudAgendaApi,
   }));
   assert.equal(afterHome.enabled, false);
+  assert.equal(afterHome.api, '');
+  assert.equal(await page.locator('#cloudSyncBtn').count(), 0);
   assert.deepEqual(afterHome.cloudKeys, []);
   assert.equal(JSON.parse(afterHome.v1).events.length, 1);
 
   await page.goto(BASE + '/#/care');
   await page.locator('.care-page').waitFor();
   await page.goto(BASE + '/#/settings');
-  await page.locator('#btnExport, .settings, h2').first().waitFor();
+  await page.locator('#agents').waitFor();
+  assert.equal(await page.locator('#cloudAgendaEntry').count(), 0);
 
   // 直接调用客户端 API 同样零网络、零写入
   const disabledResult = await page.evaluate(async () => {

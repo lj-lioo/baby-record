@@ -3,11 +3,18 @@ main = "worker.mjs"
 compatibility_date = "2026-01-01"
 compatibility_flags = ["nodejs_compat"]
 workers_dev = true
+
+# 自定义域名模板（PR-12）：routes 必须在顶层，放在 [vars] 和所有表段之前。
+# routes = [ { pattern = "agenda.jiayouzhaozhao.cn", custom_domain = true } ]
+
 [[kv_namespaces]]
 binding = "OAUTH_KV"
+# 部署时务必在部署配置中保留线上既有 OAUTH_KV 的 id，避免 Wrangler v4 自动新建空命名空间替换绑定。
+# id = "<既有 OAUTH_KV ID>"
 
 [vars]
 CLOUD_AGENDA_ENABLED = "false"
+ALLOWED_ORIGINS = "https://lj-lioo.github.io,http://localhost:8080,http://127.0.0.1:8080"
 
 # 仅作绑定模板。管理员密钥使用 Worker Secret，不能放入 [vars]。
 # wrangler secret put CLOUD_AGENDA_ADMIN_SECRET
@@ -15,3 +22,4 @@ CLOUD_AGENDA_ENABLED = "false"
 # binding = "AGENDA_DB"
 # database_name = "<独立云端日程库名>"
 # database_id = "<独立云端日程库 ID>"
+# migrations_dir = "migrations"

@@ -2,8 +2,8 @@
 -- 说明：
 -- 1. 与原家庭 E2EE 同步库（sync/worker/migrations/0001_init.sql）完全隔离。
 -- 2. 所有核心表按 space_id 隔离；不依赖 SQLite TRIGGER，全部通过 batch() + last_mutation_id + CHECK 闸门保障原子性。
--- 3. 本地 SQLite 测试与 D1 均启用外键约束。
-PRAGMA foreign_keys = ON;
+-- 3. Cloudflare D1 远端默认全局强制外键约束，迁移中不切换外键开关。
+--    本地 SQLite 测试由 test/support/cloud-agenda-d1.mjs 独立开启外键约束。
 
 CREATE TABLE IF NOT EXISTS spaces (
   space_id   TEXT    PRIMARY KEY,

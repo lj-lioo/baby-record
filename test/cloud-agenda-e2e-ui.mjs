@@ -1,5 +1,4 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import { registerHooks } from 'node:module';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -599,7 +598,60 @@ test('C13 离线队列不假报成功 + 恢复联网 409 同步冲突且不覆�
   assert.deepEqual(phone.errors, []);
 });
 
-test('C06 独立撤权 + C12 默认开关关闭零副作用', { timeout: 15000 }, async (t) => {
+test('管理员从操作日志撤销修改，提示成功、刷新面板并恢复首页日程', { timeout: 15000 }, async (t) => {
+  const backend = await setupBackend(t);
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const admin = (await backend.callDeviceApi('bootstrap', {
+    body: { bootstrapCode: await backend.issueBootstrap(), spaceName: '撤销测试空间', deviceLabel: 'A' },
+  })).json;
+  const created = await backend.callDeviceApi('events', {
+    token: admin.token,
+    body: { requestId: 'undo_seed_01', title: '取快递', date: TODAY, time: '15:00' },
+  });
+  const eventId = created.json.eventIds[0];
+  const phone = await openContext(browser, backend, {
+    initData: {
+      'babyrecord.cloudAgenda.auth': { spaceId: admin.spaceId, deviceId: admin.deviceId, role: admin.role, label: 'A', token: admin.token },
+    },
+  });
+  t.after(() => phone.ctx.close());
+  const { page } = phone;
+  const card = page.locator(`.item[data-source="cloud"][data-id="${eventId}"]`);
+  await card.locator('[data-act="details"]').click();
+  await card.locator('[data-act="edit"]').click();
+  await page.fill('#f-time', '16:00');
+  await page.click('#f-save');
+  await waitToastContains(page, '已保存云端修改');
+  assert.match(await card.innerText(), /16:00/);
+
+  await page.goto(BASE + '/#/settings');
+  assert.equal(await page.textContent('#agents'), 'AI 日程管理（旧·手机中转）　›');
+  await page.evaluate(() => window.dispatchEvent(new Event('agent-grants-changed')));
+  assert.equal(await page.textContent('#agents'), 'AI 日程管理（旧·手机中转）　›');
+  await page.click('#cloudAgendaEntry');
+  await page.locator('[data-ca-audit]', { hasText: '修改日程' }).locator('[data-ca-undo]').click();
+  await page.click('[data-a="yes"]');
+  await page.locator('#ca-audit-list [data-ca-audit]', { hasText: '撤销操作' }).waitFor();
+  assert.equal(await page.locator('#toast').isVisible(), true);
+  assert.equal(await page.textContent('#toast'), '已撤销该操作');
+
+  // 返回首页前就应已刷新本地缓存，避免后续同步掩盖撤销后漏刷。
+  const cached = await page.evaluate(({ spaceId, eventId }) => {
+    const cache = JSON.parse(localStorage.getItem(`babyrecord.cloudAgenda.cache.${spaceId}`));
+    return cache.events[eventId];
+  }, { spaceId: admin.spaceId, eventId });
+  assert.equal(cached.revision, 3);
+  assert.equal(cached.time, '15:00');
+  await page.click('#ca-close');
+  await page.goto(BASE + '/#/');
+  const restored = await card.innerText();
+  assert.match(restored, /15:00/);
+  assert.doesNotMatch(restored, /16:00/);
+  assert.deepEqual(phone.errors, []);
+});
+
+test('C06 独立撤权 + C12 显式关闭零副作用', { timeout: 15000 }, async (t) => {
   const backend = await setupBackend(t);
   const browser = await chromium.launch();
   t.after(() => browser.close());
@@ -663,15 +715,15 @@ test('C06 独立撤权 + C12 默认开关关闭零副作用', { timeout: 15000 }
   assert.deepEqual(phone.errors, []);
   await phone.ctx.close();
 
-  // --- C12：默认 site/config.js 关闭态零入口、零请求、零存储写入 ---
-  const defaultConfigJs = readFileSync(new URL('../site/config.js', import.meta.url), 'utf8');
-  assert.match(defaultConfigJs, /cloudAgendaEnabled\s*:\s*false\b/);
+  // --- C12：即使配置有效 API 地址，关闭开关也必须零入口、零请求、零存储写入 ---
   const offPhone = await openContext(browser, backend, {
-    configJs: defaultConfigJs,
+    configJs: `window.BABY_CONFIG = { cloudAgendaEnabled: false, cloudAgendaApi: location.origin };`,
     routePath: '/#/settings',
   });
   t.after(() => offPhone.ctx.close());
   await offPhone.page.waitForSelector('#agents');
+  assert.equal(await offPhone.page.evaluate(() => window.BABY_CONFIG.cloudAgendaEnabled), false);
+  assert.equal(await offPhone.page.textContent('#agents'), 'AI 日程管理　›');
   assert.equal(await offPhone.page.locator('#cloudAgendaEntry').count(), 0);
   await offPhone.page.goto(BASE + '/#/');
   await offPhone.page.waitForSelector('#remindCard');
