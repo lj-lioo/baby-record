@@ -16,6 +16,7 @@
     "site/js/role-policy.js",
     "site/js/categories.js",
     "site/js/bath.js",
-    "site/js/sync-core.js"
+    "site/js/sync-core.js",
+    "agenda/cloud/**/*.mjs"
   ]
 }

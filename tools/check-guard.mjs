@@ -10,7 +10,7 @@ const read = file => readFileSync(join(root, file), 'utf8');
 function checkSyntax() {
   const files = [
     'site/config.js', 'site/sw.js', 'sync/worker/src/index.js', 'sync/photo-server/server.js',
-    ...globSync(['site/js/**/*.js', 'agenda/*.mjs', 'tools/*.mjs'], { cwd: root }).sort(),
+    ...globSync(['site/js/**/*.js', 'agenda/*.mjs', 'agenda/cloud/**/*.mjs', 'tools/*.mjs'], { cwd: root }).sort(),
   ];
   for (const file of files) {
     const result = spawnSync(process.execPath, ['--check', file], { cwd: root, stdio: 'inherit' });

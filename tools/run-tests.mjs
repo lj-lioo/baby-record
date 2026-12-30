@@ -16,7 +16,7 @@ const batchTest = 'test/sync-batch-ui.mjs';
 const suites = {
   unit: [
     'agenda', 'album-storage', 'bath', 'care-voice', 'care', 'checkups',
-    'growth', 'natural-day', 'paidvax', 'photos', 'vaccines', 'windows',
+    'cloud-agenda-repo', 'growth', 'natural-day', 'paidvax', 'photos', 'vaccines', 'windows',
   ].map(name => 'test/' + name + '.test.mjs').concat('test/alarm-callback.mjs', 'test/alarm-tag-ui.mjs'),
   service: [workerTest, 'sync/photo-server/test.mjs'],
   ui: [
