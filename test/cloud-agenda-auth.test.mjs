@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { routeCloudAgenda } from '../agenda/cloud/router.mjs';
 import { cloudAgendaD1 } from './support/cloud-agenda-d1.mjs';
 import { api, base } from '../agenda/api.mjs';
 import { channel } from '../site/js/agent-channel.js';
@@ -341,15 +341,13 @@ test('审计写入故障原样抛出，兑换和撤权全部回滚，恢复后�
   assert.equal(count('audit'), before + 2);
 });
 
-test('默认关闭，旧 REST/MCP 只从受信 env 注入同步地址，默认地址兼容', async t => {
-  const { DB } = await fixture(t);
+test('C12 关闭态无云端入口，旧 REST/MCP 只从受信 env 注入同步地址，默认地址兼容', async t => {
+  const { DB, count } = await fixture(t);
   for (const config of [undefined, {}, { CLOUD_AGENDA_ENABLED: 'true' },
     ...[undefined, 'false', 'TRUE', true].map(value => ({ CLOUD_AGENDA_ENABLED: value, AGENDA_DB: DB }))]) {
     assert.equal(isCloudAgendaEnabled(config), false);
   }
   assert.equal(isCloudAgendaEnabled({ CLOUD_AGENDA_ENABLED: 'true', AGENDA_DB: DB }), true);
-  assert.match(readFileSync(new URL('../agenda/wrangler.toml', import.meta.url), 'utf8'),
-    /^\[vars\]\s+CLOUD_AGENDA_ENABLED = "false"\s*$/m);
   const isolated = 'https://isolated.invalid';
   const secret = 'agenda1_' + 'A'.repeat(43);
   const urls = [];
@@ -360,6 +358,15 @@ test('默认关闭，旧 REST/MCP 只从受信 env 注入同步地址，默认�
     if (body.changes.length) changes = body.changes;
     return Response.json({ changes, accepted: ['view'], more: false });
   });
+  // 即使已绑定数据库、提供有效管理员凭据，关闭态也不签发引导码、不发出请求。
+  const disabled = { ...env, CLOUD_AGENDA_ENABLED: 'false', AGENDA_DB: DB };
+  const response = await routeCloudAgenda(new Request('https://agenda.invalid/v1/cloud-agenda/admin/bootstrap-code', {
+    method: 'POST', headers: { Authorization: 'Bearer ' + adminSecret, 'Content-Type': 'application/json' }, body: '{}',
+  }), disabled);
+  assert.equal(response.status, 404);
+  assert.equal(count('bootstrap_codes'), 0);
+  assert.deepEqual(urls, []);
+
   const view = { write: false, events: [] };
   await (await channel(isolated, secret)).put('view', view);
   const call = (path, body, config) => api(new Request('https://agenda.invalid/' + path, {

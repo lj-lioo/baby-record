@@ -71,6 +71,11 @@ export function openBabyProfile({ onSaved } = {}) {
   });
 }
 
+function agentsEntryText(showCloud, count) {
+  const label = showCloud ? 'AI 日程管理（旧·手机中转）' : 'AI 日程管理';
+  return `${label}${count ? `（${count} 项远端撤权待完成）` : ''}　›`;
+}
+
 function cloudAgendaEntryText() {
   const b = cloudOutboxBadgeCount();
   const parts = [];
@@ -137,7 +142,7 @@ export function renderSettings(root) {
 
     ${familyCard}
 
-    <button class="card settings-help-entry" id="agents" type="button">AI 日程管理${pendingAgentRevokes ? `（${pendingAgentRevokes} 项远端撤权待完成）` : ''}　›</button>
+    <button class="card settings-help-entry" id="agents" type="button">${esc(agentsEntryText(showCloud, pendingAgentRevokes))}</button>
     ${pendingAgentRevokes ? `<p class="note small" role="alert" id="agentsPendingHint">${esc(agentsPendingText(pendingAgentRevokes))}</p>` : ''}
     ${showCloud ? `<button class="card settings-help-entry" id="cloudAgendaEntry" type="button">${esc(cloudAgendaEntryText())}</button>` : ''}
     <section class="card" id="babyProfileCard">
@@ -537,7 +542,7 @@ function updateAgentsPendingUi() {
   const btn = document.getElementById('agents');
   if (!btn) return;
   const count = pendingRevokes().length;
-  btn.textContent = `AI 日程管理${count ? `（${count} 项远端撤权待完成）` : ''}　›`;
+  btn.textContent = agentsEntryText(isCloudAgendaEnabled(), count);
   let hint = document.getElementById('agentsPendingHint');
   if (count) {
     if (!hint) {

@@ -18,6 +18,13 @@
 - **已知缺陷**：阶段 0 的 15 项已知缺陷已全部迁入默认 `npm test`（all）的 34 个必过安全基线脚本，单独运行 `npm run test:defects` 当前报告 0 项剩余（退出 0）。后续若新增缺陷复现项，按 JSON 给出来源、当前缺陷、安全目标、复现命令和证据；修复后反转断言迁入必过回归并同步维护白名单。
 
 ## 变更日志（新在前）
+### 2026-12-30 · PR-18 阶段 3 上线前修补（默认关闭）
+- **范围与状态**　基于 `origin/main @ f8c72eb`，独立只读盲审 PASS，已提交待 Linux CI。未建库、未做远端迁移、未部署 D1 或 Worker，未改线上设置。`site/config.js` 仍为 `cloudAgendaEnabled: false`、`cloudAgendaApi: ''`，三处版本保持 `1.20.0`，未改 `site/sw.js`。
+- **配置与迁移**　`agenda/wrangler.toml` 在 `[vars]` 保持 `CLOUD_AGENDA_ENABLED = "false"`，补齐 Pages 和两个本机 8080 来源，避免启用后合法来源被拒。顶层域名模板放在所有表之前，提醒部署时保留既有 `OAUTH_KV` ID，避免 Wrangler v4 自动新建替换绑定。独立 `AGENDA_DB` 模板注明迁移目录，未填真实 ID 或密钥。`agenda/migrations/0001_cloud_agenda.sql` 移除切换外键的 PRAGMA，远端沿用 D1 默认约束，本地由测试夹具开启。
+- **界面与回归**　`site/js/views/cloud-agenda.js` 识别撤销成功返回的 `applied`，兼容 `undone`，刷新缓存并提示成功。`site/js/views/settings.js` 首次渲染和撤权状态刷新共用入口文案，仅启用时标记「旧·手机中转」，保留待撤权数量。`test/cloud-agenda-auth.test.mjs`、`test/cloud-agenda-client-ui.mjs`、`test/cloud-agenda-e2e-ui.mjs` 显式注入关闭态，验证路由 404、不签发引导码、无云端入口/请求/存储写入，不再锁定配置源码。新增 E2E 在修复前复现撤销后误报「操作失败」，修复后实点确认，核对成功提示、面板新日志、返回首页前缓存 v3 与首页时间从 16:00 恢复至 15:00。
+- **本地验证**　Windows Node v24.22.1，合成数据和内存 SQLite。5 个改动脚本 `node --check`、Python `tomllib` 变量及模板层级、`git diff --check` 通过。内存路由预检关闭时 404，模拟开启后三个允许来源均为 204、其他测试来源 403，SQLite 外键已开启。`npm run check:guard` 通过（73 个脚本、70 项预缓存、0 环），`npm run verify` 39/39 通过（146.96s，鉴权 9/9、客户端 5/5、E2E 8/8）。另用本机 Chromium 模拟同版本修订升级，须等 SW 进入 activated 再核对旧缓存清理，两份视图升级前后均可离线读取对应版本。
+- **遗留**　未验证 Linux CI、真实 D1 迁移、线上跨域和 iPhone 真机。工作区在本次编辑前已出现未跟踪的根 `package-lock.json`，本批未生成、未修改或纳入该文件。
+
 ### 2026-12-30 · PR-17 PWA 双向编辑路由（A1/A2/A3）、云端管理界面与阶段 2 双机 + AI E2E 闭环验收（默认关闭）
 - **状态**：二轮独立只读盲审 PASS（B-1/B-2 及 N-1～N-3 全闭），已提交待 Linux CI；未部署。**未创建或部署生产 D1**。
 - 基于 `origin/main @ 27edc33`（含 PR-12～PR-16）。本批为阶段 2（方案 C 独立云端普通日程最小闭环）收官单，`site/config.js` **继续保持** `cloudAgendaEnabled: false, cloudAgendaApi: ''` 且三处版本号保持 `1.20.0`；关闭态零 `/v1/cloud-agenda/*` 请求、零 `babyrecord.cloudAgenda.*` 存储写入、零 UI 变化、既有回归零影响。

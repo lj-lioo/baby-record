@@ -670,7 +670,7 @@ function renderBoundSheet(auth) {
                 method: 'POST',
                 body: { requestId: newCloudRequestId() },
               });
-              if (r.ok && r.data?.status === 'undone') {
+              if (r.ok && (r.data?.status === 'applied' || r.data?.status === 'undone')) {
                 await syncCloudAgenda({ force: true, flush: false }).catch(() => {});
                 toast('已撤销该操作');
               } else {
