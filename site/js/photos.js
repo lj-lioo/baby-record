@@ -4,7 +4,6 @@
 import { store, uid } from './store.js';
 import { assertEditable } from './role-policy.js';
 import * as core from './sync-core.js';
-import { syncStatus } from './sync.js';
 import { readThumb, writeThumb, deleteThumb, albumKey, albumId } from './thumbs.js';
 import { daysBetween } from './dates.js';
 
@@ -190,8 +189,16 @@ async function makeThumbViaImg(file, max = THUMB_MAX) {
   } finally { URL.revokeObjectURL(url); }
 }
 
+function readSyncCreds() {
+  if (store.loadError) return { enabled: false, key: '' };
+  try {
+    const m = JSON.parse(localStorage.getItem('babyrecord.sync') ?? '{}');
+    return { enabled: !!(m?.enabled && m?.key), key: typeof m?.key === 'string' ? m.key : '' };
+  } catch { return { enabled: false, key: '' }; }
+}
+
 async function getEncKey() {
-  const st = syncStatus();
+  const st = readSyncCreds();
   if (!st.enabled || !st.key) throw new Error('请先开启云同步（相册原图用同步密钥加密）');
   const { enc } = await core.deriveKeys(st.key);
   return enc;
@@ -454,7 +461,7 @@ export async function addPhotoFromFile(file, { note = '', takenAt, onLocalReady,
     onProgress?.({ phase: 'done', id });
   } catch (e) {
     uploadError = e.message || String(e);
-    console.warn('原图上传失败（元数据仍会同步）', core.keyFingerprint?.(syncStatus().key), e);
+    console.warn('原图上传失败（元数据仍会同步）', core.keyFingerprint?.(readSyncCreds().key), e);
     onProgress?.({ phase: 'error', id, error: uploadError });
   } finally {
     markUploading(id, false);

@@ -12,7 +12,7 @@ import { openCareImport } from './care-import.js';
 import { careTrend } from './care-trend.js';
 import { feedingAnalysis, renderFeedingAnalysis } from './care-analysis.js';
 import { alarmState, openAlarmBatchSheet, openAlarmSheet } from './actions.js';
-import { completeEvent, openEventDetail } from './home.js';
+import { completeEvent, openEventDetail, registerScheduledDoseHandler } from './home.js';
 import { BATH_TITLE, isBath } from '../bath.js';
 import { careSchedule, scheduleRow, bindCareSchedule, completionText } from './care-schedule.js';
 import { openBabyProfile } from './settings.js';
@@ -645,6 +645,7 @@ export function openScheduledDose(event) {
     doseName: existing?.name || (key === 'k1' ? VITAMIN_K1 : VITAMIN_AD), scheduledDose: { ...event },
   });
 }
+registerScheduledDoseHandler(openScheduledDose);
 
 function openEditor(kind, cycle, existing, onSaved, { sleepAction = '', doseName = '', scheduledDose = null } = {}) {
   if (!requireEditEvents('当前身份可以查看喂养记录')) return;

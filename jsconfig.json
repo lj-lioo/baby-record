@@ -1,0 +1,21 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "ESNext",
+    "moduleResolution": "bundler",
+    "lib": ["ES2022", "DOM"],
+    "allowJs": true,
+    "checkJs": true,
+    "noEmit": true,
+    "strict": false,
+    "strictNullChecks": true,
+    "skipLibCheck": true
+  },
+  "include": [
+    "site/js/dates.js",
+    "site/js/role-policy.js",
+    "site/js/categories.js",
+    "site/js/bath.js",
+    "site/js/sync-core.js"
+  ]
+}

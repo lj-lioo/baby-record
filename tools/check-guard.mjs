@@ -2,6 +2,7 @@ import { spawnSync } from 'node:child_process';
 import { globSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { checkDeps } from './check-deps.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const read = file => readFileSync(join(root, file), 'utf8');
@@ -64,6 +65,7 @@ try {
     throw new Error("site/sw.js 需要唯一一行 const REVISION = '';");
   }
   console.log('site/sw.js REVISION 空占位行检查通过');
+  checkDeps(root);
 } catch (error) {
   console.error('静态护栏失败', error.message);
   process.exitCode = 1;

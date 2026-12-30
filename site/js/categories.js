@@ -1,3 +1,5 @@
+// @ts-check
+/** @type {Record<string, { label: string, icon: string, cls: string }>} */
 export const CATEGORIES = {
   vaccine: { label: '疫苗', icon: '💉', cls: 'cat-vaccine' },
   paidvax: { label: '自费疫苗', icon: '💰', cls: 'cat-paidvax' },
