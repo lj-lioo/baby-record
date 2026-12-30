@@ -18,6 +18,14 @@
 - **已知缺陷**：阶段 0 的 15 项已知缺陷已全部迁入默认 `npm test`（all）的 34 个必过安全基线脚本，单独运行 `npm run test:defects` 当前报告 0 项剩余（退出 0）。后续若新增缺陷复现项，按 JSON 给出来源、当前缺陷、安全目标、复现命令和证据；修复后反转断言迁入必过回归并同步维护白名单。
 
 ## 变更日志（新在前）
+### 2026-12-30 · PR-15 云端普通日程 HTTP/MCP 与设备增量同步（默认关闭）
+- **验收状态**：独立只读盲审 PASS（含 10/10 对抗探测），已提交待 Linux CI。
+- 基于 `origin/main @ d838243`。新增 `agenda/cloud/router.mjs`，接入引导、邀请、设备与授权管理、事件、增量同步和审计撤销共 16 个设备端接口。仅对白名单 `ALLOWED_ORIGINS` 中的精确来源放行，设备端 JSON 流最多 64 KiB。身份、时间、有效期和路径目标由服务端确定。引导、邀请分别使用 `bootstrapCode`、`inviteCode`，设备与授权仅签发时返回 `token`，列表用 `devices`、`grants` 包装。
+- 新增 `agenda/cloud/agent-api.mjs`，更新 `agenda/api.mjs`、`agenda/worker.mjs`。开关要求字符串 `"true"` 且绑定独立 `AGENDA_DB`，否则设备路径返回 404，云端智能体 API 返回 503，拒绝云端同意表单。每次云端 REST/MCP 请求均复核活跃授权和空间，包括握手与工具发现。OAuth 仅传递原凭据，不采信缓存权限。撤权后下次请求直接返回 HTTP 401，其他工具业务错误通过 MCP `isError` 或 REST 对应状态码返回。旧通路沿用 `callAgenda`、可注入的 `SYNC_API_BASE` 与独立队列。
+- **踩坑与测试**：根 CI 不安装 Worker 的 OAuth 依赖，`test/cloud-agenda-api.test.mjs` 用 Node 24 模块钩子仅替代提供方，保留同意时的旧凭据并运行真实 Worker 路由与内存 SQLite 事务。旧队列查询 `pending` 也返回 202，首轮误按 200 断言，已修正测试。覆盖 A 离线后智能体直写 → B 同步改期 → 智能体读到版本 2、即时撤权、跨空间与角色隔离、旧队列隔离、竞争写与幂等、提醒与配额、游标过期及错误脱敏。已在 `tools/run-tests.mjs` 的 service 组登记。
+- **验证**：Windows Node v24.22.1 合成数据，6 个 JS/MJS 文件 `node --check`、`npm run check:guard`（68 文件、版本 1.20.0、65 预缓存、0 环）、旧 `node test/agenda.test.mjs` 1/1、`npm run test:service` 4/4（新增 API 测试 8/8）、`npm run verify` 37/37（119.56s）和 `git diff --check` 通过。另连续重跑 API 套件 10 次均通过。根目录预存未跟踪的 `package-lock.json` 哈希未变。
+- **边界**：沿用 PR-13 仓储，事件修改要求当前状态为 active，已完成或取消的事件可由管理员在版本未变时撤销对应操作。游标过期返回 `cursorExpired`，客户端重建留待后续。TypeScript 6.0.3 按 jsconfig 检查新增模块无诊断，`site/js/sync-core.js` 仍有原 4 处 BufferSource 类型报错。未改 `site/**`、原家庭同步、配置或迁移，默认开关关闭，未创建或部署生产 D1，未部署 Worker。未跑 Linux CI、真实 OAuth、远端 D1 或真机。
+
 ### 2026-12-30 · PR-14 独立云端日程身份与权限（默认关闭）
 - 基于 `origin/main @ c00a4c4`。新增 `agenda/cloud/auth.mjs`，管理员密钥经 Web Crypto HMAC 校验后才可签发引导码。引导和邀请默认 10 分钟有效，码及独立设备、智能体令牌均用 32 字节随机数，库内只存 SHA-256 摘要。绑定空间仅可引导尚无设备的活跃空间，后续设备走邀请，兑换时复核邀请人仍有管理权。
 - **接入约定**：设备和授权分别用 `authenticateDevice`、`authenticateGrant` 实时查活跃空间与主体。管理函数只接受同一 DB 返回的原始设备身份对象，并在 SQL 内复核管理员。业务拒绝抛 `DomainError`（`httpStatus`、`code`），未知数据库异常上抛。后续路由从服务端提供身份、时间和有效期，禁止请求体覆盖。仅管理员可管理设备与授权，撤销智能体保留已建日程，列表只投影公开字段及额度用量。
