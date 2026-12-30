@@ -379,7 +379,7 @@ function refresh() {
 // 只有本页实际发布成功后才换内存、缓存或通知。整库操作不能基于过期预览。
 // 普通写入默认只允许爸妈。内部同步、缓存维护、身份选择和本机铃声有明确例外。
 // 在重放增量前再核对磁盘身份，避免另一页改了身份但 storage 事件还没到。
-function commit(draft, { base = state, reason, replace, meta, remove = [], authorize = assertEditable, remoteDels } = {}) {
+function commit(draft, { base = state, reason, replace, meta, remove = [], authorize = assertEditable, remoteDels, extraWrites } = {}) {
   const { raw, next, sync } = latestDisk();
   authorize?.(state);
   if (next !== state) authorize?.(next);
@@ -421,10 +421,11 @@ function commit(draft, { base = state, reason, replace, meta, remove = [], autho
   const saved = serialize(value);
   if (storage.getItem(KEY) !== raw) {
     if (replace) throw Error('另一页已更新，请重新核对');
-    return commit(draft, { base, reason, authorize, remoteDels });
+    return commit(draft, { base, reason, authorize, remoteDels, extraWrites });
   }
-  if (meta) {
-    // 先暂停/更换同步上下文，主库最后写。两键的隔离代号不一致时，其他页面和重启都拒绝同步。
+  const extras = extraWrites ? extraWrites(value) || [] : [];
+  if (meta || remove.length || extras.length) {
+    // 先暂停/更换同步上下文或写入关联日志，主库最后写；任一步失败都按逆序回滚。
     const undo = [];
     try {
       for (const key of remove) {
@@ -432,14 +433,22 @@ function commit(draft, { base = state, reason, replace, meta, remove = [], autho
         storage.removeItem(key);
         undo.push([key, old]);
       }
-      const previous = storage.getItem(SYNC);
-      storage.setItem(SYNC, JSON.stringify(meta));
-      undo.push([SYNC, previous]);
+      if (meta) {
+        const previous = storage.getItem(SYNC);
+        storage.setItem(SYNC, JSON.stringify(meta));
+        undo.push([SYNC, previous]);
+      }
+      for (const item of extras) {
+        const previous = storage.getItem(item.key);
+        if ('expected' in item && previous !== item.expected) throw Error('另一页已更新，请重新核对');
+        storage.setItem(item.key, item.value);
+        undo.push([item.key, previous]);
+      }
       if (storage.getItem(KEY) !== raw) throw Error('另一页已更新，请重新核对');
       storage.setItem(KEY, saved);
     } catch (error) {
       for (const [key, old] of undo.reverse()) {
-        if (old == null) storage.removeItem(key);
+        if (old == null) storage.removeItem?.(key);
         else storage.setItem(key, old);
       }
       throw error;
@@ -906,6 +915,36 @@ export const store = {
   // v1.7.0：批量修改（顺延后续剂次等），只保存/刷新一次
   upsertEvents(list, removeId = null) {
     if (list.length) commit(withEventChanges(list, removeId));
+  },
+  // 智能体日程与操作日志原子提交，始终保留编辑权限校验，失败整体回滚。
+  applyAgentEvents({ upserts = [], deletes = [], authorize, extraWrites } = {}) {
+    const del = new Set(deletes);
+    let next;
+    if (upserts.length) {
+      next = withEventChanges(upserts);
+      if (del.size) {
+        next = {
+          ...next,
+          events: next.events.filter(e => !del.has(e.id)),
+          snoozes: next.snoozes.filter(s => !del.has(s.eventId)),
+        };
+      }
+    } else if (del.size) {
+      next = {
+        ...state,
+        events: state.events.filter(e => !del.has(e.id)),
+        snoozes: state.snoozes.filter(s => !del.has(s.eventId)),
+      };
+    } else {
+      throw Error('没有可提交的日程变更');
+    }
+    commit(next, {
+      authorize: data => {
+        assertEditable(data);
+        authorize?.(data);
+      },
+      extraWrites,
+    });
   },
   // v1.7.0：批量删除（把自费疫苗系列移出计划），云同步会发删除标记
   deleteEvents(ids) {

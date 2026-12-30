@@ -25,13 +25,11 @@ const suites = {
     'test/plain-file-ui.mjs', batchTest, 'test/roles-ui.mjs',
     'test/album-optimized-ui.mjs', 'test/download-ui.mjs', 'test/storage-safety-ui.mjs',
     'test/import-family-tabs-ui.mjs', 'test/role-writes-ui.mjs', 'test/schedule-safety-ui.mjs',
-    'test/sync-safety-ui.mjs', 'test/capacity-perf-ui.mjs',
+    'test/sync-safety-ui.mjs', 'test/capacity-perf-ui.mjs', 'test/agent-safety-ui.mjs',
   ],
 };
-// 已知缺陷始终独立于 all。修复后将对应断言反转并迁入必过套件，同时移除这里的编号。
-const defects = {
-  'test/known-defects/agents.mjs': ['P0-08', 'P0-09'],
-};
+// 已知缺陷始终独立于 all。阶段 0 已知缺陷已全部迁入必过回归套件。
+const defects = {};
 const suite = process.argv[2] ?? 'all';
 if (suite !== 'all' && suite !== 'defects' && !Object.hasOwn(suites, suite)) {
   console.error('用法：node tools/run-tests.mjs [unit|service|ui|all|defects]');

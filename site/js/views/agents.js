@@ -3,7 +3,7 @@ import { syncApiBase } from '../sync.js';
 import { openSheet, closeSheet, esc, toast, confirmSheet } from '../ui.js';
 import { syncStatus } from '../sync.js';
 import { isAdmin } from '../roles.js';
-import { grant, grants, undo, revoke, refreshAgents, eligible } from '../agent-owner.js';
+import { grant, grants, undo, revoke, refreshAgents, eligible, isRevokePending, pendingRevokes } from '../agent-owner.js';
 import { store } from '../store.js';
 
 function credential(g) {
@@ -28,7 +28,7 @@ function credential(g) {
       try {await navigator.clipboard.writeText(g.secret);toast('已复制');}
       catch {const el=s.querySelector('[type=password]');el.type='text';el.select();}
     };
-    s.querySelector('#backGrant').onclick=openAgents;
+    s.querySelector('#backGrant').onclick=()=>openAgents({ autoRetry: false });
   });
 }
 function createGrant(){
@@ -52,24 +52,49 @@ function createGrant(){
     };
   });
 }
-export function openAgents(){
-  if (!isAdmin() || !syncStatus().enabled) return toast('请先选择爸爸或妈妈，并开启家庭同步');
-  const all=grants().reverse();
+function renderAgentsSheet(autoRetry) {
+  const all = grants().reverse();
+  const pendingCount = all.filter(isRevokePending).length;
+  const grantLabel = g => {
+    if (isRevokePending(g)) return '本机已撤销 · 远端撤权待完成';
+    if (g.revoked) return '已撤销 · 远端撤权已完成';
+    return g.write ? '可新增和修改' : '仅查询';
+  };
   openSheet(`<h3>AI 日程管理</h3>
   <p class="small">授权保存在这台手机。打开本应用或回到前台时接收请求，前台每分钟检查一次。关闭时请求排队。清除本机数据前请先撤销授权。</p>
+  ${pendingCount ? `<div class="note small" role="alert" id="pendingRevokeBanner"><b>有 ${pendingCount} 项远端撤权待完成</b>：本机已停止接收和排队，不会再执行或重放旧请求；联网后会自动重试。远端清理完成前，已拿到授权码的旧客户端仍可能读到旧快照，请尽快联网重试。<br><button class="chip-btn" id="retryAllRevokes" type="button" style="margin-top:6px">重试远端撤权</button></div>` : ''}
   <div class="btn-row"><button class="btn" id="newGrant">添加智能体</button><button class="btn secondary" id="pullGrant">立即同步</button></div>
-  ${all.map((g,i)=>`<section class="card" data-grant="${i}"><b>${esc(g.name)} · ${g.revoked?'已撤销':g.write?'可新增和修改':'仅查询'}</b>
+  ${all.map((g,i)=>{
+    const pending = isRevokePending(g);
+    return `<section class="card" data-grant="${i}" data-revoke-state="${pending?'pending':g.revoked?'done':'active'}"><b>${esc(g.name)} · ${grantLabel(g)}</b>
     <p class="small muted">编号 ${esc(g.id.slice(0,8))} · 已执行 ${g.history.length} 次</p>
+    ${pending ? `<p class="small bad">远端撤权尚未完成，联网后会自动重试${g.revokeError ? '（' + esc(g.revokeError) + '）' : ''}。</p>` : ''}
     ${!g.revoked?'<button class="chip-btn" data-key>查看授权码</button>':''}
-    ${g.secret?`<button class="chip-btn" data-revoke>${g.revoked?'重试清理':'撤销授权'}</button>`:''}
+    ${!g.revoked?'<button class="chip-btn" data-revoke>撤销授权</button>':pending?'<button class="chip-btn" data-retry-revoke>重试远端撤权</button>':''}
     <details><summary>操作记录</summary>${g.history.map((h,j)=>`<p class="small">${new Date(h.at).toLocaleString()}<br>${h.before?'修改':'新增'} · ${esc(h.title)} · ${esc(h.date)} · ${h.after.length} 项
-    ${h.undone?'已撤销':`<button class="chip-btn" data-undo="${j}">撤销</button>`}</p>`).join('')}</details></section>`).join('')}
+    ${h.undone?'已撤销':`<button class="chip-btn" data-undo="${j}">撤销</button>`}</p>`).join('')}</details></section>`;
+  }).join('')}
   <button class="btn ghost block" id="agentClose">关闭</button>`,s=>{
+    s.dataset.kind = 'agents';
+    const isOpen = () => s.dataset.kind === 'agents' && !s.hidden;
+    const retryPending = async () => {
+      try {
+        await refreshAgents();
+        if (isOpen()) renderAgentsSheet(false);
+        toast(pendingRevokes().length ? '仍有远端撤权待完成' : '远端撤权已完成');
+      } catch (e) {
+        if (isOpen()) renderAgentsSheet(false);
+        toast(e.message);
+      }
+    };
     s.querySelector('#agentClose').onclick=closeSheet;
     s.querySelector('#newGrant').onclick=createGrant;
     s.querySelector('#pullGrant').onclick=async()=>{
-      try {await refreshAgents();openAgents();toast('已检查日程请求');} catch(e){toast(e.message);}
+      try {await refreshAgents();if (isOpen()) renderAgentsSheet(false);toast('已检查日程请求');}
+      catch(e){if (isOpen()) renderAgentsSheet(false);toast(e.message);}
     };
+    const retryAll = s.querySelector('#retryAllRevokes');
+    if (retryAll) retryAll.onclick = retryPending;
     for(const row of s.querySelectorAll('[data-grant]')){
       const id=all[row.dataset.grant].id;
       row.onclick=async e=>{
@@ -77,17 +102,38 @@ export function openAgents(){
         if(!g || !isAdmin()) return;
         const a=e.target.dataset;
         if ('key' in a && !g.revoked) return credential(g);
+        if ('retryRevoke' in a && isRevokePending(g)) {
+          try {
+            await revoke(g);
+            if (g.revokeState === 'done') toast('远端撤权已完成');
+          } catch (err) { toast(err.message); }
+          if (isOpen()) renderAgentsSheet(false);
+          return;
+        }
         if (!('undo' in a || 'revoke' in a)) return;
         const remove='revoke' in a;
         const h=all[row.dataset.grant].history[a.undo];
-        if(!await confirmSheet(remove?'停止接收该智能体的请求？已写入的日程会保留。':`撤销「${h.title}」的 ${h.after.length} 项变更？`,'确认',true)) return openAgents();
+        if(!await confirmSheet(remove?'停止接收该智能体的请求？已写入的日程会保留。':`撤销「${h.title}」的 ${h.after.length} 项变更？`,'确认',true)) {
+          if (isAdmin() && syncStatus().enabled) renderAgentsSheet(false);
+          return;
+        }
         try {
           const latest=grants().find(item=>item.id===id);
-          if(remove) await revoke(latest);
-          else {undo(latest,h.id);await refreshAgents();}
+          if(remove) {
+            await revoke(latest);
+            if (latest.revokeState === 'done') toast('远端撤权已完成');
+          } else {undo(latest,h.id);await refreshAgents();}
         } catch(err){toast(err.message);}
-        openAgents();
+        if (isAdmin() && syncStatus().enabled) renderAgentsSheet(false);
       };
     }
+    if (autoRetry && pendingCount > 0) {
+      refreshAgents()?.then(() => { if (isOpen()) renderAgentsSheet(false); })
+        .catch(() => { if (isOpen()) renderAgentsSheet(false); });
+    }
   });
+}
+export function openAgents({ autoRetry = true } = {}){
+  if (!isAdmin() || !syncStatus().enabled) return toast('请先选择爸爸或妈妈，并开启家庭同步');
+  renderAgentsSheet(autoRetry);
 }

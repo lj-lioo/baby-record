@@ -1,4 +1,5 @@
 import { openAgents } from './agents.js';
+import { pendingRevokes, refreshAgents } from '../agent-owner.js';
 // 设置：推送提醒、快捷指令名称、数据备份（导出/导入 JSON）
 import { store, uid } from '../store.js';
 import { esc, toast, trySave, confirmSheet, openSheet, closeSheet } from '../ui.js';
@@ -113,13 +114,16 @@ export function renderSettings(root) {
     return;
   }
 
+  const pendingAgentRevokes = pendingRevokes().length;
+
   root.innerHTML = `
     <header class="topbar"><h1>设置</h1></header>
     ${window.babyTheme?.controls() || ''}
 
     ${familyCard}
 
-    <button class="card settings-help-entry" id="agents" type="button">AI 日程管理　›</button>
+    <button class="card settings-help-entry" id="agents" type="button">AI 日程管理${pendingAgentRevokes ? `（${pendingAgentRevokes} 项远端撤权待完成）` : ''}　›</button>
+    ${pendingAgentRevokes ? `<p class="note small" role="alert" id="agentsPendingHint">${esc(agentsPendingText(pendingAgentRevokes))}</p>` : ''}
     <section class="card" id="babyProfileCard">
       <h2>👶 宝宝资料</h2>
       <p class="small muted" style="margin-top:0">左上角显示的名字和「已出生第几天」；修改后全家云同步可见。</p>
@@ -217,7 +221,8 @@ export function renderSettings(root) {
 
   const q = (s) => root.querySelector(s);
   q('#openSettingsHelp').onclick = () => openHelpSheet(null, q('#openSettingsHelp'));
-  q('#agents').onclick=openAgents;
+  q('#agents').onclick=()=>openAgents();
+  if (pendingAgentRevokes && syncStatus().enabled) refreshAgents()?.catch(() => {});
   refreshStatus(q('#pushStatus'));
 
   const fr = q('#familyRole');
@@ -505,6 +510,32 @@ export function openPairSheet(key) {
   });
 }
 
+function agentsPendingText(count = pendingRevokes().length) {
+  if (!count) return '';
+  return syncStatus().enabled
+    ? `有 ${count} 项远端撤权待完成，联网后会自动重试（点此查看或手动重试）`
+    : `有 ${count} 项远端撤权待完成，请先开启家庭同步并联网重试`;
+}
+function updateAgentsPendingUi() {
+  const btn = document.getElementById('agents');
+  if (!btn) return;
+  const count = pendingRevokes().length;
+  btn.textContent = `AI 日程管理${count ? `（${count} 项远端撤权待完成）` : ''}　›`;
+  let hint = document.getElementById('agentsPendingHint');
+  if (count) {
+    if (!hint) {
+      hint = document.createElement('p');
+      hint.className = 'note small';
+      hint.setAttribute('role', 'alert');
+      hint.id = 'agentsPendingHint';
+      btn.after(hint);
+    }
+    hint.textContent = agentsPendingText(count);
+  } else if (hint) {
+    hint.remove();
+  }
+}
+window.addEventListener('agent-grants-changed', updateAgentsPendingUi);
 window.addEventListener('sync-status', (e) => { const el = document.getElementById('syncState'); if (el) el.innerHTML = syncStateHtml(e.detail); });
 
 async function refreshStatus(el) {
