@@ -8,6 +8,7 @@ import { store } from '../store.js';
 import { esc, lineIcon, toast } from '../ui.js';
 import { markDone } from './paidcat.js';
 import { openPlannedSheet } from './planned.js';
+import { getMergedEvent, isCloudEvent, cloudSyncBadge } from '../agenda-merged.js';
 
 const appointment = (event) => ['vaccine', 'paidvax', 'checkup'].includes(event.category) || isK1Schedule(event);
 const byTime = (a, b) => (a.time || '99').localeCompare(b.time || '99');
@@ -60,17 +61,23 @@ export function scheduleRow(event, date, current) {
   const late = event.date < date;
   const day = cnDate(event.date, event.date.slice(0, 4) !== date.slice(0, 4));
   const original = !ordinarySchedule(event) && event.date.slice(0, 7) === date.slice(0, 7) ? Number(event.date.slice(8)) + '日' : day;
-  const status = due ? event.done ? completionText(event) : [event.time, '未完成'].filter(Boolean).join(' · ')
-    : late ? `原约${original} · 待确认` : `明天 · ${day}${event.time ? ' ' + event.time : ''}`;
+  const cloud = isCloudEvent(event);
+  const syncText = cloud ? cloudSyncBadge(event) : '';
+  const badges = cloud ? ['☁️ 云端日程', syncText, event._dupHint ? '可能与本地重复' : ''].filter(Boolean).join(' · ') : '';
+  const status = [
+    badges,
+    due ? event.done ? completionText(event) : [event.time, '未完成'].filter(Boolean).join(' · ')
+      : late ? `原约${original} · 待确认` : `明天 · ${day}${event.time ? ' ' + event.time : ''}`,
+  ].filter(Boolean).join(' · ');
   const title = esc(event.title);
   const check = `<span class="care-med-check${event.done ? ' is-filled' : ''}" aria-hidden="true">${event.done ? lineIcon('check') : ''}</span>`;
   const copy = `<span class="care-plan-copy"><strong>${title}</strong><small>${esc(status)}</small></span>`;
   const action = late ? '补记' : event.done ? '取消完成' : '完成';
-  return `<div class="care-plan${due ? (event.done ? ' is-complete' : ' is-scheduled') : late ? ' is-late' : ' is-tomorrow'}" data-plan-id="${esc(event.id)}" data-plan-version="${esc(event.updatedAt)}">
-    ${due || late ? `<button type="button" class="care-plan-main" data-plan-action="${late ? 'confirm' : 'toggle'}"
+  return `<div class="care-plan${due ? (event.done ? ' is-complete' : ' is-scheduled') : late ? ' is-late' : ' is-tomorrow'}" data-plan-id="${esc(event.id)}" data-plan-version="${esc(event.updatedAt)}"${cloud ? ' data-source="cloud"' : ''}${event._syncState ? ` data-sync-state="${esc(event._syncState)}"` : ''}>
+    ${!cloud && (due || late) ? `<button type="button" class="care-plan-main" data-plan-action="${late ? 'confirm' : 'toggle'}"
       aria-label="${action}，${title}，${esc(status)}">${check}${copy}</button>`
       : `<div class="care-plan-main"><span class="care-plan-icon">${lineIcon('cal')}</span>${copy}</div>`}
-    ${current && !event.done && (appointment(event) || !due) ? `<button type="button" class="care-link" data-plan-action="move" aria-label="改期，${title}">改期</button>` : ''}
+    ${!cloud && current && !event.done && (appointment(event) || !due) ? `<button type="button" class="care-link" data-plan-action="move" aria-label="改期，${title}">改期</button>` : ''}
   </div>`;
 }
 
@@ -108,7 +115,8 @@ export function bindCareSchedule(root, date, current, openDose) {
     button.onclick = () => {
       if (!requireEditEvents()) return;
       const row = button.closest('[data-plan-id]');
-      const event = store.getEvent(row.dataset.planId);
+      const event = getMergedEvent(row.dataset.planId);
+      if (isCloudEvent(event)) { toast('云端日程当前为只读预览'); return; }
       if (!event || String(event.updatedAt) !== row.dataset.planVersion || (current && date !== todayStr())) {
         toast('日程已更新，请重新查看'); return;
       }

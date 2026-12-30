@@ -8,6 +8,7 @@ const CACHE = 'baby-record-' + VERSION + (REVISION ? '-' + REVISION : '');
 const ASSETS = [
   './index.html', './alarm-callback.html', './manifest.json', './config.js', './css/app.css', './css/vaxplan.css', './css/care.css', './css/appearance.css', './js/theme.js',
   './js/agent-pair.js', './js/agent-owner.js', './js/agent-channel.js', './js/views/agents.js',
+  './js/cloud-agenda-rules.js', './js/cloud-agenda-store.js', './js/cloud-agenda-client.js', './js/agenda-merged.js',
   './js/app.js', './js/store.js', './js/bath.js', './js/dates.js', './js/categories.js', './js/reminders.js', './js/ics.js',
   './js/care.js', './js/care-voice.js', './js/views/care.js', './js/views/care-trend.js', './js/views/care-import.js', './js/views/care-voice.js', './js/views/care-listen.js', './js/views/freevax.js',
   './js/views/care-analysis.js', './js/views/care-schedule.js', './js/infant-growth-reference.js',

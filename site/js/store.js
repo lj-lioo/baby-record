@@ -561,7 +561,7 @@ function familyKeys() {
   const keys = [];
   for (let i = 0; i < storage.length; i++) {
     const key = storage.key(i);
-    if (/^babyrecord\.(agenda\.|alarmPending\.|alarmCallback|inviteSecret$|diaperAcknowledgment$|hide(?:Vax|Chk)Cta$)|^agenda\.(web|wait)$/.test(key)) keys.push(key);
+    if (/^babyrecord\.(agenda\.|cloudAgenda\.|alarmPending\.|alarmCallback|inviteSecret$|diaperAcknowledgment$|hide(?:Vax|Chk)Cta$)|^agenda\.(web|wait)$/.test(key)) keys.push(key);
   }
   return keys;
 }
