@@ -100,25 +100,62 @@ async function handleSync(req, env, cors) {
 
   const accepted = [];
   const conflicts = [];
+  const rejected = [];
   if (list.length) {
     const db = env.DB;
-    const cnt = await db.prepare('SELECT COUNT(*) AS n FROM records WHERE space = ?1').bind(space).first();
-    if ((cnt?.n || 0) + list.length > MAX_RECORDS) throw new HttpError(507, 'quota_exceeded', '同步空间已满');
+    const existing = new Set();
+    for (let i = 0; i < list.length; i += 50) {
+      const ids = list.slice(i, i + 50).map((c) => c.id);
+      const q = `SELECT id FROM records WHERE space = ?1 AND id IN (${ids.map((_, k) => `?${k + 2}`).join(',')})`;
+      const { results: rows } = await db.prepare(q).bind(space, ...ids).all();
+      for (const row of rows) existing.add(row.id);
+    }
+    const newCount = list.filter((c) => !existing.has(c.id)).length;
+    let remaining = newCount;
+    let nearLimit = false;
+    if (newCount > 0) {
+      const cnt = await db.prepare('SELECT COUNT(*) AS n FROM records WHERE space = ?1').bind(space).first();
+      const count = cnt?.n || 0;
+      remaining = Math.max(0, MAX_RECORDS - count);
+      nearLimit = count + Math.min(newCount, remaining) > MAX_RECORDS - MAX_CHANGES;
+    }
+    const toWrite = [];
+    for (const c of list) {
+      if (existing.has(c.id)) toWrite.push({ change: c, isNew: false });
+      else if (remaining > 0) { toWrite.push({ change: c, isNew: true }); remaining--; }
+      else rejected.push(c.id);
+    }
+    if (!toWrite.length && rejected.length) throw new HttpError(507, 'quota_exceeded', '同步空间已满');
     // 一个 batch = 一个事务：逐条「更新时间更新才覆盖」，并分配递增的 seq
     const upsert = db.prepare(`INSERT INTO records (space, id, updated_at, deleted, data, seq)
       VALUES (?1, ?2, ?3, ?4, ?5, (SELECT COALESCE(MAX(seq), 0) + 1 FROM records WHERE space = ?1))
       ON CONFLICT (space, id) DO UPDATE SET updated_at = excluded.updated_at, deleted = excluded.deleted,
         data = excluded.data, seq = excluded.seq
       WHERE excluded.updated_at > records.updated_at`);
-    const results = await db.batch(list.map((c) => upsert.bind(space, c.id, c.updatedAt, c.deleted ? 1 : 0, c.deleted ? null : c.data)));
+    // 临近上限时对新增行加原子容量守卫，避免并发请求突破 MAX_RECORDS；已有 id 不受上限阻拦。
+    const guardedUpsert = nearLimit ? db.prepare(`INSERT INTO records (space, id, updated_at, deleted, data, seq)
+      SELECT ?1, ?2, ?3, ?4, ?5, (SELECT COALESCE(MAX(seq), 0) + 1 FROM records WHERE space = ?1)
+      WHERE EXISTS (SELECT 1 FROM records WHERE space = ?1 AND id = ?2)
+         OR (SELECT COUNT(*) FROM records WHERE space = ?1) < ?6
+      ON CONFLICT (space, id) DO UPDATE SET updated_at = excluded.updated_at, deleted = excluded.deleted,
+        data = excluded.data, seq = excluded.seq
+      WHERE excluded.updated_at > records.updated_at`) : null;
+    const results = await db.batch(toWrite.map(({ change: c, isNew }) => (isNew && guardedUpsert
+      ? guardedUpsert.bind(space, c.id, c.updatedAt, c.deleted ? 1 : 0, c.deleted ? null : c.data, MAX_RECORDS)
+      : upsert.bind(space, c.id, c.updatedAt, c.deleted ? 1 : 0, c.deleted ? null : c.data))));
     const lost = [];
-    results.forEach((r, i) => { if (r.meta && r.meta.changes > 0) accepted.push(list[i].id); else lost.push(list[i].id); });
-    // 被拒绝的（服务端已有更新或相同的版本）：把服务端当前版本回给客户端
+    results.forEach((r, i) => {
+      if (r.meta && r.meta.changes > 0) accepted.push(toWrite[i].change.id);
+      else lost.push(toWrite[i].change.id);
+    });
+    // 被拒绝的（服务端已有更新/相同版本，或并发触及容量上限）：查询服务端当前版本
+    const found = new Set();
     for (let i = 0; i < lost.length; i += 50) {
       const ids = lost.slice(i, i + 50);
       const q = `SELECT id, updated_at, deleted, data, seq FROM records WHERE space = ?1 AND id IN (${ids.map((_, k) => `?${k + 2}`).join(',')})`;
       const { results: rows } = await db.prepare(q).bind(space, ...ids).all();
       for (const row of rows) {
+        found.add(row.id);
         const current = rowOut(row), sent = byId.get(row.id);
         // 相同删除或同一份密文重试不分配 seq。随机 IV 使同内容也可能有不同密文，
         // 不能断言明文不同，沿用 conflicts 返回当前记录供持钥设备解密裁决。
@@ -127,6 +164,8 @@ async function handleSync(req, env, cors) {
         else conflicts.push(current);
       }
     }
+    for (const id of lost) if (!found.has(id)) rejected.push(id);
+    if (!accepted.length && !conflicts.length && rejected.length) throw new HttpError(507, 'quota_exceeded', '同步空间已满');
   }
 
   const { results: rows } = await env.DB.prepare(
@@ -140,5 +179,7 @@ async function handleSync(req, env, cors) {
   page = page.slice(0, cut);
   let cursor = since;
   if (page.length) cursor = page[page.length - 1].seq;
-  return json({ cursor, more, accepted, conflicts, changes: page, serverTime: Date.now() }, 200, cors);
+  const out = { cursor, more, accepted, conflicts, changes: page, serverTime: Date.now() };
+  if (rejected.length) out.rejected = rejected;
+  return json(out, 200, cors);
 }

@@ -15,9 +15,18 @@
 - **测试入口**：推荐 Node 24（含 `node:sqlite`）。根目录无锁文件，用 `npm install --no-package-lock --ignore-scripts --no-audit --no-fund`，缺浏览器时运行 `npx playwright install chromium`。用 `npm test` 串行跑安全基线，或分跑 `npm run test:unit`、`npm run test:service`、`npm run test:ui`。脚本清单、排除原因和失败文件见 [运行器](../tools/run-tests.mjs) 输出。Worker 协议与批量同步用运行器提供的临时服务，勿直接连现有服务。发布后分开确认 Actions、页面版本和真机。
 
 - **静态护栏与发布**：`npm run check:guard` 只读检查 JS/MJS 语法、三处版本、SW 预缓存路径（含大小写）与修订号空占位行。`npm run verify` 先跑护栏，再跑 `npm test`。面向 main 的 PR、main 推送和手动 CI 在 verify 后单跑缺陷套件。main 的 `site/**` 推送或手动重发 main 时，发布工作流独立重跑 verify，成功才允许写入 gh-pages。清单中的图标也须随源码提交，缺失会在发布任务的图标生成步骤前被拦截。
-- **已知缺陷**：单独运行 `npm run test:defects` 复现剩余 3 项，默认 `npm test`（all）跑 32 个安全基线脚本。每条 JSON 给出来源、当前缺陷、安全目标、复现命令和证据。退出 0 仅表示清单中的缺陷均可复现。缺项、断言失败或环境异常时查对应编号和原因。修复后将该条改为验证 `expectedSafeBehavior` 的必过回归，移出缺陷目录并同步调整两份白名单。
+- **已知缺陷**：单独运行 `npm run test:defects` 复现剩余 2 项，默认 `npm test`（all）跑 33 个安全基线脚本。每条 JSON 给出来源、当前缺陷、安全目标、复现命令和证据。退出 0 仅表示清单中的缺陷均可复现。缺项、断言失败或环境异常时查对应编号和原因。修复后将该条改为验证 `expectedSafeBehavior` 的必过回归，移出缺陷目录并同步调整两份白名单。
 
 ## 变更日志（新在前）
+### 2026-12-30 · PR-09 空间上限维护能力与上传性能优化
+- 基于 `a7d83a1`。P1-06 在 `sync/worker/src/index.js` 按 50 条分片先查询当前空间已存在的 `id`（含已软删除墓碑），仅对真正新增且不存在的 `id` 计入 `MAX_RECORDS = 20000`；无新增时不执行全空间 `COUNT(*)`。临近上限（`count + newAllowed > MAX_RECORDS - MAX_CHANGES`）时对新增写入附加 `WHERE EXISTS (...) OR (SELECT COUNT(*) ...) < MAX_RECORDS` 原子守卫，防止并发请求突破上限。纯超额请求（无已存在更新/删除且无可执行新增）仍返回 HTTP 507 `quota_exceeded`；混合批次（如 19999 条时同时提交更新、删除、首个新增和第二个新增）允许更新、删除和首个新增成功，并把超额新增放入响应可选字段 `rejected`（绝不影响 P0-06 同时间戳幂等/冲突裁决与 `seq`）。`site/js/sync.js` 将 `res.rejected` 计入本轮 `excluded` / `quotaRejected`，保留未确认状态并提示「同步空间已满，有 N 条新增记录未上传（已有记录仍可修改或删除）」，其余记录与后续批次继续同步，不空转重试。
+- P1-11 在 `site/js/sync.js` 用增量构建的 `collectBatch` 取代先全量加密再 `takeBatch` 切片的做法（保留 `takeBatch` 导出兼容），按 `BATCH_COUNT = 300` / `BATCH_BYTES = 700KB` 逐条检查，达上限即停并保留至多 1 条因字节超界未入批的加密缓存 `carry`（按 `id`/`updatedAt`/`deleted`/对象引用或资料字段匹配），且 `skipped`、`failed`、`quotaRejected` 跨轮次跳过，不再重复调用 `ensureRemoteThumb` 和 `seal`。实测未上传记录序列化/加密次数（合成事件，`crypto.subtle.encrypt` 与事件载荷 `JSON.stringify`）：`n=600` 由 `900` 降至 `600`（2 轮，1.00x/条，减少 33.3%）；`n=1200` 由 `3000` 降至 `1200`（4 轮，1.00x/条，减少 60.0%）；含 80 张照片（2 张超 32KB）+ 20 生长 + 5 用药 + 10 照护 + 1 资料的按字节多批上传为 `116/116`（3 轮，1.00x/条）。
+- 顺带去抖动：`test/alarm-tag-ui.mjs:201` 原先对包含随机 base64url `token`/`nonce` 的 `callbackUrl.href` 匹配 `/k1batch|K1/`，偶发假失败；现剥离 `token` 和 `nonce` 参数后以 `decodeURIComponent` 校验非凭据部分不含 `k1batch|K1`，保持原安全断言不弱化。
+- 测试与白名单：移除已迁空的 `test/known-defects/sync.mjs`，从 `tools/run-tests.mjs` 缺陷白名单移出 `P1-06` 并注册 `test/capacity-perf-ui.mjs`（8 项：满额更新/软删除/复活/507/空间隔离、19999 混合批次乱序、P0-06 共存、并发抢占守卫、客户端混合批次提示、600/1200 O(N) 计数及双设备拉取一致、按字节照片/超限/多类型 116/116）。工作树原有未跟踪 `package-lock.json` 已移至临时目录备份，未触碰 `agent-owner.js`、`server/`、`sync/add-item.js` 或 `.github/workflows/`。
+- 踩坑：① 混合照片测试若在存有超限照片时直接 `enableSync()`，会因既有行为在 `lastError` 非空时抛错，测试改为先开启空空间再 `syncNow('manual')`；② `carry` 仅复用本轮未变对象，`ensureRemoteThumb` 成功更新照片对象时会按新引用安全重封。
+- Windows 合成验证（Node v24.22.1、Playwright 1.66.1、Chromium 161.0.8219.4）：`node --check` 5/5、`npm run check:guard` 通过（62 个脚本、三处 1.20.0、65 个预缓存文件、唯一 REVISION 占位行）、`npm run verify` **33/33 通过**（108.11s，含 `test/capacity-perf-ui.mjs` 8/8 与 `test/alarm-tag-ui.mjs`）、`npm run test:defects` **1/1 脚本、2/2 精确复现**（`P0-08`、`P0-09`，1.11s）。
+- 部署状态与回退：独立盲审 PASS，已提交 PR 待 Linux CI 验收（Worker 未部署）。未动生产数据库，未跑 Linux CI、线上站点与真机验证；仅静态站改动不影响旧 Worker，但 `P1-06` 需在后续授权发布 Worker 后才在线上生效。回退仅需撤回本批 Worker、客户端、测试与文档改动，无需迁移或清库。
+
 ### 2026-12-30 · PR-08 家庭同步冲突与失败恢复
 - 基于 `a93cf8d`。P0-06 在 `sync/worker/src/index.js` 保留原 API、D1 表与配额逻辑。同时间原密文或相同删除重传直接确认，不增加 seq。随机 IV 使相同内容也可能有不同密文，沿用 `conflicts` 返回当前记录。`site/js/sync.js` 解密后比较规范化内容，确有冲突时采用云端先保存的版本，`views/settings.js` 提示核对。兼容旧 Worker，旧客户端仍需更新才能裁决。旧同步元数据首次重拉一次，修复已误确认或跳过的历史记录。
 - P1-02 在 `site/js/store.js` 将四类硬删除时间写入主库内部 `_local.dels`，随主库回滚，隔离时丢弃，导出不携带，照护沿用软删除。新记录覆盖后清旧意图，确认的墓碑由同步元数据接管。踩坑是远端删除落盘后同步信息可能写失败，主库也须保留远端原时间。升级前没有意图的缺项仍按旧策略处理，无法还原实际删除时刻。
