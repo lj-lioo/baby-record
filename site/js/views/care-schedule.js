@@ -3,12 +3,85 @@ import { isBath } from '../bath.js';
 import { eventDoseKey, isK1Schedule } from '../care.js';
 import { addDays, cnDate, todayStr, toLocalInput } from '../dates.js';
 import { replacementHints, seriesOfSid } from '../paidvax.js';
-import { requireEditEvents } from '../roles.js';
+import { canEditEvents, requireEditEvents } from '../roles.js';
 import { store } from '../store.js';
 import { esc, lineIcon, toast } from '../ui.js';
 import { markDone } from './paidcat.js';
 import { openPlannedSheet } from './planned.js';
 import { getMergedEvent, isCloudEvent, cloudSyncBadge } from '../agenda-merged.js';
+import { enqueueCloudOp, flushCloudOutbox, isCloudAgendaEnabled, syncCloudAgenda } from '../cloud-agenda-client.js';
+import { getCloudAuth, getCloudCache, getCloudOutbox, removeOutboxItem } from '../cloud-agenda-store.js';
+
+const canWriteCloud = () => {
+  if (!isCloudAgendaEnabled() || !canEditEvents()) return false;
+  const auth = getCloudAuth();
+  return !!auth && (auth.role === 'admin' || auth.role === 'editor');
+};
+
+const isCloudServerActive = (ev) => {
+  const auth = getCloudAuth();
+  if (!auth?.spaceId) return false;
+  const raw = getCloudCache(auth.spaceId).events[ev.id];
+  return raw ? raw.status === 'active' : !ev.done;
+};
+
+async function markCloudEventDone(event) {
+  const auth = getCloudAuth();
+  if (!auth?.spaceId) { toast('未绑定云端日程设备'); return; }
+  const outboxItems = getCloudOutbox(auth.spaceId).items;
+  if (outboxItems.some((i) => i.eventId === event.id && i.status === 'sync_conflict')) {
+    toast('该日程存在同步冲突，请先刷新核对或在云端管理面板处理', 4000);
+    return;
+  }
+  if (outboxItems.some((i) => i.eventId === event.id && i.status === 'pending_sync')) {
+    toast('该日程有待同步修改，请先同步完成或在云端管理面板处理后再操作', 4000);
+    return;
+  }
+  let queued;
+  try {
+    queued = enqueueCloudOp({
+      op: 'update',
+      eventId: event.id,
+      expectedVersion: event.revision,
+      payload: {
+        title: event.title,
+        date: event.date,
+        time: event.time || '',
+        note: event.note || '',
+        reminders: Array.isArray(event.reminders) ? event.reminders : [],
+        status: 'done',
+      },
+    });
+  } catch (err) {
+    toast(err.message || '无法加入待同步队列');
+    return;
+  }
+  if (!queued.ok || !queued.item) { toast('当前状态无法修改云端日程'); return; }
+  const reqId = queued.item.requestId;
+  let flushRes;
+  try { flushRes = await flushCloudOutbox({ force: true }); }
+  catch { flushRes = { ok: false, networkError: true }; }
+  const afterItem = getCloudOutbox(auth.spaceId).items.find((i) => i.requestId === reqId);
+  if (!afterItem) {
+    await syncCloudAgenda({ force: true, flush: false }).catch(() => {});
+    toast('已完成云端日程');
+    return;
+  }
+  if (afterItem.status === 'sync_conflict') {
+    toast('云端版本已变化（同步冲突），请核对后再试', 4000);
+    return;
+  }
+  if (afterItem.status === 'sync_failed' && afterItem.terminal) {
+    try { removeOutboxItem(auth.spaceId, reqId); } catch { /* ignore */ }
+    toast(`操作被拒绝（${afterItem.errorCode || 'error'}）`, 4000);
+    return;
+  }
+  if (flushRes.unauthorized) {
+    toast('设备凭据已被撤销，同步已暂停', 4000);
+    return;
+  }
+  toast('当前离线，已完成操作已加入待同步队列（⏳ 待同步）', 3500);
+}
 
 const appointment = (event) => ['vaccine', 'paidvax', 'checkup'].includes(event.category) || isK1Schedule(event);
 const byTime = (a, b) => (a.time || '99').localeCompare(b.time || '99');
@@ -62,6 +135,7 @@ export function scheduleRow(event, date, current) {
   const day = cnDate(event.date, event.date.slice(0, 4) !== date.slice(0, 4));
   const original = !ordinarySchedule(event) && event.date.slice(0, 7) === date.slice(0, 7) ? Number(event.date.slice(8)) + '日' : day;
   const cloud = isCloudEvent(event);
+  const cloudWritable = cloud && canWriteCloud() && !event._preview && isCloudServerActive(event);
   const syncText = cloud ? cloudSyncBadge(event) : '';
   const badges = cloud ? ['☁️ 云端日程', syncText, event._dupHint ? '可能与本地重复' : ''].filter(Boolean).join(' · ') : '';
   const status = [
@@ -73,11 +147,14 @@ export function scheduleRow(event, date, current) {
   const check = `<span class="care-med-check${event.done ? ' is-filled' : ''}" aria-hidden="true">${event.done ? lineIcon('check') : ''}</span>`;
   const copy = `<span class="care-plan-copy"><strong>${title}</strong><small>${esc(status)}</small></span>`;
   const action = late ? '补记' : event.done ? '取消完成' : '完成';
-  return `<div class="care-plan${due ? (event.done ? ' is-complete' : ' is-scheduled') : late ? ' is-late' : ' is-tomorrow'}" data-plan-id="${esc(event.id)}" data-plan-version="${esc(event.updatedAt)}"${cloud ? ' data-source="cloud"' : ''}${event._syncState ? ` data-sync-state="${esc(event._syncState)}"` : ''}>
-    ${!cloud && (due || late) ? `<button type="button" class="care-plan-main" data-plan-action="${late ? 'confirm' : 'toggle'}"
+  const planVersion = cloud ? event.revision : event.updatedAt;
+  const allowToggle = (due || late) && (!cloud || (cloudWritable && !event.done));
+  const allowMove = current && !event.done && (appointment(event) || !due) && (!cloud || cloudWritable);
+  return `<div class="care-plan${due ? (event.done ? ' is-complete' : ' is-scheduled') : late ? ' is-late' : ' is-tomorrow'}" data-plan-id="${esc(event.id)}" data-plan-version="${esc(planVersion)}"${cloud ? ' data-source="cloud"' : ''}${event._syncState ? ` data-sync-state="${esc(event._syncState)}"` : ''}>
+    ${allowToggle ? `<button type="button" class="care-plan-main" data-plan-action="${late ? 'confirm' : 'toggle'}"
       aria-label="${action}，${title}，${esc(status)}">${check}${copy}</button>`
       : `<div class="care-plan-main"><span class="care-plan-icon">${lineIcon('cal')}</span>${copy}</div>`}
-    ${!cloud && current && !event.done && (appointment(event) || !due) ? `<button type="button" class="care-link" data-plan-action="move" aria-label="改期，${title}">改期</button>` : ''}
+    ${allowMove ? `<button type="button" class="care-link" data-plan-action="move" aria-label="改期，${title}">改期</button>` : ''}
   </div>`;
 }
 
@@ -116,7 +193,23 @@ export function bindCareSchedule(root, date, current, openDose) {
       if (!requireEditEvents()) return;
       const row = button.closest('[data-plan-id]');
       const event = getMergedEvent(row.dataset.planId);
-      if (isCloudEvent(event)) { toast('云端日程当前为只读预览'); return; }
+      if (isCloudEvent(event)) {
+        if (!canWriteCloud()) { toast('当前设备或身份为只读，无法修改云端日程'); return; }
+        if (event._preview) { toast('该日程尚未同步到云端，请等待同步完成后再修改'); return; }
+        if (String(event.revision) !== row.dataset.planVersion) {
+          toast('云端日程已更新，请重新查看'); return;
+        }
+        if (button.dataset.planAction === 'move') {
+          openPlannedSheet(event, { fromCare: true });
+        } else if (button.dataset.planAction === 'confirm' || button.dataset.planAction === 'toggle') {
+          if (event.done || !isCloudServerActive(event)) {
+            toast('已完成的云端日程请管理员在「云端普通日程 → 操作日志」中撤销');
+            return;
+          }
+          void markCloudEventDone(event);
+        }
+        return;
+      }
       if (!event || String(event.updatedAt) !== row.dataset.planVersion || (current && date !== todayStr())) {
         toast('日程已更新，请重新查看'); return;
       }

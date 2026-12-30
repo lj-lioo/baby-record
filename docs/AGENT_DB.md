@@ -18,6 +18,31 @@
 - **已知缺陷**：阶段 0 的 15 项已知缺陷已全部迁入默认 `npm test`（all）的 34 个必过安全基线脚本，单独运行 `npm run test:defects` 当前报告 0 项剩余（退出 0）。后续若新增缺陷复现项，按 JSON 给出来源、当前缺陷、安全目标、复现命令和证据；修复后反转断言迁入必过回归并同步维护白名单。
 
 ## 变更日志（新在前）
+### 2026-12-30 · PR-17 PWA 双向编辑路由（A1/A2/A3）、云端管理界面与阶段 2 双机 + AI E2E 闭环验收（默认关闭）
+- **状态**：二轮独立只读盲审 PASS（B-1/B-2 及 N-1～N-3 全闭），已提交待 Linux CI；未部署。**未创建或部署生产 D1**。
+- 基于 `origin/main @ 27edc33`（含 PR-12～PR-16）。本批为阶段 2（方案 C 独立云端普通日程最小闭环）收官单，`site/config.js` **继续保持** `cloudAgendaEnabled: false, cloudAgendaApi: ''` 且三处版本号保持 `1.20.0`；关闭态零 `/v1/cloud-agenda/*` 请求、零 `babyrecord.cloudAgenda.*` 存储写入、零 UI 变化、既有回归零影响。
+- **新增文件**：
+  - `site/js/views/cloud-agenda.js`（`// @ts-check`）：独立云端普通日程管理面板，含隐私与范围明文告知（与旧「AI 日程管理（手机中转）」清晰区隔）、首台管理员引导码绑定（`/v1/cloud-agenda/bootstrap`）、生成/加入第二台设备邀请码（`admin`/`editor`/`viewer`）、设备列表与独立撤销（不展示 `token_hash`）、智能体授权签发（一次性弹窗显示明文 `cag1_` 并提示复制保存，列表仅显示额度与状态）、独立撤销授权（不删已建日程）、操作日志与按版本撤销（仅 `admin`）、离线 `outbox` 队列展示与显式操作（手动重试 / 放弃单条 / 刷新服务端核对）；全部动态文本经 `esc()` 转义。
+  - `test/cloud-agenda-e2e-ui.mjs`（7 组 Playwright 隔离验收）：双浏览器上下文 + Node 24 模块钩子挂载真实 `agenda/worker.mjs` + 内存 `node:sqlite` D1，零外网。覆盖 ① 黄金闭环（C01+C02：A 引导签发并彻底关闭 `contextA` → AI 经 `/mcp` 创建 `2027-01-15 15:00 整理书架` → B 加入同步并经 `editor.js` 改为 `16:00` → AI 立即读到 `version: 2`，`babyrecord.v1` 零污染）；② A1 默认本地、勾选入云与「维生素K1」「洗澡」前后端双重拒绝；③ A2 `viewer` 设备无写入口 + 服务端直调 `403`；④ A3 明日预告/逾期原约日待确认、改期平移 `abs` 提醒及完成退出待确认；⑤ C13 断网入队显示「⏳ 待同步」、恢复联网撞 `409` 转「⚠️ 同步冲突」且保留 AI 新值 `18:00`；⑥ C06 撤销 Gemini 不影响 Dot 且保留已建日程 + C12 默认关闭态零入口/零请求/零写入。
+- **修改文件**：
+  - `site/js/views/editor.js`：A1 手动新建默认仍进 `store.upsertEvent`；仅在开关开启 + 可写设备（`admin`/`editor`）+ 当前角色可编辑 + 类别为 `other` 时显示默认未勾选的「存入云端普通日程」复选框；编辑 `_source === 'cloud'` 路由至 `enqueueCloudOp`/`flushCloudOutbox`（携带 `expectedVersion`，冲突保留输入，删除走软删除，隐藏「设为闹钟提醒」，保留 `.ics`，绝不写入 `babyrecord.v1`）；使用 `canEditRole`（`../role-policy.js`）及 `.onclick`/`.onchange` 以兼容旧 VM 测试替身。
+  - `site/js/views/planned.js`：云端事件改期路由至云端 `update` 并调用 `rebaseRemindersOnUpdate` 按 UTC 天数差平移 `abs` 提醒。
+  - `site/js/views/home.js` 与 `site/js/views/care-schedule.js`：云端 `active` 事件在可写设备/角色下支持完成/改期/编辑（服务端已完成项隐藏 `取消完成`，指引管理员在操作日志撤销），隐藏旧「设为闹钟提醒」按钮，保留 `.ics`；`viewer` 与只读角色隐藏全部写入口；首页仅在开启且已绑定时显示「☁️ 同步」按钮。
+  - `site/js/views/settings.js`：仅在 `isCloudAgendaEnabled()` 为真时显示「☁️ 云端普通日程（方案 C）」入口及待同步/冲突/失败角标（关闭态完全隐藏）。
+  - `site/js/app.js`：`initCloudAgenda()` 仅在开关开启且非 `store.loadError` 时初始化，监听 `cloud-agenda-changed` 刷新 `home`/`alarm`/`care`、`online`/`visibilitychange` 与 120s 前台轮询，与 `initSync()` 故障隔离。
+  - `site/sw.js`（`ASSETS` 追加 `'./js/views/cloud-agenda.js'`，保持 `VERSION = 'v1.20.0'` 与唯一 `const REVISION = '';`）；`jsconfig.json`（纳入 `site/js/views/cloud-agenda.js`）；`tools/run-tests.mjs`（`suites.ui` 注册 `test/cloud-agenda-e2e-ui.mjs`）。
+  - **协调者批准的测试兼容更新**：① `test/alarm-tag-ui.mjs` 在 `store` 替身补齐 `subscribe() { return () => {}; }`（未弱化任何闹钟断言）；② `test/cloud-agenda-client-ui.mjs` 仅更新第 2、4 组用例中 PR-16 过渡态假设（反映 PR-17 `app.js` 启动自动同步与 `admin` 可写卡片；第 4 组增加 `/v1/cloud-agenda/sync` 空增量路由响应），完整保留 C12 关闭态零请求/零写入、`babyrecord.v1` 零云端事件、B-1～B-4 回归与无旧闹钟按钮断言。
+- **未触碰**：`site/config.js`、`sync/**`、`server/**`、`site/js/sync.js`、`site/js/sync-core.js`、`site/js/agent-owner.js`、`site/js/agent-channel.js`、`site/js/paidvax.js`（零依赖）、`site/js/views/agents.js`、`.github/workflows/**`、`package.json` 及预存未跟踪的根 `package-lock.json`。
+- **踩坑与处理**：① 核对 `agenda/cloud/repo.mjs` 确认 `updateEvent` 强制 `status === 'active'`（已完成事件不可直接改回 `active`），因此客户端对服务端已完成云端日程隐藏 `取消完成` 并提示管理员在操作日志撤销，避免误触 `409 event_not_active`；② `requestCloudAgenda` 要求 `cdev1_` 令牌，故 `bootstrap` 与 `devices/join` 在 `cloud-agenda.js` 中直调公共 POST 且不附带 `Authorization` 头；③ `test/alarm-tag-ui.mjs` 的 VM 替身仅提供 `requireEditEvents`/`requireAlarm` 及 `.onclick` 属性，故 `editor.js`/`planned.js` 改引纯逻辑 `canEditRole` 且 `editor.js` 用 `.onclick`/`.onchange` 绑定事件，同时给替身补 `subscribe()`。
+- **一轮盲审阻断修复（B-1 / B-2 及非阻断 N-1～N-3）**：
+  - **B-1（存储型 XSS）**：`site/js/views/editor.js` 自定义提醒行 `data-id="${r.id}"` 改为 `data-id="${esc(r.id ?? '')}"`，并改用 `ev.reminders.find((x) => x.kind === 'abs' && String(x.id ?? '') === row.dataset.id) || customs[idx]` 查找，同步审计确认 `cloud-agenda.js` 其余动态插值均已转义；未改禁区 `cloud-agenda-store.js`/`repo.mjs`。
+  - **B-2（5 条确认流误关面板）**：`site/js/views/cloud-agenda.js` 新增 `canReopen()`（校验 `isCloudAgendaEnabled() && !store.loadError && location.hash.includes('settings') && (s.hidden || s.dataset.kind === 'cloud-agenda')`），替换 `await confirmSheet(...)` 之后恒为 `false` 的 `if (isOpen())`，修复断开连接、放弃 `outbox`、撤销设备、撤销授权、撤销审计 5 条流程取消或确认后误关管理面板的问题（统一调 `openCloudAgenda()` 自动刷新最新态或切回未绑定视图）。
+  - **N-1（一次性令牌弹窗清理与竞态防护）**：`showOneTimeGrantToken` 与 `showOneTimeInviteCode` 使用局部可变变量 `secret`，在 `openSheet` 的 `onClose` 回调中清零 `secret` 与 `<input>.value`；`POST devices/invite` 与 `POST grants` 异步返回后增加 `if (!isOpen()) return;`。
+  - **N-2（放弃队列按钮门禁）**：`cloud-agenda.js` 对 `[data-ca-drop-req]` 的渲染与点击处理均补齐 `canLocalEdit` / `canEditEvents()` + `admin`/`editor` 校验，与 A2 严格对齐。
+  - **N-3（冲突态防误报离线 + 在线 409 回归）**：`planned.js`、`home.js`、`care-schedule.js` 与 `editor.js` `#f-del` 均前置检查同 `eventId` 的 `sync_conflict` / `pending_sync` 队列项，提示先刷新核对或处理冲突，不再误报「当前离线」；`test/cloud-agenda-e2e-ui.mjs`（扩至 **7 组**）补齐 `B-1` 恶意 `reminders[].id` XSS 零执行不泄密、`B-2` 取消/确认撤销授权与撤销设备及放弃 `outbox` 回到面板、`N-2` 长辈角色隐藏放弃/重试按钮、`N-3` 冲突态不误报离线及在线 `editor.js` 409 保留 `#f-time` 输入回归断言。
+- **验证结果**（Windows Node v24.22.1，一轮阻断修复后复跑，合成数据 + 内存 SQLite D1）：`npm run check:guard` 通过（73 个 JS/MJS 文件 `node --check`、三处 `1.20.0`、70 个预缓存文件、唯一 `REVISION` 占位行、58 模块 / 281 条静态依赖 / 0 环）；`site/js/paidvax.js` 无导入；`npm run verify` **39/39 通过、0 失败**（140.99s，含 `cloud-agenda-client-ui.mjs` **5/5**、`cloud-agenda-e2e-ui.mjs` **7/7**、`alarm-tag-ui.mjs` 全过）；`git diff --check` 通过。
+- **未验证/遗留项**：未运行 `tsc -p jsconfig.json`（本地无 `typescript`）、Linux CI、真实 Cloudflare D1、真机 iPhone Safari/PWA 双机弱网、真实 Gemini/Dot OAuth 或线上站点。阶段 2 已完成默认关闭状态下的代码与隔离闭环；后续灰度开启、生产 D1 创建/迁移及线上部署需所有者另行授权。
+
 ### 2026-12-30 · PR-16 PWA 客户端云端日程隔离缓存、离线队列与只读合并视图（默认关闭）
 - **状态**：二轮独立只读盲审 PASS（B-1～B-4 全闭），已提交待 Linux CI。
 - 基于 `origin/main @ e09382f`（含 PR-12～PR-15）。本批为阶段 2 首个触碰 `site/**` 的 PR，严格保持 `site/config.js` 默认 `cloudAgendaEnabled: false, cloudAgendaApi: ''`；关闭态零 `/v1/cloud-agenda/*` 请求、零 `babyrecord.cloudAgenda.*` 存储写入、零 UI 变化、既有 37 项回归零影响，三处版本号保持 `1.20.0`。

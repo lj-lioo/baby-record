@@ -21,6 +21,7 @@
     "site/js/cloud-agenda-store.js",
     "site/js/cloud-agenda-client.js",
     "site/js/agenda-merged.js",
+    "site/js/views/cloud-agenda.js",
     "agenda/cloud/**/*.mjs"
   ]
 }

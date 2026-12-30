@@ -20,6 +20,79 @@ import { bindCareVoice } from './care-voice.js';
 import { eventDoseKey } from '../care.js';
 import { ordinarySchedule, inScheduleWindow } from './care-schedule.js';
 import { mergedDisplayEvents, getMergedEvent, isCloudEvent, cloudSyncBadge } from '../agenda-merged.js';
+import { enqueueCloudOp, flushCloudOutbox, isCloudAgendaEnabled, syncCloudAgenda } from '../cloud-agenda-client.js';
+import { getCloudAuth, getCloudCache, getCloudOutbox, removeOutboxItem } from '../cloud-agenda-store.js';
+
+const canWriteCloud = () => {
+  if (!isCloudAgendaEnabled() || !canEditEvents()) return false;
+  const auth = getCloudAuth();
+  return !!auth && (auth.role === 'admin' || auth.role === 'editor');
+};
+
+const isCloudServerActive = (ev) => {
+  const auth = getCloudAuth();
+  if (!auth?.spaceId) return false;
+  const raw = getCloudCache(auth.spaceId).events[ev.id];
+  return raw ? raw.status === 'active' : !ev.done;
+};
+
+async function markCloudEventDone(event) {
+  const auth = getCloudAuth();
+  if (!auth?.spaceId) { toast('未绑定云端日程设备'); return; }
+  const outboxItems = getCloudOutbox(auth.spaceId).items;
+  if (outboxItems.some((i) => i.eventId === event.id && i.status === 'sync_conflict')) {
+    toast('该日程存在同步冲突，请先刷新核对或在云端管理面板处理', 4000);
+    return;
+  }
+  if (outboxItems.some((i) => i.eventId === event.id && i.status === 'pending_sync')) {
+    toast('该日程有待同步修改，请先同步完成或在云端管理面板处理后再操作', 4000);
+    return;
+  }
+  let queued;
+  try {
+    queued = enqueueCloudOp({
+      op: 'update',
+      eventId: event.id,
+      expectedVersion: event.revision,
+      payload: {
+        title: event.title,
+        date: event.date,
+        time: event.time || '',
+        note: event.note || '',
+        reminders: Array.isArray(event.reminders) ? event.reminders : [],
+        status: 'done',
+      },
+    });
+  } catch (err) {
+    toast(err.message || '无法加入待同步队列');
+    return;
+  }
+  if (!queued.ok || !queued.item) { toast('当前状态无法修改云端日程'); return; }
+  const reqId = queued.item.requestId;
+  let flushRes;
+  try { flushRes = await flushCloudOutbox({ force: true }); }
+  catch { flushRes = { ok: false, networkError: true }; }
+  const afterItem = getCloudOutbox(auth.spaceId).items.find((i) => i.requestId === reqId);
+  if (!afterItem) {
+    await syncCloudAgenda({ force: true, flush: false }).catch(() => {});
+    toast('已完成云端日程');
+    return;
+  }
+  if (afterItem.status === 'sync_conflict') {
+    toast('云端版本已变化（同步冲突），请核对后再试', 4000);
+    return;
+  }
+  if (afterItem.status === 'sync_failed' && afterItem.terminal) {
+    try { removeOutboxItem(auth.spaceId, reqId); } catch { /* ignore */ }
+    toast(`操作被拒绝（${afterItem.errorCode || 'error'}）`, 4000);
+    return;
+  }
+  if (flushRes.unauthorized) {
+    toast('设备凭据已被撤销，同步已暂停', 4000);
+    return;
+  }
+  toast('当前离线，已完成操作已加入待同步队列（⏳ 待同步）', 3500);
+}
 
 function cloudBadges(e) {
   if (!isCloudEvent(e)) return '';
@@ -53,7 +126,13 @@ function updateBath(id, done) {
 export function completeEvent(id) {
   const e = getMergedEvent(id);
   if (!e || e.done || !requireEditEvents()) return;
-  if (isCloudEvent(e)) { toast('云端日程当前为只读预览'); return; }
+  if (isCloudEvent(e)) {
+    if (!canWriteCloud()) { toast('当前设备或身份为只读，无法修改云端日程'); return; }
+    if (e._preview) { toast('该日程尚未同步到云端，请等待同步完成后再修改'); return; }
+    if (!isCloudServerActive(e)) { toast('该云端日程已完成'); return; }
+    void markCloudEventDone(e);
+    return;
+  }
   if (isBath(e)) updateBath(id, true);
   else if (eventDoseKey(e)) {
     if (scheduledDoseHandler) scheduledDoseHandler(e);
@@ -134,9 +213,11 @@ function renderReminderCard(el) {
   const visible = ui.showAll ? items : compact;
   const urgent = items.some((e) => e.date <= today);
   el.classList.toggle('has-urgent', urgent);
+  const showCloudSync = isCloudAgendaEnabled() && !!getCloudAuth();
   el.innerHTML = `
     <div class="remind-head"><h2>近期提醒</h2>
       <button type="button" class="theme-quick" data-theme-toggle aria-label="切换日间或夜间模式">${lineIcon('moon')}${lineIcon('sun')}</button>
+      ${showCloudSync ? '<button type="button" class="care-link" id="cloudSyncBtn" aria-label="同步云端日程">☁️ 同步</button>' : ''}
       ${collapsible ? `<button type="button" class="care-link" id="showReminders" aria-expanded="${ui.showAll}">${ui.showAll ? '收起' : '查看全部 ' + items.length + ' 项'}</button>` : ''}
     </div>
     ${items.length ? `<ul class="rlist">${visible.map((e) => {
@@ -144,14 +225,26 @@ function renderReminderCard(el) {
       const past = e.date < today;
       const late = past && ordinarySchedule(e);
       const cloud = isCloudEvent(e);
+      const canDone = cloud ? (canWriteCloud() && !e._preview && !e.done && isCloudServerActive(e)) : canEditEvents();
       return `<li class="ritem lvl-${cd.level}" data-id="${esc(e.id)}"${cloud ? ' data-source="cloud"' : ''}>
         <div class="ricon" style="background:var(--${e.category}-soft)">${c.icon}</div>
         <div class="rbody"><div class="rtitle">${esc(e.title)}${cloudBadges(e)}</div>
           <div class="rmeta">${late ? '原约' : ''}${cnDate(e.date, yr(e.date))} ${weekday(e.date)}${e.time ? ' ' + esc(e.time) : ''} · ${c.label}${ui.showAll && !cloud ? nextRemText(e) + (!past ? alarmMini(e) : '') : ''}</div></div>
-        ${!cloud && canEditEvents() && (past || cd.level === 'today') ? `<button class="mini-btn" data-done="${e.id}">${past ? '已完成?' : '完成'}</button>` : ''}
+        ${canDone && (past || cd.level === 'today') ? `<button class="mini-btn" data-done="${esc(e.id)}">${past ? '已完成?' : '完成'}</button>` : ''}
         <span class="pill lvl-${cd.level}">${late ? '逾期待确认' : cd.text}</span>
       </li>`;
     }).join('')}</ul>` : '<div class="empty">近期暂无提醒</div>'}`;
+  el.querySelector('#cloudSyncBtn')?.addEventListener('click', async (ev) => {
+    const btn = ev.currentTarget;
+    btn.disabled = true;
+    try {
+      const res = await syncCloudAgenda({ force: true });
+      if (res.ok) toast(res.applied ? `已同步 ${res.applied} 条云端更新` : '云端日程已是最新');
+      else if (res.unauthorized) toast('设备凭据已被撤销，同步已暂停', 4000);
+      else toast('云端同步未完成，请检查网络', 3500);
+    } catch { toast('云端同步失败，请稍后重试'); }
+    if (btn.isConnected) btn.disabled = false;
+  });
   el.querySelector('#showReminders')?.addEventListener('click', () => {
     ui.showAll = !ui.showAll;
     renderReminderCard(el);
@@ -191,17 +284,24 @@ export function openEventDetail(e) {
     ${rep ? `<div class="evd-small">💡 ${esc(rep)}</div>` : ''}
     ${w && w.note ? `<div class="evd-small">ℹ️ ${esc(w.note)}</div>` : ''}
     ${e.note ? `<div class="evd-small">📝 ${esc(e.note)}</div>` : ''}
-    ${cloud ? `<div class="evd-small">☁️ 云端日程只读预览（当前版本暂不支持在本页修改或标记完成）。</div>` : ''}
+    ${cloud && e._syncState === 'pending_sync' ? `<div class="evd-small">⏳ 当前有未同步修改，联网后自动同步。</div>` : ''}
+    ${cloud && e._syncState === 'sync_conflict' ? `<div class="evd-small">⚠️ 检测到版本冲突，当前显示云端最新版本，请核对处理。</div>` : ''}
+    ${cloud && !canWriteCloud() ? `<div class="evd-small">☁️ 当前设备或身份为只读，无法修改云端日程。</div>` : ''}
+    ${cloud && e.done ? `<div class="evd-small">已完成（如需撤回，请管理员在「云端普通日程 → 操作日志」中撤销）。</div>` : ''}
     ${bath && !e.done ? '<div class="evd-small">到期后一直保留，勾选后的第三天再次提醒。</div>' : ''}
     ${latestBath && bath.active ? `<div class="evd-small">下次洗澡 · ${cnDate(bath.active.date)}</div>` : ''}
     <div class="btn-row" style="margin-top:14px">
       ${cloud || e.done || !canEditEvents() ? '' : '<button class="btn secondary" id="evdAlarm">⏰ 设为闹钟提醒</button>'}
-      ${!cloud && !e.done && canEditEvents() && (!bath || e.date <= todayStr()) ? '<button class="btn" id="evdDone">✅ 已完成</button>' : ''}
+      ${cloud ? '<button class="btn secondary" id="evdIcs">📅 苹果日历</button>' : ''}
+      ${cloud && canWriteCloud() && !e._preview ? '<button class="btn secondary" id="evdEdit">编辑</button>' : ''}
+      ${(cloud ? (canWriteCloud() && !e._preview && !e.done && isCloudServerActive(e)) : (!e.done && canEditEvents() && (!bath || e.date <= todayStr()))) ? '<button class="btn" id="evdDone">✅ 已完成</button>' : ''}
       ${!cloud && latestBath && canEditEvents() ? '<button class="btn secondary" id="evdUndoBath">撤销本次洗澡</button>' : ''}
       <button class="btn ghost" id="evdClose">关闭</button>
     </div></div>`, (sh) => {
     sh.querySelector('#evdClose').onclick = closeSheet;
     const d = sh.querySelector('#evdDone'), a = sh.querySelector('#evdAlarm');
+    sh.querySelector('#evdIcs')?.addEventListener('click', () => openICS(e));
+    sh.querySelector('#evdEdit')?.addEventListener('click', () => { closeSheet(); openEditor({ id: e.id }); });
     sh.querySelector('#evdUndoBath')?.addEventListener('click', () => { if (!requireEditEvents()) return; closeSheet(); updateBath(e.id, false); });
     if (d) d.onclick = () => { if (!requireEditEvents()) return; closeSheet(); completeEvent(e.id); };
     if (a) a.onclick = () => { if (!requireAlarm()) return; closeSheet(); openAlarmSheet(store.getEvent(e.id)); };
@@ -382,8 +482,9 @@ function itemCard(e, today, bday) {
     ${out === 'early' ? `<div class="iwarn">⚠️ 计划日早于最早${noun}日，请改计划日</div>` : out === 'late' ? `<div class="iwarn">⚠️ 计划日晚于最迟日期（逾期补种）</div>` : ''}
     ${w && ui.focus === e.id && w.note ? `<div class="inote">ℹ️ ${esc(w.note)}</div>` : ''}
     <div class="iactions">
-      ${!cloud && canEditEvents() && canToggle ? (e.done ? '<button class="chip-btn" data-act="undone">取消完成</button>' : '<button class="chip-btn done-btn" data-act="done">完成</button>') : ''}
-      ${!cloud && canEditEvents() && !e.done ? '<button class="chip-btn" data-act="plan">改期</button>' : ''}
+      ${cloud ? (canWriteCloud() && !e._preview && !e.done && isCloudServerActive(e) ? '<button class="chip-btn done-btn" data-act="done">完成</button>' : '')
+        : (canEditEvents() && canToggle ? (e.done ? '<button class="chip-btn" data-act="undone">取消完成</button>' : '<button class="chip-btn done-btn" data-act="done">完成</button>') : '')}
+      ${(cloud ? (canWriteCloud() && !e._preview && !e.done && isCloudServerActive(e)) : (canEditEvents() && !e.done)) ? '<button class="chip-btn" data-act="plan">改期</button>' : ''}
       <button type="button" class="chip-btn item-more" data-act="details" aria-label="更多操作" aria-expanded="${dOpen}">···</button>
     </div>
     <div class="idetails" ${dOpen ? '' : 'hidden'}>
@@ -391,7 +492,7 @@ function itemCard(e, today, bday) {
       ${details}
       <div class="iactions">
         ${!cloud && canEditEvents() && !e.done ? alarmBtn(e) : ''}
-        ${!cloud && canEditEvents() ? '<button class="chip-btn" data-act="edit">编辑</button>' : ''}
+        ${(cloud ? (canWriteCloud() && !e._preview) : canEditEvents()) ? '<button class="chip-btn" data-act="edit">编辑</button>' : ''}
         <button class="chip-btn" data-act="ics">苹果日历</button>
       </div>
     </div>
@@ -471,7 +572,17 @@ function renderMonthList(el) {
         const e = getMergedEvent(id);
         const act = b.dataset.act;
         if (act === 'details') { ui.details.has(id) ? ui.details.delete(id) : ui.details.add(id); rerender(); return; }
-        if (isCloudEvent(e) && act !== 'ics') { toast('云端日程当前为只读预览'); return; }
+        if (isCloudEvent(e)) {
+          if (act === 'ics') { openICS(e); return; }
+          if (act === 'alarm') { toast('云端日程暂不支持设为闹钟提醒'); return; }
+          if (act === 'undone') { toast('已完成的云端日程请管理员在「云端普通日程 → 操作日志」中撤销'); return; }
+          if (!canWriteCloud()) { toast('当前设备或身份为只读，无法修改云端日程'); return; }
+          if (e._preview) { toast('该日程尚未同步到云端，请等待同步完成后再修改'); return; }
+          if (act === 'edit') openEditor({ id });
+          else if (act === 'plan') openPlannedSheet(e);
+          else if (act === 'done') completeEvent(id);
+          return;
+        }
         if (act === 'edit') { if (!requireEditEvents()) return; openEditor({ id }); }
         else if (act === 'ics') openICS(e);
         else if (act === 'alarm') { if (!requireAlarm()) return; openAlarmSheet(e); }

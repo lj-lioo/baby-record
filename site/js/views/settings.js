@@ -1,4 +1,6 @@
 import { openAgents } from './agents.js';
+import { openCloudAgenda, cloudOutboxBadgeCount } from './cloud-agenda.js';
+import { isCloudAgendaEnabled } from '../cloud-agenda-client.js';
 import { pendingRevokes, refreshAgents } from '../agent-owner.js';
 // 设置：推送提醒、快捷指令名称、数据备份（导出/导入 JSON）
 import { store, uid } from '../store.js';
@@ -69,6 +71,15 @@ export function openBabyProfile({ onSaved } = {}) {
   });
 }
 
+function cloudAgendaEntryText() {
+  const b = cloudOutboxBadgeCount();
+  const parts = [];
+  if (b.pending) parts.push(`${b.pending} 待同步`);
+  if (b.conflicts) parts.push(`${b.conflicts} 冲突`);
+  if (b.failed) parts.push(`${b.failed} 失败`);
+  return `☁️ 云端普通日程（方案 C）${parts.length ? `（${parts.join(' / ')}）` : ''}　›`;
+}
+
 export function renderSettings(root) {
   const st = store.state.settings;
   const saveSettings = patch => requireDangerousSettings() && trySave(() => store.updateSettings(patch));
@@ -97,10 +108,12 @@ export function renderSettings(root) {
 
   if (!admin) {
     // 老人：只看身份说明 + 少量无害项
+    const showCloud = isCloudAgendaEnabled();
     root.innerHTML = `
       <header class="topbar"><h1>设置</h1></header>
     ${window.babyTheme?.controls() || ''}
       ${familyCard}
+      ${showCloud ? `<button class="card settings-help-entry" id="cloudAgendaEntry" type="button">${esc(cloudAgendaEntryText())}</button>` : ''}
       <section class="card">
         <h2>🔧 其他</h2>
         <div class="kv"><span>提醒页铃声</span><label><input type="checkbox" id="soundOn" ${st.sound ? 'checked' : ''}> 开启</label></div>
@@ -109,12 +122,14 @@ export function renderSettings(root) {
       ${HELP_ENTRY}`;
     const q = (s) => root.querySelector(s);
     q('#openSettingsHelp').onclick = () => openHelpSheet(null, q('#openSettingsHelp'));
+    q('#cloudAgendaEntry')?.addEventListener('click', () => openCloudAgenda());
     q('#soundOn').onchange = changeSound;
     q('#btnPickRole') && (q('#btnPickRole').onclick = () => openRolePicker({ force: true, onDone: () => renderSettings(root) }));
     return;
   }
 
   const pendingAgentRevokes = pendingRevokes().length;
+  const showCloud = isCloudAgendaEnabled();
 
   root.innerHTML = `
     <header class="topbar"><h1>设置</h1></header>
@@ -124,6 +139,7 @@ export function renderSettings(root) {
 
     <button class="card settings-help-entry" id="agents" type="button">AI 日程管理${pendingAgentRevokes ? `（${pendingAgentRevokes} 项远端撤权待完成）` : ''}　›</button>
     ${pendingAgentRevokes ? `<p class="note small" role="alert" id="agentsPendingHint">${esc(agentsPendingText(pendingAgentRevokes))}</p>` : ''}
+    ${showCloud ? `<button class="card settings-help-entry" id="cloudAgendaEntry" type="button">${esc(cloudAgendaEntryText())}</button>` : ''}
     <section class="card" id="babyProfileCard">
       <h2>👶 宝宝资料</h2>
       <p class="small muted" style="margin-top:0">左上角显示的名字和「已出生第几天」；修改后全家云同步可见。</p>
@@ -222,6 +238,7 @@ export function renderSettings(root) {
   const q = (s) => root.querySelector(s);
   q('#openSettingsHelp').onclick = () => openHelpSheet(null, q('#openSettingsHelp'));
   q('#agents').onclick=()=>openAgents();
+  q('#cloudAgendaEntry')?.addEventListener('click', () => openCloudAgenda());
   if (pendingAgentRevokes && syncStatus().enabled) refreshAgents()?.catch(() => {});
   refreshStatus(q('#pushStatus'));
 
@@ -536,6 +553,11 @@ function updateAgentsPendingUi() {
   }
 }
 window.addEventListener('agent-grants-changed', updateAgentsPendingUi);
+window.addEventListener('cloud-agenda-changed', () => {
+  if (!isCloudAgendaEnabled()) return;
+  const el = document.getElementById('cloudAgendaEntry');
+  if (el) el.textContent = cloudAgendaEntryText();
+});
 window.addEventListener('sync-status', (e) => { const el = document.getElementById('syncState'); if (el) el.innerHTML = syncStateHtml(e.detail); });
 
 async function refreshStatus(el) {
