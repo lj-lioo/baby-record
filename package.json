@@ -4,6 +4,7 @@
   "description": "",
   "main": "index.js",
   "scripts": {
+    "check:deps": "node tools/check-deps.mjs",
     "check:guard": "node tools/check-guard.mjs",
     "verify": "npm run check:guard && npm test",
     "test": "node tools/run-tests.mjs all",

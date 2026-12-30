@@ -18,8 +18,12 @@ import { replacementHints, priceBriefOfSid } from '../paidvax.js';
 import { bindCareVoice } from './care-voice.js';
 
 import { eventDoseKey } from '../care.js';
-import { openScheduledDose } from './care.js';
 import { ordinarySchedule, inScheduleWindow } from './care-schedule.js';
+
+let scheduledDoseHandler = null;
+export function registerScheduledDoseHandler(fn) {
+  scheduledDoseHandler = typeof fn === 'function' ? fn : null;
+}
 
 const ui = { month: null, selected: null, focus: null, scrollTo: null, pendOpen: true, doneOpen: false,
   dayOpen: null, showAll: false, plansOpen: false, details: new Set() };
@@ -41,7 +45,10 @@ export function completeEvent(id) {
   const e = store.getEvent(id);
   if (!e || e.done || !requireEditEvents()) return;
   if (isBath(e)) updateBath(id, true);
-  else if (eventDoseKey(e)) openScheduledDose(e);
+  else if (eventDoseKey(e)) {
+    if (scheduledDoseHandler) scheduledDoseHandler(e);
+    else import('./care.js').then((m) => m.openScheduledDose(e)).catch(() => toast('无法打开用药记录，请重试'));
+  }
   else markDone(id);
 }
 let repHints = new Map(); // v1.7.0：已计划的自费疫苗可替代的免费剂次
