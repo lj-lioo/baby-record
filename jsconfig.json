@@ -17,6 +17,10 @@
     "site/js/categories.js",
     "site/js/bath.js",
     "site/js/sync-core.js",
+    "site/js/cloud-agenda-rules.js",
+    "site/js/cloud-agenda-store.js",
+    "site/js/cloud-agenda-client.js",
+    "site/js/agenda-merged.js",
     "agenda/cloud/**/*.mjs"
   ]
 }

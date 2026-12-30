@@ -6,4 +6,7 @@ window.BABY_CONFIG = {
   syncApi: 'https://sync.jiayouzhaozhao.cn',
   // 照片服务默认 HTTPS（Cloudflare Tunnel → 极空间 8789）。本机设置可覆盖；Tunnel 未就绪前请先按 docs/photo-tunnel.md 装 connector。
   photoApi: 'https://photo.jiayouzhaozhao.cn',
+  // 方案 C 独立云端普通日程开关（默认关闭：零请求、零存储写入、零 UI 变化）。
+  cloudAgendaEnabled: false,
+  cloudAgendaApi: '',
 };

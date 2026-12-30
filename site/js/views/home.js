@@ -19,6 +19,15 @@ import { bindCareVoice } from './care-voice.js';
 
 import { eventDoseKey } from '../care.js';
 import { ordinarySchedule, inScheduleWindow } from './care-schedule.js';
+import { mergedDisplayEvents, getMergedEvent, isCloudEvent, cloudSyncBadge } from '../agenda-merged.js';
+
+function cloudBadges(e) {
+  if (!isCloudEvent(e)) return '';
+  const st = cloudSyncBadge(e);
+  return ` <span class="tag" style="background:var(--checkup)">☁️ 云端日程</span>` +
+    (st ? ` <span class="tag ${e._syncState === 'sync_conflict' || e._syncState === 'sync_failed' ? 'overdue' : 'done'}">${esc(st)}</span>` : '') +
+    (e._dupHint ? ' <span class="small muted">可能与本地重复</span>' : '');
+}
 
 let scheduledDoseHandler = null;
 export function registerScheduledDoseHandler(fn) {
@@ -42,8 +51,9 @@ function updateBath(id, done) {
 }
 
 export function completeEvent(id) {
-  const e = store.getEvent(id);
+  const e = getMergedEvent(id);
   if (!e || e.done || !requireEditEvents()) return;
+  if (isCloudEvent(e)) { toast('云端日程当前为只读预览'); return; }
   if (isBath(e)) updateBath(id, true);
   else if (eventDoseKey(e)) {
     if (scheduledDoseHandler) scheduledDoseHandler(e);
@@ -54,7 +64,7 @@ export function completeEvent(id) {
 let repHints = new Map(); // v1.7.0：已计划的自费疫苗可替代的免费剂次
 // v1.12.9：被自费替代的免费剂次在日历/小框/近期提醒/月列表里完全不显示（只在免费疫苗合集卡里显示）
 const isRep = (e) => e.category === 'vaccine' && !e.done && !!repHints.get(e.scheduleId);
-const visEvents = () => store.displayEvents().filter((e) => !isRep(e));
+const visEvents = () => mergedDisplayEvents().filter((e) => !isRep(e));
 const visOn = (d) => visEvents().filter((e) => e.date === d);
 
 export function renderHome(root) {
@@ -133,11 +143,12 @@ function renderReminderCard(el) {
       const c = CATEGORIES[e.category], cd = countdown(e.date);
       const past = e.date < today;
       const late = past && ordinarySchedule(e);
-      return `<li class="ritem lvl-${cd.level}" data-id="${e.id}">
+      const cloud = isCloudEvent(e);
+      return `<li class="ritem lvl-${cd.level}" data-id="${esc(e.id)}"${cloud ? ' data-source="cloud"' : ''}>
         <div class="ricon" style="background:var(--${e.category}-soft)">${c.icon}</div>
-        <div class="rbody"><div class="rtitle">${esc(e.title)}</div>
-          <div class="rmeta">${late ? '原约' : ''}${cnDate(e.date, yr(e.date))} ${weekday(e.date)}${e.time ? ' ' + esc(e.time) : ''} · ${c.label}${ui.showAll ? nextRemText(e) + (!past ? alarmMini(e) : '') : ''}</div></div>
-        ${canEditEvents() && (past || cd.level === 'today') ? `<button class="mini-btn" data-done="${e.id}">${past ? '已完成?' : '完成'}</button>` : ''}
+        <div class="rbody"><div class="rtitle">${esc(e.title)}${cloudBadges(e)}</div>
+          <div class="rmeta">${late ? '原约' : ''}${cnDate(e.date, yr(e.date))} ${weekday(e.date)}${e.time ? ' ' + esc(e.time) : ''} · ${c.label}${ui.showAll && !cloud ? nextRemText(e) + (!past ? alarmMini(e) : '') : ''}</div></div>
+        ${!cloud && canEditEvents() && (past || cd.level === 'today') ? `<button class="mini-btn" data-done="${e.id}">${past ? '已完成?' : '完成'}</button>` : ''}
         <span class="pill lvl-${cd.level}">${late ? '逾期待确认' : cd.text}</span>
       </li>`;
     }).join('')}</ul>` : '<div class="empty">近期暂无提醒</div>'}`;
@@ -148,7 +159,7 @@ function renderReminderCard(el) {
   el.querySelectorAll('.ritem').forEach((li) => {
     li.onclick = (ev) => {
       if (ev.target.closest('[data-done]')) return;
-      const e = store.getEvent(li.dataset.id);
+      const e = getMergedEvent(li.dataset.id);
       if (e) openEventDetail(e);
     };
   });
@@ -159,19 +170,20 @@ function renderReminderCard(el) {
 
 // v1.12.4：近期提醒点开 → 底部详情面板（完整信息 + 已完成 / 设为闹钟提醒；不放改日期）
 export function openEventDetail(e) {
-  if (eventDoseKey(e)) e = store.displayEvents().find((item) => item.id === e.id) || e;
+  const cloud = isCloudEvent(e);
+  if (!cloud && eventDoseKey(e)) e = store.displayEvents().find((item) => item.id === e.id) || e;
   const c = CATEGORIES[e.category];
   const bday = store.state.settings.babyBirthday;
-  const w = windowOf(e, bday);
+  const w = cloud ? null : windowOf(e, bday);
   const noun = e.category === 'checkup' ? '体检' : e.category === 'other' ? '' : '接种';
   const rems = (e.reminders || []).map((r) => ({ at: fireAtOf(e, r), label: reminderLabel(r) })).filter((x) => x.at != null).sort((a, b) => a.at - b.at);
   const price = e.category === 'paidvax' ? priceBriefOfSid(e.scheduleId) : '';
-  const rep = !e.done ? replacementHints(store.events()).get(e.scheduleId) : '';
-  const bath = isBath(e) ? bathPlan(store.events()) : null;
+  const rep = !cloud && !e.done ? replacementHints(store.events()).get(e.scheduleId) : '';
+  const bath = !cloud && isBath(e) ? bathPlan(store.events()) : null;
   const latestBath = e.done && e.bathDue && bath?.last?.id === e.id;
   openSheet(`<div class="ev-detail">
     <h3>${c.icon} ${esc(e.title)}</h3>
-    <div class="evd-row"><span class="tag ${c.cls}">${c.label}</span>${e.done ? ' <span class="tag done">已完成</span>' : ''}</div>
+    <div class="evd-row"><span class="tag ${c.cls}">${c.label}</span>${cloudBadges(e)}${e.done ? ' <span class="tag done">已完成</span>' : ''}</div>
     <div class="evd-row">📅 ${cnDate(e.date)} ${weekday(e.date)} ${esc(eventTime(e) || '全天')}</div>
     ${w ? `<div class="evd-row">🪟 ${noun}窗口${w.ref ? '（参考）' : ''}：${esc(winText(w))} · <b>${esc(windowStatus(e, w, todayStr()).text)}</b></div>` : ''}
     ${price ? `<div class="evd-row">💰 襄阳参考价 ${esc(price)}（以当地门诊为准）</div>` : ''}
@@ -179,12 +191,13 @@ export function openEventDetail(e) {
     ${rep ? `<div class="evd-small">💡 ${esc(rep)}</div>` : ''}
     ${w && w.note ? `<div class="evd-small">ℹ️ ${esc(w.note)}</div>` : ''}
     ${e.note ? `<div class="evd-small">📝 ${esc(e.note)}</div>` : ''}
+    ${cloud ? `<div class="evd-small">☁️ 云端日程只读预览（当前版本暂不支持在本页修改或标记完成）。</div>` : ''}
     ${bath && !e.done ? '<div class="evd-small">到期后一直保留，勾选后的第三天再次提醒。</div>' : ''}
     ${latestBath && bath.active ? `<div class="evd-small">下次洗澡 · ${cnDate(bath.active.date)}</div>` : ''}
     <div class="btn-row" style="margin-top:14px">
-      ${e.done || !canEditEvents() ? '' : '<button class="btn secondary" id="evdAlarm">⏰ 设为闹钟提醒</button>'}
-      ${!e.done && canEditEvents() && (!bath || e.date <= todayStr()) ? '<button class="btn" id="evdDone">✅ 已完成</button>' : ''}
-      ${latestBath && canEditEvents() ? '<button class="btn secondary" id="evdUndoBath">撤销本次洗澡</button>' : ''}
+      ${cloud || e.done || !canEditEvents() ? '' : '<button class="btn secondary" id="evdAlarm">⏰ 设为闹钟提醒</button>'}
+      ${!cloud && !e.done && canEditEvents() && (!bath || e.date <= todayStr()) ? '<button class="btn" id="evdDone">✅ 已完成</button>' : ''}
+      ${!cloud && latestBath && canEditEvents() ? '<button class="btn secondary" id="evdUndoBath">撤销本次洗澡</button>' : ''}
       <button class="btn ghost" id="evdClose">关闭</button>
     </div></div>`, (sh) => {
     sh.querySelector('#evdClose').onclick = closeSheet;
@@ -231,7 +244,7 @@ function renderCalendar(el) {
     const w = windowOf(e, bday);
     if (w && w.earliest !== e.date) (byEarly[w.earliest] ||= []).push(e);
   }
-  const fe = ui.focus ? store.getEvent(ui.focus) : null;
+  const fe = ui.focus ? getMergedEvent(ui.focus) : null;
   const fw = fe ? windowOf(fe, bday) : null;
   if (fe && !fw) ui.focus = null;
   const fcat = fe ? fe.category : '';
@@ -275,7 +288,7 @@ function renderCalendar(el) {
   el.querySelector('#nextM').onclick = () => shiftMonth(1);
   el.querySelector('#fbX')?.addEventListener('click', () => { ui.focus = null; rerender(); });
   el.querySelector('#dpX')?.addEventListener('click', () => { ui.dayOpen = null; ui.focus = null; rerender(); });
-  el.querySelectorAll('[data-dp]').forEach((li) => { li.onclick = () => { const e = store.getEvent(li.dataset.dp); if (e) openEventDetail(e); }; });
+  el.querySelectorAll('[data-dp]').forEach((li) => { li.onclick = () => { const e = getMergedEvent(li.dataset.dp); if (e) openEventDetail(e); }; });
   const tt = el.querySelector('#toToday');
   if (tt) tt.onclick = () => { const t = todayStr(); ui.selected = t; ui.month = t.slice(0, 7); ui.dayOpen = visOn(t).length ? t : null; rerender(); };
   el.querySelectorAll('.day').forEach((b) => {
@@ -325,7 +338,7 @@ function dayPanel(ds, evs, bday) {
     const rep = !e.done && e.category === 'vaccine' && repHints.get(e.scheduleId);
     const w = !e.done ? windowOf(e, bday) : null;
     const st = e.done ? '<span class="dp-st ok">✅已完成</span>' : rep ? '<span class="dp-st rep">✕被替代</span>' : '';
-    return `<li class="dp-row" data-dp="${e.id}"><i class="dot ${c.cls}"></i><span class="dp-t">${c.icon} ${esc(e.title)}${w ? `<small class="dp-w">🪟 ${esc(winText(w))}</small>` : ''}</span><span class="dp-time">${eventTime(e) || '全天'}</span>${st}</li>`;
+    return `<li class="dp-row" data-dp="${esc(e.id)}"${isCloudEvent(e) ? ' data-source="cloud"' : ''}><i class="dot ${c.cls}"></i><span class="dp-t">${c.icon} ${esc(e.title)}${cloudBadges(e)}${w ? `<small class="dp-w">🪟 ${esc(winText(w))}</small>` : ''}</span><span class="dp-time">${esc(eventTime(e) || '全天')}</span>${st}</li>`;
   }).join('');
   return `<div class="day-panel" id="dayPanel"><div class="dp-head"><b>${fmtD(ds)} · ${evs.length} 个事项</b><span class="dp-hint">再点该日期看详情</span><button class="fb-x" id="dpX" aria-label="关闭">✕</button></div><ul class="dp-list">${rows}</ul></div>`;
 }
@@ -348,7 +361,7 @@ function itemCard(e, today, bday) {
   const overdue = !e.done && e.date < today;
   const canToggle = !isBath(e) || (e.done ? e.bathDue && bathPlan(store.events()).last?.id === e.id : e.date <= today);
   const rems = (e.reminders || []).map((r) => ({ at: fireAtOf(e, r), label: reminderLabel(r) })).filter((x) => x.at != null).sort((a, b) => a.at - b.at);
-  const time = eventTime(e) || '全天';
+  const time = esc(eventTime(e) || '全天');
   const plan = w
     ? (w.earliest === e.date ? `📅 计划 ${fmtD(e.date)} ${time}<span class="muted">（最早可${noun || '安排'}日）</span>` : `📅 最早 ${fmtD(w.earliest)} · <b>计划 ${fmtD(e.date)} ${time}</b>`)
     : `🕒 ${time}`;
@@ -359,8 +372,9 @@ function itemCard(e, today, bday) {
     e.note ? `<div class="inote">📝 ${esc(e.note)}</div>` : '',
   ].join('');
   const dOpen = ui.details.has(e.id);
-  return `<div class="item ${c.cls} ${e.done ? 'is-done' : ''} ${overdue ? 'is-overdue' : ''} ${ui.focus === e.id ? 'is-focus' : ''}" data-id="${e.id}">
-    <div class="irow"><span style="font-size:20px">${c.icon}</span><span class="ititle">${esc(e.title)}</span>
+  const cloud = isCloudEvent(e);
+  return `<div class="item ${c.cls} ${e.done ? 'is-done' : ''} ${overdue ? 'is-overdue' : ''} ${ui.focus === e.id ? 'is-focus' : ''}" data-id="${esc(e.id)}"${cloud ? ' data-source="cloud"' : ''}>
+    <div class="irow"><span style="font-size:20px">${c.icon}</span><span class="ititle">${esc(e.title)}</span>${cloudBadges(e)}
       ${e.done ? '<span class="tag done">已完成</span>' : overdue ? '<span class="tag overdue">已过期未完成</span>' : `<span class="tag ${c.cls}">${c.label}</span>`}</div>
     <div class="iplan">${plan}</div>
     ${w ? `<button type="button" class="iwin st-${st.key}" data-act="focus">🪟 ${noun}窗口${w.ref ? '（参考）' : ''}：${esc(winText(w))} · <b>${esc(st.text)}</b></button>` : ''}
@@ -368,16 +382,16 @@ function itemCard(e, today, bday) {
     ${out === 'early' ? `<div class="iwarn">⚠️ 计划日早于最早${noun}日，请改计划日</div>` : out === 'late' ? `<div class="iwarn">⚠️ 计划日晚于最迟日期（逾期补种）</div>` : ''}
     ${w && ui.focus === e.id && w.note ? `<div class="inote">ℹ️ ${esc(w.note)}</div>` : ''}
     <div class="iactions">
-      ${canEditEvents() && canToggle ? (e.done ? '<button class="chip-btn" data-act="undone">取消完成</button>' : '<button class="chip-btn done-btn" data-act="done">完成</button>') : ''}
-      ${canEditEvents() && !e.done ? '<button class="chip-btn" data-act="plan">改期</button>' : ''}
+      ${!cloud && canEditEvents() && canToggle ? (e.done ? '<button class="chip-btn" data-act="undone">取消完成</button>' : '<button class="chip-btn done-btn" data-act="done">完成</button>') : ''}
+      ${!cloud && canEditEvents() && !e.done ? '<button class="chip-btn" data-act="plan">改期</button>' : ''}
       <button type="button" class="chip-btn item-more" data-act="details" aria-label="更多操作" aria-expanded="${dOpen}">···</button>
     </div>
     <div class="idetails" ${dOpen ? '' : 'hidden'}>
       <div class="imeta">${rems.length ? rems.map((x) => esc(x.label)).join('、') : '未设置提醒'}</div>
       ${details}
       <div class="iactions">
-        ${canEditEvents() && !e.done ? alarmBtn(e) : ''}
-        ${canEditEvents() ? '<button class="chip-btn" data-act="edit">编辑</button>' : ''}
+        ${!cloud && canEditEvents() && !e.done ? alarmBtn(e) : ''}
+        ${!cloud && canEditEvents() ? '<button class="chip-btn" data-act="edit">编辑</button>' : ''}
         <button class="chip-btn" data-act="ics">苹果日历</button>
       </div>
     </div>
@@ -454,9 +468,10 @@ function renderMonthList(el) {
     const id = card.dataset.id;
     card.querySelectorAll('[data-act]').forEach((b) => {
       b.onclick = () => {
-        const e = store.getEvent(id);
+        const e = getMergedEvent(id);
         const act = b.dataset.act;
         if (act === 'details') { ui.details.has(id) ? ui.details.delete(id) : ui.details.add(id); rerender(); return; }
+        if (isCloudEvent(e) && act !== 'ics') { toast('云端日程当前为只读预览'); return; }
         if (act === 'edit') { if (!requireEditEvents()) return; openEditor({ id }); }
         else if (act === 'ics') openICS(e);
         else if (act === 'alarm') { if (!requireAlarm()) return; openAlarmSheet(e); }

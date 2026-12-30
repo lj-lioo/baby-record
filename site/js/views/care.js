@@ -16,6 +16,7 @@ import { completeEvent, openEventDetail, registerScheduledDoseHandler } from './
 import { BATH_TITLE, isBath } from '../bath.js';
 import { careSchedule, scheduleRow, bindCareSchedule, completionText } from './care-schedule.js';
 import { openBabyProfile } from './settings.js';
+import { mergedDisplayEvents } from '../agenda-merged.js';
 
 const VITAMIN_AD = '维生素AD';
 const PROBIOTICS = '益生菌';
@@ -261,7 +262,7 @@ function faceTile({ count, remaining, last }, current) {
 
 function dailyItemsCard(records, date, onCurrentCycle, scheduleDate, thursdayPlan) {
   const doses = records.filter((record) => record.kind === 'dose' && careDay(record) === date).sort(careNewest);
-  const { events, extra, arranged, nextBath } = careSchedule(store.displayEvents(), scheduleDate, onCurrentCycle);
+  const { events, extra, arranged, nextBath } = careSchedule(mergedDisplayEvents(), scheduleDate, onCurrentCycle);
   const face = faceProgress(records, date);
   const medicine = (key, name) => {
     const plans = events.filter((e) => eventDoseKey(e) === key);
