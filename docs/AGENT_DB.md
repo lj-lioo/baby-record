@@ -18,6 +18,15 @@
 - **已知缺陷**：阶段 0 的 15 项已知缺陷已全部迁入默认 `npm test`（all）的 34 个必过安全基线脚本，单独运行 `npm run test:defects` 当前报告 0 项剩余（退出 0）。后续若新增缺陷复现项，按 JSON 给出来源、当前缺陷、安全目标、复现命令和证据；修复后反转断言迁入必过回归并同步维护白名单。
 
 ## 变更日志（新在前）
+### 2026-12-30 · PR-14 独立云端日程身份与权限（默认关闭）
+- 基于 `origin/main @ c00a4c4`。新增 `agenda/cloud/auth.mjs`，管理员密钥经 Web Crypto HMAC 校验后才可签发引导码。引导和邀请默认 10 分钟有效，码及独立设备、智能体令牌均用 32 字节随机数，库内只存 SHA-256 摘要。绑定空间仅可引导尚无设备的活跃空间，后续设备走邀请，兑换时复核邀请人仍有管理权。
+- **接入约定**：设备和授权分别用 `authenticateDevice`、`authenticateGrant` 实时查活跃空间与主体。管理函数只接受同一 DB 返回的原始设备身份对象，并在 SQL 内复核管理员。业务拒绝抛 `DomainError`（`httpStatus`、`code`），未知数据库异常上抛。后续路由从服务端提供身份、时间和有效期，禁止请求体覆盖。仅管理员可管理设备与授权，撤销智能体保留已建日程，列表只投影公开字段及额度用量。
+- **并发与回滚**：条件更新命中 0 行不会自动报错。兑换、撤销及共享在同一批次校验本次变更和共享数量，失败由末条 `audit.space_id NOT NULL` 约束回滚，防止孤立空间、部分授权和虚假审计。撤销管理员的 UPDATE 同时要求仍有另一台活跃管理员。新增 `test/cloud-agenda-auth.test.mjs`，在 `tools/run-tests.mjs` 的 service 组登记，覆盖双请求同时到达事务、审计故障回滚、伪造角色、跨空间隔离与即时撤权。
+- **配置与兼容**：`agenda/api.mjs` 仅为旧通路增加可选第三参数 `env.SYNC_API_BASE`，默认保留原 `base`。`agenda/wrangler.toml` 仅增加 `CLOUD_AGENDA_ENABLED = "false"` 和注释模板，保留原 KV 和 workers_dev，未添加 routes。开关要求字符串 `"true"` 且绑定独立 D1。未改 `agenda/worker.mjs`、`site/**`、原家庭同步和版本号，未接入云端 HTTP/MCP 路由、未创建生产库、未部署。
+- **验证**：Windows Node v24.22.1 合成数据，4 个新增或变更的 JS/MJS 文件 `node --check`、`npm run check:guard`（66 文件、三处 1.20.0、65 预缓存、0 环）、TOML 配置对照及 `npm run test:service` 3/3（新增身份测试 9/9）通过。旧通路测试归在 unit，另跑 `node test/agenda.test.mjs` 1/1 通过。
+- **全量复查**：PowerShell 合并输出时将 Node 模块警告当作错误，直接重跑 `npm run verify` 通过 36/36（113.57s，退出 0）。另用内存 SQLite 各发 32 个并发引导、邀请兑换请求，均仅 1 个成功。共享 64 条后再新增返回 429，写入计数仍为 0，外键检查通过。`git diff --check` 通过。
+- **遗留**：本机 TypeScript 6.0.3 编译器 API 按 `jsconfig.json` 检查，新增模块无诊断，排除新增模块仍有相同的 4 处 `site/js/sync-core.js` 类型报错（39、57、102、116 行的 BufferSource 兼容性），本批未改。根目录预存未跟踪的 `package-lock.json` 保持原样。未跑 Linux CI、远端 D1、真实 OAuth 或真机。独立只读盲审 PASS，已提交待 Linux CI。
+
 ### 2026-12-30 · PR-13 云端普通日程 D1 数据模型、UTC 纯领域规则与原子仓储
 - 基于 `005059e`（`v1.20.0`，阶段 1 已收官）。本批为阶段 2（方案 C 独立云端普通日程最小闭环）第 1 单，**未接入 HTTP/MCP 路由、未触碰 `site/**`、未部署**；三处版本号维持 `1.20.0`，零新增 npm 依赖，原家庭 E2EE 同步与旧 `agenda1_` 通路零改动。
 - **新增文件**：

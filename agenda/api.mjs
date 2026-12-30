@@ -15,7 +15,7 @@ const tools=[
   tool('status','Check whether the authorizing phone has applied a request.',{requestId})
 ];
 const json=(body,status=200)=>Response.json(body,{status,headers:{'Cache-Control':'no-store'}});
-export async function api(req,secret){
+export async function api(req,secret,env){
   if (!validToken(secret)) return json({error:'unauthorized'},401);
   const {pathname,origin}=new URL(req.url);
   if (req.headers.has('Origin') && req.headers.get('Origin')!==origin) return json({error:'origin'},403);
@@ -43,7 +43,7 @@ export async function api(req,secret){
   const action=mcp?body.params?.name:pathname.split('/').at(-1);
   if(!tools.some(t=>t.name===action)) return mcp?fail(-32602,'Unknown tool'):json({error:'unknown action'},404);
   try {
-    const result=await callAgenda(base,secret,{...(mcp?body.params?.arguments:body),action});
+    const result=await callAgenda(env?.SYNC_API_BASE || base,secret,{...(mcp?body.params?.arguments:body),action});
     return mcp?reply({content:[{type:'text',text:JSON.stringify(result)}]}):json(result,result.status==='pending'?202:200);
   }catch(e){
     return mcp?reply({isError:true,content:[{type:'text',text:e.message}]}):json({error:e.message},400);

@@ -5,3 +5,13 @@ compatibility_flags = ["nodejs_compat"]
 workers_dev = true
 [[kv_namespaces]]
 binding = "OAUTH_KV"
+
+[vars]
+CLOUD_AGENDA_ENABLED = "false"
+
+# 仅作绑定模板。管理员密钥使用 Worker Secret，不能放入 [vars]。
+# wrangler secret put CLOUD_AGENDA_ADMIN_SECRET
+# [[d1_databases]]
+# binding = "AGENDA_DB"
+# database_name = "<独立云端日程库名>"
+# database_id = "<独立云端日程库 ID>"
