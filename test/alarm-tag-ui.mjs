@@ -15,6 +15,7 @@ class TestDate extends Date {
 }
 const store = {
   state: { settings: {}, events: [], snoozes: [] },
+  subscribe() { return () => {}; },
   getEvent(id) { return events.get(id); },
   upsertEvent(ev) {
     const copy = { ...ev };

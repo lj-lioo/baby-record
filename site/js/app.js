@@ -12,6 +12,7 @@ import { showAlarm, closeAlarm, checkDueAlarms, alarmShowing } from './views/ala
 import { syncReminders, refreshOnLaunch } from './push.js';
 import { unlockAudio } from './sound.js';
 import { initSync, syncAvailable, takePendingPairKey } from './sync.js';
+import { isCloudAgendaEnabled, syncCloudAgenda } from './cloud-agenda-client.js';
 import { openPairSheet } from './views/settings.js';
 import { applyInviteFromParams, hasRole, openRolePicker, roleLabel } from './roles.js';
 
@@ -145,7 +146,27 @@ if ('serviceWorker' in navigator) {
   });
 }
 
+function initCloudAgenda() {
+  if (!isCloudAgendaEnabled() || store.loadError) return;
+  try {
+    window.addEventListener('cloud-agenda-changed', () => {
+      if (store.loadError) return;
+      const p = parseHash().path;
+      if (p === 'home' || p === 'alarm' || p === 'care') render();
+    });
+    const safeSync = () => {
+      if (store.loadError || !isCloudAgendaEnabled()) return;
+      syncCloudAgenda().catch(() => {});
+    };
+    window.addEventListener('online', safeSync);
+    document.addEventListener('visibilitychange', () => { if (!document.hidden) safeSync(); });
+    setInterval(() => { if (!document.hidden) safeSync(); }, 120_000);
+    safeSync();
+  } catch { /* 云端日程故障与原家庭同步严格隔离 */ }
+}
+
 initSync(); // 仅当 config.js 配置了 syncApi 时启用
+initCloudAgenda(); // 仅当 config.js 显式开启 cloudAgendaEnabled 时启用
 if (!store.loadError) initAgents();
 if (!store.loadError) listenForAlarmCallbacks((attempt, safeOutput) => {
   if (attempt.batch) {

@@ -223,14 +223,19 @@ test('双域隔离、A3 展示窗口、重复提示、只读保护与原家庭�
   t.after(() => ctx.close());
 
   await page.locator('#remindCard').waitFor();
+  // PR-17 启动时 app.js 的 initCloudAgenda() 会自动触发一次增量同步，等待 4 条事件落盘（避免与在途请求竞争）。
+  await page.waitForFunction(async (spaceId) => {
+    const cStore = await import('/js/cloud-agenda-store.js');
+    return Object.keys(cStore.getCloudCache(spaceId).events).length === 4;
+  }, cloud.auth.spaceId);
   const syncRes = await page.evaluate(async () => {
     const client = await import('/js/cloud-agenda-client.js');
     return client.syncCloudAgenda({ force: true });
   });
   assert.equal(syncRes.ok, true);
-  assert.equal(syncRes.applied, 4);
+  assert.equal(syncRes.applied, 0);
 
-  // 重新渲染首页并核对近期提醒、A3 逾期原约日、明日预告、重复提示及只读保护
+  // 重新渲染首页并核对近期提醒、A3 逾期原约日、明日预告、重复提示及 PR-17 可写/无旧闹钟
   await page.evaluate(() => window.dispatchEvent(new CustomEvent('rerender')));
   const remindText = await page.locator('#remindCard').innerText();
   assert.match(remindText, /寄快递/);
@@ -241,21 +246,23 @@ test('双域隔离、A3 展示窗口、重复提示、只读保护与原家庭�
   assert.match(remindText, /☁️ 云端日程/);
   assert.match(remindText, /可能与本地重复/);
 
-  // 确认云端提醒项没有「完成」按钮，点击详情为只读预览且无写按钮
-  assert.equal(await page.locator(`#remindCard [data-id="${idToday}"] [data-done]`).count(), 0);
+  // PR-17：admin 设备支持完成/编辑/改期，但仍隐藏旧「设为闹钟提醒」按钮
+  assert.equal(await page.locator(`#remindCard [data-id="${idToday}"] [data-done]`).count(), 1);
   await page.locator(`#remindCard [data-id="${idToday}"]`).click();
   await page.locator('#sheet .ev-detail').waitFor();
   const detailText = await page.locator('#sheet .ev-detail').innerText();
   assert.match(detailText, /☁️ 云端日程/);
-  assert.match(detailText, /只读预览/);
-  assert.equal(await page.locator('#evdDone').count(), 0);
+  assert.equal(await page.locator('#evdDone').count(), 1);
+  assert.equal(await page.locator('#evdEdit').count(), 1);
   assert.equal(await page.locator('#evdAlarm').count(), 0);
+  assert.equal(await page.locator('#evdIcs').count(), 1);
   await page.locator('#evdClose').click();
 
-  // 月列表核对只读保护：隐藏完成/改期/编辑/闹钟按钮
+  // 月列表核对 PR-17 按钮策略：admin 可完成/改期/编辑，无旧闹钟按钮
   const card = page.locator(`#dayCard .item[data-id="${idToday}"]`);
   assert.match(await card.innerText(), /☁️ 云端日程/);
-  assert.equal(await card.locator('[data-act="done"], [data-act="plan"], [data-act="edit"], [data-act="alarm"]').count(), 0);
+  assert.equal(await card.locator('[data-act="done"], [data-act="plan"], [data-act="edit"]').count(), 3);
+  assert.equal(await card.locator('[data-act="alarm"]').count(), 0);
 
   // 点日历今日查看当天简介小框
   await page.locator(`.day[data-date="${TODAY}"]`).click();
@@ -263,13 +270,7 @@ test('双域隔离、A3 展示窗口、重复提示、只读保护与原家庭�
   assert.match(dpText, /整理书架/);
   assert.match(dpText, /☁️ 云端日程/);
 
-  // 编程式误调 completeEvent(cloudId) 绝不写入 babyrecord.v1
-  await page.evaluate(async (id) => {
-    const home = await import('/js/views/home.js');
-    home.completeEvent(id);
-  }, idToday);
-
-  // 切换照护页核对今日事项与已安排（明日预告 + 逾期原约日）
+  // 切换照护页核对今日事项与已安排（明日预告 + 逾期原约日）及 PR-17 写按钮
   await page.goto(BASE + '/#/care');
   await page.locator('.care-medicine').waitFor();
   const careText = await page.locator('.care-medicine').innerText();
@@ -278,8 +279,20 @@ test('双域隔离、A3 展示窗口、重复提示、只读保护与原家庭�
   assert.match(careText, /寄快递/);
   assert.match(careText, /原约12月29日 · 待确认/);
   assert.match(careText, /☁️ 云端日程/);
-  assert.equal(await page.locator(`[data-plan-id="${idToday}"][data-source="cloud"] [data-plan-action]`).count(), 0);
-  assert.equal(await page.locator(`[data-plan-id="${idOverdue}"][data-source="cloud"] [data-plan-action]`).count(), 0);
+  assert.equal(await page.locator(`[data-plan-id="${idToday}"][data-source="cloud"] [data-plan-action="toggle"]`).count(), 1);
+  assert.equal(await page.locator(`[data-plan-id="${idOverdue}"][data-source="cloud"] [data-plan-action="confirm"]`).count(), 1);
+  assert.equal(await page.locator(`[data-plan-id="${idOverdue}"][data-source="cloud"] [data-plan-action="move"]`).count(), 1);
+
+  // 编程式调用 completeEvent(cloudId) 绝不写入 babyrecord.v1
+  await page.evaluate(async (id) => {
+    const home = await import('/js/views/home.js');
+    home.completeEvent(id);
+  }, idToday);
+  await page.waitForFunction(async (id) => {
+    const cStore = await import('/js/cloud-agenda-store.js');
+    const auth = cStore.getCloudAuth();
+    return auth && cStore.getCloudCache(auth.spaceId).events[id]?.status === 'done';
+  }, idToday);
 
   // 断言 babyrecord.v1 仍只含 1 条本地事件、0 条云端事件
   const v1Events = await page.evaluate(() => JSON.parse(localStorage.getItem('babyrecord.v1')).events);
@@ -565,6 +578,18 @@ test('损坏/配额保护（QuotaExceededError 不破坏旧缓存与 cursor）�
       'babyrecord.v1': { events: [], photos: [], growth: [], meds: [], care: [], snoozes: [], fired: {}, settings: { memberRole: '爸爸' } },
       'babyrecord.cloudAgenda.auth': auth,
       [`babyrecord.cloudAgenda.cache.${spaceId}`]: seedCache,
+    },
+    routeHandler: async (route, req, url) => {
+      // PR-17 启动时 app.js 的 initCloudAgenda() 会自动请求 /v1/cloud-agenda/sync；返回空增量保持测试种子缓存稳定。
+      if (url.pathname === '/v1/cloud-agenda/sync') {
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({ cursor: 5, more: false, cursorExpired: false, changes: [], serverTime: NOW }),
+        });
+        return true;
+      }
+      return false;
     },
   });
   t.after(() => ctx.close());
