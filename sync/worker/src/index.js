@@ -3,7 +3,7 @@
 //   请求 { since: <游标>, changes: [{ id, updatedAt, deleted, data }] }
 //   响应 { cursor, more, accepted: [id], conflicts: [记录], changes: [记录] }
 // - token 由客户端从同步密钥派生（HKDF），服务端只保存 sha256(token) 作为空间 id；
-// - data 是客户端加密后的密文（AES-GCM），服务端只看 id / updatedAt / deleted 做合并；
+// - data 是客户端加密后的密文（AES-GCM），相同版本只识别原样重传，重新加密的内容由客户端核对；
 // - 合并规则：同一 id 取 updatedAt 更大者（最后写入者胜）；删除用 tombstone（deleted=1）保留，以便同步到其他设备。
 
 const MAX_BODY = 1024 * 1024;       // 单次请求最大 1MB
@@ -118,7 +118,14 @@ async function handleSync(req, env, cors) {
       const ids = lost.slice(i, i + 50);
       const q = `SELECT id, updated_at, deleted, data, seq FROM records WHERE space = ?1 AND id IN (${ids.map((_, k) => `?${k + 2}`).join(',')})`;
       const { results: rows } = await db.prepare(q).bind(space, ...ids).all();
-      conflicts.push(...rows.map(rowOut));
+      for (const row of rows) {
+        const current = rowOut(row), sent = byId.get(row.id);
+        // 相同删除或同一份密文重试不分配 seq。随机 IV 使同内容也可能有不同密文，
+        // 不能断言明文不同，沿用 conflicts 返回当前记录供持钥设备解密裁决。
+        if (sent.updatedAt === current.updatedAt && !!sent.deleted === current.deleted &&
+            (current.deleted || sent.data === current.data)) accepted.push(row.id);
+        else conflicts.push(current);
+      }
     }
   }
 

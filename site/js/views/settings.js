@@ -405,9 +405,10 @@ function fmtTime(t) {
   return `${d.getMonth() + 1}月${d.getDate()}日 ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
 }
 function syncStateHtml(s = syncStatus()) {
-  if (!s.enabled) return '<span class="muted">未开启</span>';
   if (s.running) return '同步中…';
-  if (s.lastError) return `<span class="bad">同步失败：${esc(s.lastError)}</span>`;
+  if (s.lastError) return `<span class="bad">${s.failedCount ? '' : '同步失败：'}${esc(s.lastError)}</span>`;
+  if (!s.enabled) return '<span class="muted">未开启</span>';
+  if (s.conflictCount) return `<span class="bad">${esc(String(s.conflictCount))} 条记录同时修改，已采用云端先保存的版本，请核对</span>`;
   return `<span class="ok">已开启</span> · 上次同步 ${esc(fmtTime(s.lastSyncAt))}`;
 }
 function syncCardHtml() {
@@ -437,7 +438,10 @@ function bindSyncCard(root) {
   const run = async (btn, fn, okMsg) => {
     if (!requireDangerousSettings()) return;
     btn.disabled = true;
-    try { await fn(); if (okMsg) toast(okMsg); } catch (e) { toast(e.name === 'Error' ? e.message : '本机保存失败，请检查存储空间后重试', 4000); }
+    try {
+      await fn();
+      if (okMsg) toast(syncStatus().conflictCount ? '发现同时修改，已采用云端版本，请核对' : okMsg);
+    } catch (e) { toast(e.name === 'Error' ? e.message : '本机保存失败，请检查存储空间后重试', 4000); }
     btn.disabled = false;
     renderSettings(root);
   };

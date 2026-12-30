@@ -1,91 +1,10 @@
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
-import { event, knownDefects, now, paired, syncNow } from '../support/defect-lab.mjs';
+import { event, knownDefects } from '../support/defect-lab.mjs';
 
 // reproCommand: node test/known-defects/sync.mjs
 const defect = knownDefects(import.meta.url);
 const rid = 'ev:' + event.id;
-
-// 用新设备从对应家庭读取并解密，独立于写入设备的内存、游标和已确认版本。
-async function readFromEmpty(device, key) {
-  const reader = await device();
-  return reader.evaluate(async key => {
-    await sync.enableSync(key);
-    return store.getEvent(fixture.id);
-  }, key);
-}
-
-// P0-06 · applyRemote 把同版本冲突当成已确认，应收敛或显式提示。
-await defect({
-  id: 'P0-06',
-  source: 'site/js/sync.js applyRemote / syncNow → sync/worker/src/index.js handleSync',
-  currentDefect: '同 ID、同 updatedAt 的两个标题收到冲突后仍报告成功，后续不再上传，内容分叉。',
-  expectedSafeBehavior: '识别同版本内容差异并解决或显式报告冲突，不静默确认。',
-}, async ({ device, requests }) => {
-  const a = await device(), b = await device();
-  const key = await a.evaluate(async () => {
-    store.upsertEvent({ ...fixture, title: '标题 A' });
-    return (await sync.enableSync()).key;
-  });
-  // 两台设备已绑定同一家庭，B 离线编辑后重连，仍需观察原来的同版本冲突。
-  await b.evaluate(async key => {
-    localStorage.setItem('babyrecord.sync', JSON.stringify({ key, enabled: false }));
-    store.upsertEvent({ ...fixture, title: '标题 B' });
-    await sync.enableSync(key);
-  }, key);
-  const conflict = requests.at(-1);
-  assert.equal(conflict.changes[0].id, rid);
-  assert.equal(conflict.changes[0].updatedAt, now);
-  assert.equal(conflict.response.conflicts[0].id, rid);
-  assert.equal(conflict.response.conflicts[0].updatedAt, now);
-  assert.deepEqual(await b.evaluate(id => [meta().acked[id], sync.syncStatus().lastError], rid), [now, '']);
-  const start = requests.length;
-  for (const delta of [1000, 86400000]) {
-    await b.clock.setFixedTime(now + delta);
-    await syncNow(b);
-  }
-  const uploads = requests.slice(start).map(r => r.changes.length);
-  assert.deepEqual(uploads, [0, 0]);
-  assert.deepEqual(await b.evaluate(() => syncErrors), []);
-  assert.equal(await b.locator('#toast').isVisible(), false);
-  const local = await b.evaluate(() => disk().events[0].title);
-  const remote = (await readFromEmpty(device, key)).title;
-  assert.deepEqual([local, remote], ['标题 B', '标题 A']);
-  return { local, remote, uploads, conflicts: conflict.response.conflicts.length };
-});
-
-// P1-02 · collectChanges 恢复联网才给离线删除定时，应保留删除发生时的版本依据。
-await defect({
-  id: 'P1-02',
-  source: 'site/js/store.js deleteEvent → site/js/sync.js collectChanges → sync/worker/src/index.js handleSync',
-  currentDefect: '离线删除直到重连才生成时间戳，覆盖期间另一设备已同步的较新修改。',
-  expectedSafeBehavior: '删除时保留操作版本，旧删除不能静默覆盖后续修改。',
-}, async ({ device, db, requests }) => {
-  const [a, b] = await paired(device);
-  const row = () => db.prepare('SELECT updated_at, deleted FROM records WHERE id=?').get(rid);
-  const deleteAt = now + 1000, editAt = now + 2000, reconnectAt = now + 3000;
-  await a.context().setOffline(true);
-  await a.clock.setFixedTime(deleteAt);
-  const offline = await a.evaluate(id => {
-    store.deleteEvent(fixture.id);
-    return [navigator.onLine, disk().events.length, Object.hasOwn(meta().dels, id)];
-  }, rid);
-  assert.deepEqual(offline, [false, 0, false]);
-  await b.clock.setFixedTime(editAt);
-  await b.evaluate(() => store.upsertEvent({ ...store.getEvent(fixture.id), title: '另一设备新标题' }));
-  await syncNow(b);
-  assert.deepEqual({ ...row() }, { updated_at: editAt, deleted: 0 });
-  await a.clock.setFixedTime(reconnectAt);
-  await a.context().setOffline(false);
-  await syncNow(a);
-  const tombstone = requests.at(-1).changes.find(c => c.id === rid);
-  assert.equal(tombstone.deleted, true);
-  assert.equal(tombstone.updatedAt, reconnectAt);
-  assert.deepEqual({ ...row() }, { updated_at: reconnectAt, deleted: 1 });
-  await syncNow(b);
-  assert.equal(await b.evaluate(() => store.events().length), 0);
-  return { deleteAt, editAt, tombstoneAt: tombstone.updatedAt, deleted: row().deleted };
-});
 
 // P1-06 · handleSync 将更新、删除也计作新增，满额应允许操作原记录。
 await defect({

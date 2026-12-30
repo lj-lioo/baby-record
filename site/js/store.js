@@ -343,8 +343,9 @@ function latestDisk() {
   try {
     const raw = storage.getItem(KEY);
     const next = raw === lastRaw ? state : fromDisk(raw);
-    changedFamily = scopeOf(state) !== scopeOf(next) || scopeOf(state) !== (readSync().localScope || '');
-    if (!changedFamily) return { raw, next };
+    const sync = readSync();
+    changedFamily = scopeOf(state) !== scopeOf(next) || scopeOf(state) !== (sync.localScope || '');
+    if (!changedFamily) return { raw, next, sync };
   } catch { /* 不回写损坏的原文 */ }
   loadStatus = 'protected';
   if (changedFamily) {
@@ -378,8 +379,8 @@ function refresh() {
 // 只有本页实际发布成功后才换内存、缓存或通知。整库操作不能基于过期预览。
 // 普通写入默认只允许爸妈。内部同步、缓存维护、身份选择和本机铃声有明确例外。
 // 在重放增量前再核对磁盘身份，避免另一页改了身份但 storage 事件还没到。
-function commit(draft, { base = state, reason, replace, meta, remove = [], authorize = assertEditable } = {}) {
-  const { raw, next } = latestDisk();
+function commit(draft, { base = state, reason, replace, meta, remove = [], authorize = assertEditable, remoteDels } = {}) {
+  const { raw, next, sync } = latestDisk();
   authorize?.(state);
   if (next !== state) authorize?.(next);
   if (replace && next !== base) throw Error('另一页已更新，请重新核对');
@@ -387,6 +388,27 @@ function commit(draft, { base = state, reason, replace, meta, remove = [], autho
   const value = { ...result, _local: {
     rev: uid(), parent: revision(next), scope: meta?.localScope ?? scopeOf(next),
   } };
+  // 与主库同一次写入，失败不留下删除意图。只取当前家庭的内部信息，绝不导入备份里的 _local。
+  if (reason !== 'isolate' && sync.key) {
+    const dels = { ...next._local?.dels };
+    // 已由同步元数据接管的墓碑不在主库长期重复保存。
+    for (const [rid, at] of Object.entries(dels)) {
+      if (sync.dels?.[rid] >= at && sync.acked?.[rid] === sync.dels[rid]) delete dels[rid];
+    }
+    for (const [key, prefix] of Object.entries(prefixes)) {
+      if (result[key] === next[key]) continue;
+      const present = new Set(result[key].map(r => r.id));
+      for (const id of present) delete dels[prefix + id];
+      for (const old of next[key]) {
+        if (present.has(old.id)) continue;
+        const rid = prefix + old.id;
+        // 远端删除落盘后即使同步元数据写失败，也不能在重试时生成更晚的墓碑。
+        dels[rid] = remoteDels?.[rid] || (reason === 'repair' && state._local?.dels?.[rid]) ||
+          Math.max(Date.now(), old.updatedAt + 1);
+      }
+    }
+    if (Object.keys(dels).length) value._local.dels = dels;
+  }
   // 在跨页增量合并后核对最终提醒，覆盖手动、联动用药、同步和合并导入。整库隔离不沿用旧家庭。
   if (reason !== 'isolate' && result.snoozes.length && result.events !== next.events) {
     const before = new Map(next.events.map(e => [e.id, e]));
@@ -399,7 +421,7 @@ function commit(draft, { base = state, reason, replace, meta, remove = [], autho
   const saved = serialize(value);
   if (storage.getItem(KEY) !== raw) {
     if (replace) throw Error('另一页已更新，请重新核对');
-    return commit(draft, { base, reason, authorize });
+    return commit(draft, { base, reason, authorize, remoteDels });
   }
   if (meta) {
     // 先暂停/更换同步上下文，主库最后写。两键的隔离代号不一致时，其他页面和重启都拒绝同步。
@@ -467,11 +489,16 @@ function editorCheck(id, snapshot) {
   };
 }
 
+// 同一毫秒删除后重建也必须有新版本，不能被上次确认的时间戳跳过。
+function nextTime(prefix, id, old) {
+  return Math.max(Date.now(), (old?.updatedAt || state._local?.dels?.[prefix + id] || 0) + 1);
+}
+
 function withEventChanges(list, removeId = null) {
   const events = state.events.filter((e) => e.id !== removeId);
   for (const ev of list) {
     const i = events.findIndex((x) => x.id === ev.id);
-    const updatedAt = Math.max(Date.now(), (events[i]?.updatedAt || 0) + 1);
+    const updatedAt = nextTime(EVENT_PREFIX, ev.id, events[i]);
     const completedAt = ev.done ? (events[i]?.done ? events[i].completedAt : Date.now()) : undefined;
     const e = normalizeEvent(fillWindow({ ...keepEventType(ev, events[i]), completedAt, updatedAt }, bdayNow()));
     if (i >= 0) events[i] = e; else events.push(e);
@@ -493,11 +520,13 @@ export function uid() {
   return Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
 }
 
-function mergeCare(current, incoming) {
+function mergeCare(current, incoming, serverWinsTie = false) {
   const byId = new Map(current.map((record) => [record.id, record]));
   for (const input of incoming) {
     const record = normalizeCare(input);
-    if (record && record.updatedAt > (byId.get(record.id)?.updatedAt || 0)) byId.set(record.id, record);
+    if (!record) continue;
+    const previous = byId.get(record.id)?.updatedAt || 0;
+    if (record.updatedAt > previous || (serverWinsTie && record.updatedAt === previous)) byId.set(record.id, record);
   }
   return byId;
 }
@@ -568,6 +597,7 @@ function planImport(text) {
       const old = records.get(r.id);
       const rid = prefix + r.id;
       if (old?.deleted || (old && old.updatedAt >= r.updatedAt) || meta.dels?.[rid] >= r.updatedAt ||
+          state._local?.dels?.[rid] >= r.updatedAt ||
           (r.scheduleId && schedules.has(r.scheduleId) && schedules.get(r.scheduleId) !== r.id)) {
         summary.skipped++;
         continue;
@@ -583,7 +613,8 @@ function planImport(text) {
     next[key] = [...records.values()];
     // 已确认且本机也缺失的条目，重新从云端拉取，不能拿旧确认推断删除。
     for (const rid of Object.keys(meta.acked || {})) {
-      if (!rid.startsWith(prefix) || records.has(rid.slice(prefix.length)) || meta.dels?.[rid] === meta.acked[rid]) continue;
+      if (!rid.startsWith(prefix) || records.has(rid.slice(prefix.length)) || meta.dels?.[rid] === meta.acked[rid] ||
+          state._local?.dels?.[rid]) continue;
       summary.syncedOnly++;
       delete meta.acked[rid];
       if (meta.dels) delete meta.dels[rid];
@@ -669,7 +700,7 @@ export const store = {
   photos() { return state.photos; },
   getPhoto(id) { return state.photos.find((p) => p.id === id); },
   upsertPhoto(ph) {
-    const p = normalizePhoto({ ...ph, updatedAt: Date.now() });
+    const p = normalizePhoto({ ...ph, updatedAt: nextTime(PHOTO_PREFIX, ph.id, this.getPhoto(ph.id)) });
     commit({ ...state, photos: upsert(state.photos, p) }, { authorize: data => authorizePhoto(data, p) });
     return p;
   },
@@ -680,7 +711,7 @@ export const store = {
   growth() { return state.growth; },
   getGrowth(id) { return state.growth.find((g) => g.id === id); },
   upsertGrowth(gr) {
-    const g = normalizeGrowth({ ...gr, updatedAt: Date.now() });
+    const g = normalizeGrowth({ ...gr, updatedAt: nextTime(GROWTH_PREFIX, gr.id, this.getGrowth(gr.id)) });
     commit({ ...state, growth: upsert(state.growth, g) });
     return g;
   },
@@ -690,7 +721,7 @@ export const store = {
   meds() { return state.meds; },
   getMed(id) { return state.meds.find((m) => m.id === id); },
   upsertMed(md) {
-    const m = normalizeMed({ ...md, updatedAt: Date.now() });
+    const m = normalizeMed({ ...md, updatedAt: nextTime(MEDS_PREFIX, md.id, this.getMed(md.id)) });
     commit({ ...state, meds: upsert(state.meds, m) });
     return m;
   },
@@ -834,9 +865,9 @@ export const store = {
     }) : state.events;
     commitCare(mergeCare(state.care, entries), events);
   },
-  applyRemoteCare(records) {
+  applyRemoteCare(records, serverWinsTie = false) {
     if (!records.length) return;
-    const next = mergeCare(state.care, records);
+    const next = mergeCare(state.care, records, serverWinsTie);
     if (next.size !== state.care.length || state.care.some((record) => next.get(record.id) !== record)) {
       commit({ ...state, care: [...next.values()] }, { authorize: null });
     }
@@ -865,7 +896,7 @@ export const store = {
     const added = [];
     for (const ev of list) {
       if (ev.scheduleId && have.has(ev.scheduleId)) continue;
-      const e = normalizeEvent(fillWindow({ ...ev, createdAt: Date.now(), updatedAt: Date.now() }, birthday));
+      const e = normalizeEvent(fillWindow({ ...ev, createdAt: Date.now(), updatedAt: nextTime(EVENT_PREFIX, ev.id) }, birthday));
       added.push(e);
       if (e.scheduleId) have.add(e.scheduleId);
     }
@@ -900,7 +931,7 @@ export const store = {
     if (e) commit({ ...state, events: upsert(state.events, {
       ...e, alarmAdded: added, alarmSig: added ? sig : '',
       alarmTagged: added ? (tagged === undefined ? !!e.alarmTagged : !!tagged) : false,
-      updatedAt: Date.now(),
+      updatedAt: Math.max(Date.now(), e.updatedAt + 1),
     }) });
   },
   setDone(id, done, firedRid = null) {
@@ -939,8 +970,8 @@ export const store = {
     commit({ ...state, settings: patchedSettings(patch) }, { authorize: localOnly ? null : assertEditable });
   },
   // 云同步：应用其他设备的修改（保留对方的 updatedAt，只保存一次）
-  applyRemote({ upserts = [], deletes = [], photosUpserts = [], photosDeletes = [], growthUpserts = [], growthDeletes = [], medsUpserts = [], medsDeletes = [], profile = null, care = [] } = {}) {
-    if (!upserts.length && !deletes.length && !photosUpserts.length && !photosDeletes.length && !growthUpserts.length && !growthDeletes.length && !medsUpserts.length && !medsDeletes.length && !profile) return this.applyRemoteCare(care);
+  applyRemote({ upserts = [], deletes = [], photosUpserts = [], photosDeletes = [], growthUpserts = [], growthDeletes = [], medsUpserts = [], medsDeletes = [], profile = null, care = [], remoteDels, serverWinsTie = false } = {}) {
+    if (!upserts.length && !deletes.length && !photosUpserts.length && !photosDeletes.length && !growthUpserts.length && !growthDeletes.length && !medsUpserts.length && !medsDeletes.length && !profile) return this.applyRemoteCare(care, serverWinsTie);
     const del = new Set(deletes);
     const next = { ...state, events: state.events.filter((e) => !del.has(e.id)) };
     const bday = profile?.babyBirthday || bdayNow();
@@ -978,8 +1009,8 @@ export const store = {
       const babySex = validBabySex(profile.babySex ?? state.settings.babySex);
       next.settings = { ...state.settings, babyName: profile.babyName || '', babyBirthday, babyBirthTime, babySex, profileUpdatedAt: profile.updatedAt };
     }
-    if (care.length) next.care = [...mergeCare(state.care, care).values()];
-    commit(next, { authorize: null });
+    if (care.length) next.care = [...mergeCare(state.care, care, serverWinsTie).values()];
+    commit(next, { authorize: null, remoteDels });
     pdel.forEach((id) => deleteThumb(id).catch(() => {}));
   },
   exportJSON() {

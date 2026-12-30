@@ -2,7 +2,7 @@ import { ensureRemoteThumb } from './photos.js';
 // 云同步（可选）：多台设备、以及助手在盒子上用命令行添加的事项，双向同步。
 // 只有 config.js 里配置了 syncApi（同步服务地址）才会显示/启用；数据在本机加密后再上传（见 sync-core.js）。
 // 合并：每个事项按 updatedAt「最后写入者胜」；删除用 tombstone 同步；一键生成的计划按 scheduleId 去重。
-import { store } from './store.js';
+import { store, normalizeEvent, normalizePhoto, normalizeGrowth, normalizeMed } from './store.js';
 import { assertEditable } from './role-policy.js';
 import * as core from './sync-core.js';
 import { normalizeCare } from './care.js';
@@ -48,11 +48,16 @@ function refreshMeta() {
 function saveMeta(next, expected = metaRaw) {
   if (storage.getItem(LS) !== expected) throw Error('另一页已更新同步设置，请重试');
   const raw = JSON.stringify(next);
-  storage.setItem(LS, raw);
+  try { storage.setItem(LS, raw); }
+  catch (e) {
+    meta.lastError = '同步信息保存失败，请检查本机存储后重试' + (e?.message ? '：' + e.message : '');
+    if (!running) emit();
+    throw Error(meta.lastError);
+  }
   metaRaw = raw;
   meta = next;
 }
-function emit() { window.dispatchEvent(new CustomEvent('sync-status', { detail: syncStatus() })); }
+function emit() { globalThis.window?.dispatchEvent?.(new CustomEvent('sync-status', { detail: syncStatus() })); }
 
 function invalidate() {
   generation++;
@@ -66,6 +71,7 @@ store.subscribe((_, reason) => {
   invalidate();
   if (reason === 'isolate' || reason === 'detached') pendingPairKey = '';
   meta = store.loadError ? {} : loadMeta();
+  emit();
 });
 globalThis.window?.addEventListener?.('storage', e => {
   if (store.loadError || (e.key && e.key !== LS)) return;
@@ -82,6 +88,7 @@ export function pauseSync() {
   assertEditable(store.state);
   pauses++;
   invalidate();
+  emit();
   return merged => {
     if (!--pauses && merged && !store.loadError && meta.enabled) syncNow('resume');
   };
@@ -89,8 +96,12 @@ export function pauseSync() {
 
 export function syncApiBase() { return String(meta.url || window.BABY_CONFIG?.syncApi || '').replace(/\/+$/, ''); }
 export function syncAvailable() { return !!syncApiBase(); }
+const incomplete = count => `同步未完成，${count} 条记录无法解密或格式异常，请点「立即同步」重新拉取`;
 export function syncStatus() {
-  return { available: syncAvailable(), enabled: !!(meta.enabled && meta.key && !store.loadError), key: meta.key || '', lastSyncAt: meta.lastSyncAt || 0, lastError: store.loadError || meta.lastError || '', running: !!running };
+  return { available: syncAvailable(), enabled: !!(meta.enabled && meta.key && !store.loadError), key: meta.key || '',
+    lastSyncAt: meta.lastSyncAt || 0, running: !!running,
+    lastError: store.loadError || meta.lastError || (meta.enabled && meta.failedCount ? incomplete(meta.failedCount) : ''),
+    conflictCount: meta.conflictCount || 0, failedCount: meta.failedCount || 0 };
 }
 
 function keys(key) {
@@ -115,6 +126,7 @@ export async function enableSync(key, { confirmSwitch } = {}) {
     try {
       const inFlight = running;
       invalidate();
+      emit();
       if (inFlight) await inFlight.catch(() => {});
       refreshMeta();
       assertEditable(store.state);
@@ -130,7 +142,8 @@ export async function enableSync(key, { confirmSwitch } = {}) {
       check();
       // 只拉取新家庭，全部准备好后一次性替换。网络、解密或写盘失败时仍然是原家庭。
       const { token, enc } = await core.deriveKeys(k);
-      const recordsById = new Map(), pending = { acked: {}, dels: {}, cursor: 0 };
+      const recordsById = new Map(), pending = { acked: {}, dels: {}, cursor: 0, checkedTies: true,
+        appVer: String(window.BABY_CONFIG?.appVersion || '') };
       for (let round = 0; round < 200; round++) {
         check();
         const res = await core.syncRequest(syncApiBase(), token, { since: pending.cursor, changes: [] });
@@ -147,8 +160,12 @@ export async function enableSync(key, { confirmSwitch } = {}) {
       check();
       const incoming = await applyRemote([...recordsById.values()], enc, pending, check, true);
       check();
-      store.resetAll({ key: k, keepSettings: !switching, expected, incoming, pending });
-      emit();
+      try { store.resetAll({ key: k, keepSettings: !switching, expected, incoming, pending }); }
+      catch (error) {
+        meta.lastError = '新家庭保存失败，已保留原家庭，请检查本机存储后重试';
+        emit();
+        throw error;
+      }
       return syncStatus();
     } finally {
       switchPauses--;
@@ -162,7 +179,7 @@ export async function enableSync(key, { confirmSwitch } = {}) {
 export function disableSync() {
   refreshMeta();
   assertEditable(store.state);
-  saveMeta({ ...meta, enabled: false });
+  saveMeta({ ...meta, enabled: false, lastError: '' });
   invalidate();
   emit();
 }
@@ -173,71 +190,47 @@ function profileTime() {
   return st.profileUpdatedAt || (st.babyBirthday || st.babyName || st.babySex ? 1 : 0);
 }
 
+const lists = [
+  { prefix: EV, type: 'event', key: 'events', normalize: normalizeEvent, up: 'upserts', del: 'deletes' },
+  { prefix: PH, type: 'photo', key: 'photos', normalize: normalizePhoto, up: 'photosUpserts', del: 'photosDeletes' },
+  { prefix: GR, type: 'growth', key: 'growth', normalize: normalizeGrowth, up: 'growthUpserts', del: 'growthDeletes' },
+  { prefix: MD, type: 'med', key: 'meds', normalize: normalizeMed, up: 'medsUpserts', del: 'medsDeletes' },
+];
+
+function profileFields(st) {
+  const { babyName = '', babyBirthday = '', babyBirthTime = '', babySex = '' } = st;
+  return { babyName, babyBirthday, babyBirthTime, babySex };
+}
+const wirePhoto = photo => photo.thumbRemote ? { ...photo, thumbData: '' } : photo;
+
 // 本机需要上传的变更
 async function collectChanges(enc, meta, check) {
   const changes = [];
   const now = Date.now();
-  const present = new Set();
-  for (const e of store.events()) {
-    const rid = EV + e.id;
-    present.add(rid);
-    if (meta.acked[rid] !== e.updatedAt) changes.push({ id: rid, updatedAt: e.updatedAt, deleted: false, data: await core.seal(enc, rid, e.updatedAt, { type: 'event', event: e }) });
-  }
-  // 之前同步过、现在本机没有了 → 本机删除了，发送删除标记
-  for (const rid of Object.keys(meta.acked)) {
-    if (!rid.startsWith(EV) || present.has(rid)) continue;
-    if (!meta.dels[rid] || meta.dels[rid] < meta.acked[rid]) meta.dels[rid] = Math.max(now, meta.acked[rid] + 1);
-    if (meta.acked[rid] !== meta.dels[rid]) changes.push({ id: rid, updatedAt: meta.dels[rid], deleted: true, data: null });
-  }
-  // 相册元数据（含缩略图）；原图密文不走这条通道
-  const presentPh = new Set();
-  for (const ph of store.photos()) {
-    const rid = PH + ph.id;
-    presentPh.add(rid);
-    if (meta.acked[rid] !== ph.updatedAt) {
-      check();
-      // 大缩略图走照片服务，不占 Worker 单条 32KB；离线/失败保留本机原质量并重试。
-      let photo = ph;
-      try { photo = await ensureRemoteThumb(ph); } catch { /* 小图可暂用旧协议，大图留待下次 */ }
-      const payload = photo.thumbRemote ? { ...photo, thumbData: '' } : photo;
-      const data = await core.seal(enc, rid, photo.updatedAt, { type: 'photo', photo: payload });
-      changes.push({ id: rid, updatedAt: photo.updatedAt, deleted: false, data });
+  for (const { prefix, type, key } of lists) {
+    const present = new Set();
+    for (const row of store.state[key]) {
+      const id = prefix + row.id;
+      present.add(id);
+      if (meta.acked[id] === row.updatedAt && meta.dels[id] !== row.updatedAt) continue;
+      let payload = row;
+      if (prefix === PH) {
+        check();
+        // 大缩略图走照片服务，不占 Worker 单条 32KB；离线/失败保留本机原质量并重试。
+        try { payload = await ensureRemoteThumb(row); } catch { /* 小图可暂用旧协议，大图留待下次 */ }
+        payload = wirePhoto(payload);
+      }
+      changes.push({ id, updatedAt: payload.updatedAt, deleted: false,
+        data: await core.seal(enc, id, payload.updatedAt, { type, [type]: payload }) });
     }
-  }
-  for (const rid of Object.keys(meta.acked)) {
-    if (!rid.startsWith(PH) || presentPh.has(rid)) continue;
-    if (!meta.dels[rid] || meta.dels[rid] < meta.acked[rid]) meta.dels[rid] = Math.max(now, meta.acked[rid] + 1);
-    if (meta.acked[rid] !== meta.dels[rid]) changes.push({ id: rid, updatedAt: meta.dels[rid], deleted: true, data: null });
-  }
-  // 生长记录
-  const presentGr = new Set();
-  for (const gr of store.growth()) {
-    const rid = GR + gr.id;
-    presentGr.add(rid);
-    if (meta.acked[rid] !== gr.updatedAt) {
-      changes.push({ id: rid, updatedAt: gr.updatedAt, deleted: false,
-        data: await core.seal(enc, rid, gr.updatedAt, { type: 'growth', growth: gr }) });
+    for (const id of Object.keys(meta.acked)) {
+      if (!id.startsWith(prefix) || present.has(id)) continue;
+      const intent = store.state._local?.dels?.[id];
+      // 仅对曾确认的记录推送删除。升级前没有操作时间时沿用旧策略。
+      if (intent) meta.dels[id] = meta.dels[id] === meta.acked[id] ? Math.max(intent, meta.acked[id]) : intent;
+      else if (!meta.dels[id] || meta.dels[id] < meta.acked[id]) meta.dels[id] = Math.max(now, meta.acked[id] + 1);
+      if (meta.acked[id] !== meta.dels[id]) changes.push({ id, updatedAt: meta.dels[id], deleted: true, data: null });
     }
-  }
-  for (const rid of Object.keys(meta.acked)) {
-    if (!rid.startsWith(GR) || presentGr.has(rid)) continue;
-    if (!meta.dels[rid] || meta.dels[rid] < meta.acked[rid]) meta.dels[rid] = Math.max(now, meta.acked[rid] + 1);
-    if (meta.acked[rid] !== meta.dels[rid]) changes.push({ id: rid, updatedAt: meta.dels[rid], deleted: true, data: null });
-  }
-  // v1.12.0 用药记录
-  const presentMd = new Set();
-  for (const md of store.meds()) {
-    const rid = MD + md.id;
-    presentMd.add(rid);
-    if (meta.acked[rid] !== md.updatedAt) {
-      changes.push({ id: rid, updatedAt: md.updatedAt, deleted: false,
-        data: await core.seal(enc, rid, md.updatedAt, { type: 'med', med: md }) });
-    }
-  }
-  for (const rid of Object.keys(meta.acked)) {
-    if (!rid.startsWith(MD) || presentMd.has(rid)) continue;
-    if (!meta.dels[rid] || meta.dels[rid] < meta.acked[rid]) meta.dels[rid] = Math.max(now, meta.acked[rid] + 1);
-    if (meta.acked[rid] !== meta.dels[rid]) changes.push({ id: rid, updatedAt: meta.dels[rid], deleted: true, data: null });
   }
   // 每次喂养独立加密，避免不同手机同时记录同一天时覆盖对方。
   for (const record of store.careForSync()) {
@@ -251,9 +244,7 @@ async function collectChanges(enc, meta, check) {
   const pt = profileTime();
   if (pt && meta.acked[core.PROFILE_ID] !== pt) {
     changes.push({ id: core.PROFILE_ID, updatedAt: pt, deleted: false,
-      data: await core.seal(enc, core.PROFILE_ID, pt, { type: 'profile', profile: {
-        babyName: st.babyName, babyBirthday: st.babyBirthday, babyBirthTime: st.babyBirthTime, babySex: st.babySex,
-      } }) });
+      data: await core.seal(enc, core.PROFILE_ID, pt, { type: 'profile', profile: profileFields(st) }) });
   }
   return changes;
 }
@@ -271,117 +262,118 @@ export function takeBatch(changes, skipped = []) {
   return { batch, rest: false };
 }
 
-// 应用服务器返回的记录（其他设备 / 盒子命令行的修改）
+const object = value => value && typeof value === 'object' && !Array.isArray(value);
+const date = value => typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value);
+
+// 先逐条校验，再交给 store 一次落盘。旧载荷可缺编号和版本，由密文绑定的外层字段补齐。
+async function decode(r, enc, type, id, normalize) {
+  const { updatedAt } = r;
+  if (!Number.isSafeInteger(updatedAt) || updatedAt < 1 || !id ||
+      (r.deleted != null && typeof r.deleted !== 'boolean')) throw Error();
+  if (r.deleted) {
+    if (r.data != null || type === 'profile') throw Error();
+    return { id, updatedAt, deleted: true };
+  }
+  const obj = await core.unseal(enc, r.id, updatedAt, r.data);
+  const row = obj?.[type === 'care' ? 'record' : type];
+  if (obj?.type !== type || !object(row) || (row.id != null && row.id !== id) ||
+      (row.updatedAt != null && row.updatedAt !== updatedAt)) throw Error();
+  if (type === 'profile') {
+    const fields = profileFields(row);
+    if (!Object.keys(fields).some(k => Object.hasOwn(row, k)) ||
+        Object.values(fields).some(v => typeof v !== 'string') ||
+        (fields.babyBirthday && !date(fields.babyBirthday))) throw Error();
+    // 旧版资料没有出生时刻或性别，交由 store 沿用已有字段。
+    if (!Object.hasOwn(row, 'babyBirthTime')) delete fields.babyBirthTime;
+    if (!Object.hasOwn(row, 'babySex')) delete fields.babySex;
+    return { ...fields, updatedAt };
+  }
+  if (type === 'care') {
+    const record = normalizeCare({ ...row, id, updatedAt, deleted: false });
+    if (!record || row.deleted) throw Error();
+    return record;
+  }
+  if (row.note != null && typeof row.note !== 'string') throw Error();
+  if (type === 'event' && (!date(row.date) || typeof row.title !== 'string' ||
+      (row.time != null && typeof row.time !== 'string') ||
+      (row.scheduleId != null && typeof row.scheduleId !== 'string') ||
+      (row.reminders != null && (!Array.isArray(row.reminders) || !row.reminders.every(object))))) throw Error();
+  if (type === 'growth' && (!date(row.date) || [row.height, row.weight, row.head].some(
+    n => n != null && (typeof n === 'object' || typeof n === 'boolean' || !Number.isFinite(Number(n)))))) throw Error();
+  if (type === 'med' && typeof row.name !== 'string') throw Error();
+  if (type === 'photo' && !row.takenAt && !row.uploadedAt && !row.createdAt && !row.mime) throw Error();
+  return normalize({ createdAt: updatedAt, ...(type === 'photo' ? { uploadedAt: updatedAt } : {}), ...row, id, updatedAt });
+}
+
+// 归一化后比较实际同步字段。对象键序、随机 IV 和仅保存在本机的缩略图不构成冲突。
+function sameContent(a, b) {
+  if (a === b) return true;
+  if (!a || !b || typeof a !== 'object' || typeof b !== 'object' || Array.isArray(a) !== Array.isArray(b)) return false;
+  const keys = Object.keys(a);
+  return keys.length === Object.keys(b).length && keys.every(k => Object.hasOwn(b, k) && sameContent(a[k], b[k]));
+}
+
 async function applyRemote(records, enc, meta, check, joining = false) {
   const before = store.state;
-  const badJoin = () => Error('新家庭数据解密失败，已保留原家庭数据');
-  const upserts = [], deletes = [];
-  const photosUpserts = [], photosDeletes = [];
-  const growthUpserts = [], growthDeletes = [];
-  const medsUpserts = [], medsDeletes = [];
-  const care = [];
-  let profile = null;
-  const index = (rows, prefix) => new Map(joining ? [] : rows.map(row => [prefix + row.id, row]));
-  const local = index(store.events(), EV);
-  const localPh = index(store.photos(), PH);
-  const localGr = index(store.growth(), GR);
-  const localMd = index(store.meds(), MD);
-  for (const r of records) {
-    if (r.id.startsWith(EV)) {
-      const cur = local.get(r.id);
-      const localT = cur ? cur.updatedAt : (meta.dels[r.id] || 0);
-      if (r.updatedAt <= localT) { if (r.updatedAt === localT) meta.acked[r.id] = r.updatedAt; continue; }
-      if (r.deleted) {
-        if (cur) deletes.push(cur.id);
-        meta.dels[r.id] = r.updatedAt;
-      } else {
-        let obj;
-        try { obj = await core.unseal(enc, r.id, r.updatedAt, r.data); } catch (e) { if (joining) throw badJoin(); console.warn('无法解密', r.id, e); continue; }
-        if (obj?.type !== 'event' || !obj.event) { if (joining) throw badJoin(); continue; }
-        upserts.push({ ...obj.event, id: r.id.slice(EV.length), updatedAt: r.updatedAt });
-        delete meta.dels[r.id];
-      }
-      meta.acked[r.id] = r.updatedAt;
-    } else if (r.id.startsWith(PH)) {
-      const cur = localPh.get(r.id);
-      const localT = cur ? cur.updatedAt : (meta.dels[r.id] || 0);
-      if (r.updatedAt <= localT) { if (r.updatedAt === localT) meta.acked[r.id] = r.updatedAt; continue; }
-      if (r.deleted) {
-        if (cur) photosDeletes.push(cur.id);
-        meta.dels[r.id] = r.updatedAt;
-      } else {
-        let obj;
-        try { obj = await core.unseal(enc, r.id, r.updatedAt, r.data); } catch (e) { if (joining) throw badJoin(); console.warn('无法解密相册', r.id, e); continue; }
-        if (obj?.type !== 'photo' || !obj.photo) { if (joining) throw badJoin(); continue; }
-        photosUpserts.push({ ...obj.photo, id: r.id.slice(PH.length), updatedAt: r.updatedAt });
-        delete meta.dels[r.id];
-      }
-      meta.acked[r.id] = r.updatedAt;
-    } else if (r.id.startsWith(GR)) {
-      const cur = localGr.get(r.id);
-      const localT = cur ? cur.updatedAt : (meta.dels[r.id] || 0);
-      if (r.updatedAt <= localT) { if (r.updatedAt === localT) meta.acked[r.id] = r.updatedAt; continue; }
-      if (r.deleted) {
-        if (cur) growthDeletes.push(cur.id);
-        meta.dels[r.id] = r.updatedAt;
-      } else {
-        let obj;
-        try { obj = await core.unseal(enc, r.id, r.updatedAt, r.data); } catch (e) { if (joining) throw badJoin(); console.warn('无法解密生长', r.id, e); continue; }
-        if (obj?.type !== 'growth' || !obj.growth) { if (joining) throw badJoin(); continue; }
-        growthUpserts.push({ ...obj.growth, id: r.id.slice(GR.length), updatedAt: r.updatedAt });
-        delete meta.dels[r.id];
-      }
-      meta.acked[r.id] = r.updatedAt;
-    } else if (r.id.startsWith(MD)) {
-      const cur = localMd.get(r.id);
-      const localT = cur ? cur.updatedAt : (meta.dels[r.id] || 0);
-      if (r.updatedAt <= localT) { if (r.updatedAt === localT) meta.acked[r.id] = r.updatedAt; continue; }
-      if (r.deleted) {
-        if (cur) medsDeletes.push(cur.id);
-        meta.dels[r.id] = r.updatedAt;
-      } else {
-        let obj;
-        try { obj = await core.unseal(enc, r.id, r.updatedAt, r.data); } catch (e) { if (joining) throw badJoin(); console.warn('无法解密用药', r.id, e); continue; }
-        if (obj?.type !== 'med' || !obj.med) { if (joining) throw badJoin(); continue; }
-        medsUpserts.push({ ...obj.med, id: r.id.slice(MD.length), updatedAt: r.updatedAt });
-        delete meta.dels[r.id];
-      }
-      meta.acked[r.id] = r.updatedAt;
-    } else if (r.id.startsWith(CARE)) {
-      const id = r.id.slice(CARE.length);
-      const updatedAt = r.updatedAt;
-      if (r.deleted) {
-        care.push({ id, updatedAt, deleted: true });
-      } else {
-        let obj;
-        try { obj = await core.unseal(enc, r.id, updatedAt, r.data); }
-        catch (e) { if (joining) throw badJoin(); console.warn('无法解密照护记录', r.id, e); continue; }
-        const record = obj?.type === 'care' && normalizeCare({ ...obj.record, id, updatedAt, deleted: false });
-        if (!record) { if (joining) throw badJoin(); continue; }
-        care.push(record);
-      }
-    } else if (r.id === core.PROFILE_ID && !r.deleted) {
-      if (!joining && r.updatedAt <= profileTime()) { meta.acked[r.id] = Math.max(meta.acked[r.id] || 0, r.updatedAt); continue; }
-      try {
-        const obj = await core.unseal(enc, r.id, r.updatedAt, r.data);
-        if (joining && (obj?.type !== 'profile' || !obj.profile)) throw badJoin();
-        profile = { ...obj.profile, updatedAt: r.updatedAt };
-        meta.acked[r.id] = r.updatedAt;
-      } catch (e) { if (joining) throw badJoin(); console.warn('无法解密资料', e); }
+  const batch = { care: [], profile: null, remoteDels: meta.dels, serverWinsTie: true };
+  const incoming = { care: batch.care };
+  const groups = [...lists, { prefix: CARE, key: 'care', type: 'care' }];
+  const local = new Map();
+  for (const { prefix, key, up, del } of groups) {
+    if (up) {
+      incoming[key] = batch[up] = [];
+      batch[del] = [];
     }
+    if (!joining) for (const row of before[key]) local.set(prefix + row.id, row);
+  }
+  if (!joining && profileTime()) local.set(core.PROFILE_ID, { ...profileFields(before.settings), updatedAt: profileTime() });
+  const failed = [], conflicts = [];
+  // 同一记录可能同时出现在 conflicts 和增量页，只应用最新状态一次。
+  const unique = new Map();
+  for (const r of records) {
+    const prev = unique.get(r?.id);
+    if (!prev || r.updatedAt > prev.updatedAt || (r.updatedAt === prev.updatedAt && (r.seq || 0) >= (prev.seq || 0))) {
+      unique.set(r?.id, r);
+    }
+  }
+  for (const r of unique.values()) {
+    const rid = r?.id;
+    const group = rid === core.PROFILE_ID ? { type: 'profile', prefix: '' } :
+      groups.find(g => typeof rid === 'string' && rid.startsWith(g.prefix));
+    if (!group && typeof rid === 'string' && rid) continue; // 兼容未来的新前缀
+    let record;
+    try {
+      record = await decode(r, enc, group.type, rid.slice(group.prefix.length), group.normalize);
+    } catch {
+      if (joining) throw Error('新家庭数据解密失败，已保留原家庭数据');
+      failed.push(rid);
+      continue;
+    }
+    const cur = local.get(rid);
+    const intent = !joining && meta.acked[rid] && before._local?.dels?.[rid];
+    const localT = cur?.updatedAt ?? Math.max(meta.dels[rid] || 0, intent || 0);
+    if (r.updatedAt < localT) continue;
+    // 同时写入时，以 Worker 已落盘的第一份为准。包括旧 Worker 仅返回 conflicts 的场景。
+    const tie = r.updatedAt === localT;
+    const same = tie && (r.deleted ? !cur || cur.deleted :
+      group.prefix === PH ? cur && sameContent(wirePhoto(cur), wirePhoto(record)) : sameContent(cur, record));
+    if (tie && !same) conflicts.push(rid);
+    meta.acked[rid] = r.updatedAt;
+    if (r.deleted && group.del) meta.dels[rid] = r.updatedAt;
+    else delete meta.dels[rid];
+    if (same) continue;
+    if (group.type === 'profile') batch.profile = record;
+    else if (group.prefix === CARE) batch.care.push(record);
+    else if (r.deleted) { if (cur) batch[group.del].push(cur.id); }
+    else batch[group.up].push(record);
   }
   check();
   if (store.state !== before) throw Error('本机记录有变化，请重新同步');
+  if (joining) return { ...incoming, profile: batch.profile };
   applying = true;
-  try {
-    if (!joining) store.applyRemote({ upserts, deletes, photosUpserts, photosDeletes, growthUpserts, growthDeletes, medsUpserts, medsDeletes, profile, care });
-    for (const record of care) {
-      const id = CARE + record.id;
-      meta.acked[id] = Math.max(meta.acked[id] || 0, record.updatedAt);
-    }
-  } finally { applying = false; }
-  if (joining) return { events: upserts, photos: photosUpserts, growth: growthUpserts, meds: medsUpserts, care, profile };
-  return upserts.length + deletes.length + photosUpserts.length + photosDeletes.length + growthUpserts.length + growthDeletes.length + medsUpserts.length + medsDeletes.length + (profile ? 1 : 0);
+  try { store.applyRemote(batch); }
+  finally { applying = false; }
+  return { failed, conflicts };
 }
 
 // 两台设备各自「一键生成」了同一剂疫苗/同一次体检：只保留一条，其余删除（会同步到所有设备）。
@@ -418,6 +410,13 @@ export function syncNow(reason = '') {
       refreshMeta();
       if (!meta.enabled || meta.key !== key) return;
       expected = metaRaw;
+      // 升级后重看一次旧游标以前的记录，包括旧客户端曾误确认的同版本分叉和漏拉。
+      const appVer = String(window.BABY_CONFIG?.appVersion || meta.appVer || '');
+      let since = meta.checkedTies && appVer === (meta.appVer || '') ? meta.cursor || 0 : 0;
+      let safeCursor = since;
+      const failed = new Set(), conflicts = new Set();
+      // 后台轮询不抹去尚未看到的冲突提示。下一次手动核对成功后清除。
+      const previousConflicts = reason === 'manual' ? 0 : meta.conflictCount || 0;
       let skippedAll = [];
       for (let round = 0; round < 200; round++) {
         again = false;
@@ -425,11 +424,12 @@ export function syncNow(reason = '') {
         check();
         const pending = { acked: { ...meta.acked }, dels: { ...meta.dels } };
         const skipped = [];
-        const { batch: changes, rest } = takeBatch(await collectChanges(enc, pending, check), skipped);
+        const collected = await collectChanges(enc, pending, check);
+        const { batch: changes, rest } = takeBatch(collected.filter(c => !failed.has(c.id)), skipped);
         skippedAll = skipped;
         if (rest) again = true;
         check();
-        const res = await core.syncRequest(syncApiBase(), token, { since: meta.cursor || 0, changes });
+        const res = await core.syncRequest(syncApiBase(), token, { since, changes });
         check();
         const sent = new Map(changes.map((c) => [c.id, c]));
         // 下载落盘前绝不能确认，否则下轮会把没能保存的新记录当成本机删除。
@@ -438,19 +438,28 @@ export function syncNow(reason = '') {
           pending.acked[id] = change.updatedAt;
           if (!change.deleted) delete pending.dels[id];
         }
-        await applyRemote([...(res.conflicts || []), ...(res.changes || [])], enc, pending, check);
+        const result = await applyRemote([...(res.conflicts || []), ...(res.changes || [])], enc, pending, check);
         check();
-        if (dedupeSchedules()) again = true;
-        saveMeta({ ...meta, ...pending, cursor: res.cursor }, expected);
+        for (const id of result.conflicts) conflicts.add(id);
+        for (const id of result.failed) failed.add(id);
+        // 继续用临时游标读取健康的后续页；磁盘停在首个失败页之前。冲突也可能来自旧游标之前。
+        if (!failed.size) safeCursor = res.cursor;
+        else if (res.conflicts?.some(r => failed.has(r?.id))) safeCursor = 0;
+        since = res.cursor;
+        if (!failed.size && dedupeSchedules()) again = true;
+        saveMeta({ ...meta, ...pending, cursor: safeCursor, checkedTies: true, appVer,
+          conflictCount: conflicts.size || previousConflicts, failedCount: failed.size }, expected);
         expected = metaRaw;
         if (!res.more && !again) break;
+        if (round === 199) throw Error('同步尚未完成，请点「立即同步」重试');
       }
-      const lastError = skippedAll.length ? `有 ${skippedAll.length} 条数据太大未上传（如缩略图），其余已同步` : '';
-      saveMeta({ ...meta, lastSyncAt: Date.now(), lastError }, expected);
+      const lastError = failed.size ? incomplete(failed.size) :
+        skippedAll.length ? `有 ${skippedAll.length} 条数据太大未上传（如缩略图），其余已同步` : '';
+      saveMeta({ ...meta, lastSyncAt: failed.size ? meta.lastSyncAt : Date.now(), lastError }, expected);
   };
   running = Promise.resolve().then(async () => {
-    emit();
     try {
+      emit();
       // 支持 Web Locks 时同一个本机空间串行拉取。降级时仍在每批收发和落盘前校验原文。
       const locks = globalThis.navigator?.locks;
       if (locks) await locks.request('babyrecord.sync.' + store.scope, run);
@@ -463,9 +472,9 @@ export function syncNow(reason = '') {
         saveMeta({ ...meta, lastError }, expected);
       }
       catch { meta.lastError = lastError; } // 空间不足时仍向界面报告失败并允许重试。
-      console.warn('云同步失败', reason, e);
+      console.warn('云同步未完成，请查看设置中的同步状态');
     } finally {
-      if (session === generation) { running = null; emit(); }
+      if (session === generation) { running = null; again = false; emit(); }
     }
   });
   return running;
@@ -476,12 +485,6 @@ export function initSync() {
   if (store.loadError) { emit(); return; }
   try { refreshMeta(); } catch (e) { meta.lastError = e.message; emit(); return; }
   if (!syncAvailable()) return;
-  // v1.12.1：版本升级后游标归零。旧版不认识的前缀（如当时还没有的 gr:/md:）会被跳过但仍推进 cursor，导致升级后永远拉不到。
-  const ver = String(window.BABY_CONFIG?.appVersion || '');
-  if (ver && meta.appVer !== ver) {
-    try { saveMeta({ ...meta, cursor: 0, appVer: ver }); }
-    catch (e) { meta.lastError = e.message || String(e); emit(); return; }
-  }
   store.subscribe((_, reason) => {
     if (applying || pauses || switchPauses || !meta.enabled || reason === 'external' || reason === 'isolate') return;
     clearTimeout(timer);

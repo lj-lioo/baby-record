@@ -15,9 +15,17 @@
 - **测试入口**：推荐 Node 24（含 `node:sqlite`）。根目录无锁文件，用 `npm install --no-package-lock --ignore-scripts --no-audit --no-fund`，缺浏览器时运行 `npx playwright install chromium`。用 `npm test` 串行跑安全基线，或分跑 `npm run test:unit`、`npm run test:service`、`npm run test:ui`。脚本清单、排除原因和失败文件见 [运行器](../tools/run-tests.mjs) 输出。Worker 协议与批量同步用运行器提供的临时服务，勿直接连现有服务。发布后分开确认 Actions、页面版本和真机。
 
 - **静态护栏与发布**：`npm run check:guard` 只读检查 JS/MJS 语法、三处版本、SW 预缓存路径（含大小写）与修订号空占位行。`npm run verify` 先跑护栏，再跑 `npm test`。面向 main 的 PR、main 推送和手动 CI 在 verify 后单跑缺陷套件。main 的 `site/**` 推送或手动重发 main 时，发布工作流独立重跑 verify，成功才允许写入 gh-pages。清单中的图标也须随源码提交，缺失会在发布任务的图标生成步骤前被拦截。
-- **已知缺陷**：单独运行 `npm run test:defects` 复现剩余 5 项，默认 `npm test`（all）跑 31 个安全基线脚本。每条 JSON 给出来源、当前缺陷、安全目标、复现命令和证据。退出 0 仅表示清单中的缺陷均可复现。缺项、断言失败或环境异常时查对应编号和原因。修复后将该条改为验证 `expectedSafeBehavior` 的必过回归，移出缺陷目录并同步调整两份白名单。
+- **已知缺陷**：单独运行 `npm run test:defects` 复现剩余 3 项，默认 `npm test`（all）跑 32 个安全基线脚本。每条 JSON 给出来源、当前缺陷、安全目标、复现命令和证据。退出 0 仅表示清单中的缺陷均可复现。缺项、断言失败或环境异常时查对应编号和原因。修复后将该条改为验证 `expectedSafeBehavior` 的必过回归，移出缺陷目录并同步调整两份白名单。
 
 ## 变更日志（新在前）
+### 2026-12-30 · PR-08 家庭同步冲突与失败恢复
+- 基于 `a93cf8d`。P0-06 在 `sync/worker/src/index.js` 保留原 API、D1 表与配额逻辑。同时间原密文或相同删除重传直接确认，不增加 seq。随机 IV 使相同内容也可能有不同密文，沿用 `conflicts` 返回当前记录。`site/js/sync.js` 解密后比较规范化内容，确有冲突时采用云端先保存的版本，`views/settings.js` 提示核对。兼容旧 Worker，旧客户端仍需更新才能裁决。旧同步元数据首次重拉一次，修复已误确认或跳过的历史记录。
+- P1-02 在 `site/js/store.js` 将四类硬删除时间写入主库内部 `_local.dels`，随主库回滚，隔离时丢弃，导出不携带，照护沿用软删除。新记录覆盖后清旧意图，确认的墓碑由同步元数据接管。踩坑是远端删除落盘后同步信息可能写失败，主库也须保留远端原时间。升级前没有意图的缺项仍按旧策略处理，无法还原实际删除时刻。
+- P1-04 逐条隔离损坏或结构异常记录，健康记录继续落盘，持久游标停在异常页之前，设置页可点「立即同步」重拉。换家庭仍整批中止。P1-05 将升级重拉放进可重试的同步流程，保存失败报告错误，结束或取消时释放运行状态。Node 洗澡测试替身缺派发接口，通知改为按环境检查。
+- `test/sync-safety-ui.mjs` 新增 15 项，`test/known-defects/sync.mjs` 和 `tools/run-tests.mjs` 移出 P0-06、P1-02。原未跟踪根锁文件已移至仓库外保留，按规定离线无锁安装。Windows 合成数据与内存 SQLite 验证，改动脚本 `node --check` 7/7，`check:guard` 通过（62 个脚本、三处 1.20.0、65 个预缓存文件、唯一修订占位行）。`npm run test:defects` 2/2 脚本，仅 P1-06、P0-08、P0-09 共 3/3 复现。
+- Node 24.22.1、Playwright 1.66.1、Chromium 161.0.8219.4 复验 `npm run verify` 32/32（117.88 秒），含 Worker 15/15、同步 15/15、存储 12/12、导入与跨页 14/14、身份 35/35、权限 13/13、日程 11/11、离线启动及同版本升级。`git diff --check` 通过。
+- 独立盲审 PASS，已提交 PR 待 Linux CI 验收（Worker 未部署）。未动生产库，未测 Linux Actions、线上站点和真机多设备弱网。回退撤回本批客户端、Worker、测试和文档即可，无需清库或迁移。旧版会忽略新增本机字段并恢复原风险，尤其应先核对未同步删除。
+
 ### 2026-12-28 · PR-07 日程改名保护、编辑冲突、稍后提醒与逾期展示
 - 初始基线 `a6a1b13`，已变基至含 PR #26 的 `b7f2088`，仅 Agent DB 日志位置冲突，两份记录均保留。P0-13 由 `site/js/{bath,care,store,categories}.js` 兼容旧标题、原约日、剂次和类别，规范化时以可选 `specialType` 保留洗澡、K1、AD 和其他敏感事项的保护。无法识别的类别显示「类别待核对」。`agent-owner.js` 仅收紧 `eligible`，改名、旧客户端回传和合并备份不能解除同编号已有保护。未单独迁移历史记录或改写旧时间戳。
 - P1-01 `views/editor.js` 保留打开时的记录快照，`store.js` 在提交及重试时核对权限、内存和磁盘。保存遇修改或删除保留输入，可放弃并刷新或退出。P1-07 在跨页合并后比较日期、时间、提醒列表、完成及取消状态，旧稍后提醒与日程一次落盘。踩坑是另一页可能在编辑期间新增稍后提醒，且旧全屏弹窗仍能续响，`views/alarm.js` 补查最新实例。
