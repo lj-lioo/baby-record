@@ -203,63 +203,122 @@ function profileFields(st) {
 }
 const wirePhoto = photo => photo.thumbRemote ? { ...photo, thumbData: '' } : photo;
 
-// 本机需要上传的变更
-async function collectChanges(enc, meta, check) {
-  const changes = [];
-  const now = Date.now();
-  for (const { prefix, type, key } of lists) {
-    const present = new Set();
-    for (const row of store.state[key]) {
-      const id = prefix + row.id;
-      present.add(id);
-      if (meta.acked[id] === row.updatedAt && meta.dels[id] !== row.updatedAt) continue;
-      let payload = row;
-      if (prefix === PH) {
-        check();
-        // 大缩略图走照片服务，不占 Worker 单条 32KB；离线/失败保留本机原质量并重试。
-        try { payload = await ensureRemoteThumb(row); } catch { /* 小图可暂用旧协议，大图留待下次 */ }
-        payload = wirePhoto(payload);
-      }
-      changes.push({ id, updatedAt: payload.updatedAt, deleted: false,
-        data: await core.seal(enc, id, payload.updatedAt, { type, [type]: payload }) });
-    }
-    for (const id of Object.keys(meta.acked)) {
-      if (!id.startsWith(prefix) || present.has(id)) continue;
-      const intent = store.state._local?.dels?.[id];
-      // 仅对曾确认的记录推送删除。升级前没有操作时间时沿用旧策略。
-      if (intent) meta.dels[id] = meta.dels[id] === meta.acked[id] ? Math.max(intent, meta.acked[id]) : intent;
-      else if (!meta.dels[id] || meta.dels[id] < meta.acked[id]) meta.dels[id] = Math.max(now, meta.acked[id] + 1);
-      if (meta.acked[id] !== meta.dels[id]) changes.push({ id, updatedAt: meta.dels[id], deleted: true, data: null });
-    }
-  }
-  // 每次喂养独立加密，避免不同手机同时记录同一天时覆盖对方。
-  for (const record of store.careForSync()) {
-    const id = CARE + record.id;
-    if (meta.acked[id] === record.updatedAt) continue;
-    const deleted = record.deleted === true;
-    const data = deleted ? null : await core.seal(enc, id, record.updatedAt, { type: 'care', record });
-    changes.push({ id, updatedAt: record.updatedAt, deleted, data });
-  }
-  const st = store.state.settings;
-  const pt = profileTime();
-  if (pt && meta.acked[core.PROFILE_ID] !== pt) {
-    changes.push({ id: core.PROFILE_ID, updatedAt: pt, deleted: false,
-      data: await core.seal(enc, core.PROFILE_ID, pt, { type: 'profile', profile: profileFields(st) }) });
-  }
-  return changes;
-}
-
 // v1.12.2：按字节/条数分批（Worker 限制：请求体 1MB、500 条、单条密文 32KB），留余量
 const BATCH_BYTES = 700 * 1024, BATCH_COUNT = 300, ITEM_MAX = 32 * 1024;
+const changeBytes = c => (c.data ? c.data.length : 0) + c.id.length + 80;
 export function takeBatch(changes, skipped = []) {
   const batch = []; let bytes = 200;
   for (const c of changes) {
-    const len = (c.data ? c.data.length : 0) + c.id.length + 80;
+    const len = changeBytes(c);
     if (c.data && c.data.length > ITEM_MAX) { skipped.push(c.id); continue; }
     if (batch.length >= BATCH_COUNT || bytes + len > BATCH_BYTES) return { batch, rest: true };
     batch.push(c); bytes += len;
   }
   return { batch, rest: false };
+}
+
+// 仅按本批上限（条数/字节）逐条序列化和加密，避免多批上传时重复加密剩余未上传记录。
+async function collectBatch(enc, meta, { excluded, skipped, carry, check }) {
+  const batch = [];
+  let bytes = 200;
+  const now = Date.now();
+  const ackedIds = Object.keys(meta.acked);
+
+  const tryAdd = async (id, updatedAt, deleted, ref, prepare) => {
+    if (batch.length >= BATCH_COUNT) return { full: true, carry: null };
+    let change;
+    let nextRef = ref;
+    if (carry && carry.id === id && carry.updatedAt === updatedAt && carry.deleted === deleted &&
+        (carry.match ? carry.match(ref) : carry.ref === ref)) {
+      change = carry.change;
+      nextRef = carry.ref;
+    } else {
+      const built = await prepare();
+      change = built.change;
+      nextRef = built.ref;
+    }
+    if (change.data && change.data.length > ITEM_MAX) {
+      skipped.add(id);
+      excluded.add(id);
+      return { full: false };
+    }
+    const len = changeBytes(change);
+    if (bytes + len > BATCH_BYTES) {
+      return {
+        full: true,
+        carry: {
+          id, updatedAt, deleted, ref: nextRef, change,
+          ...(id === core.PROFILE_ID ? { match: cur => sameContent(nextRef, cur) } : {}),
+        },
+      };
+    }
+    batch.push(change);
+    bytes += len;
+    return { full: false };
+  };
+
+  for (const { prefix, type, key } of lists) {
+    const rows = store.state[key];
+    const present = new Set();
+    for (const row of rows) {
+      const id = prefix + row.id;
+      present.add(id);
+      if (meta.acked[id] === row.updatedAt && meta.dels[id] !== row.updatedAt) continue;
+      if (excluded.has(id)) continue;
+      const step = await tryAdd(id, row.updatedAt, false, row, async () => {
+        let payload = row;
+        if (prefix === PH) {
+          check();
+          // 大缩略图走照片服务，不占 Worker 单条 32KB；离线/失败保留本机原质量并重试。
+          try { payload = await ensureRemoteThumb(row); } catch { /* 小图可暂用旧协议，大图留待下次 */ }
+        }
+        const rawRef = payload;
+        if (prefix === PH) payload = wirePhoto(payload);
+        const data = await core.seal(enc, id, payload.updatedAt, { type, [type]: payload });
+        return { ref: rawRef, change: { id, updatedAt: payload.updatedAt, deleted: false, data } };
+      });
+      if (step.full) return { batch, rest: true, carry: step.carry };
+    }
+    for (const id of ackedIds) {
+      if (!id.startsWith(prefix) || present.has(id) || excluded.has(id)) continue;
+      const intent = store.state._local?.dels?.[id];
+      const prevDel = meta.dels[id];
+      // 仅对曾确认的记录推送删除。升级前没有操作时间时沿用旧策略。
+      const delAt = intent
+        ? (prevDel === meta.acked[id] ? Math.max(intent, meta.acked[id]) : intent)
+        : (!prevDel || prevDel < meta.acked[id] ? Math.max(now, meta.acked[id] + 1) : prevDel);
+      if (meta.acked[id] === delAt) continue;
+      if (batch.length >= BATCH_COUNT) return { batch, rest: true, carry: null };
+      const change = { id, updatedAt: delAt, deleted: true, data: null };
+      const len = changeBytes(change);
+      if (bytes + len > BATCH_BYTES) return { batch, rest: true, carry: null };
+      meta.dels[id] = delAt;
+      batch.push(change);
+      bytes += len;
+    }
+  }
+  // 每次喂养独立加密，避免不同手机同时记录同一天时覆盖对方。
+  for (const record of store.careForSync()) {
+    const id = CARE + record.id;
+    if (meta.acked[id] === record.updatedAt || excluded.has(id)) continue;
+    const deleted = record.deleted === true;
+    const step = await tryAdd(id, record.updatedAt, deleted, record, async () => {
+      const data = deleted ? null : await core.seal(enc, id, record.updatedAt, { type: 'care', record });
+      return { ref: record, change: { id, updatedAt: record.updatedAt, deleted, data } };
+    });
+    if (step.full) return { batch, rest: true, carry: step.carry };
+  }
+  const st = store.state.settings;
+  const pt = profileTime();
+  if (pt && meta.acked[core.PROFILE_ID] !== pt && !excluded.has(core.PROFILE_ID)) {
+    const fields = profileFields(st);
+    const step = await tryAdd(core.PROFILE_ID, pt, false, fields, async () => {
+      const data = await core.seal(enc, core.PROFILE_ID, pt, { type: 'profile', profile: fields });
+      return { ref: fields, change: { id: core.PROFILE_ID, updatedAt: pt, deleted: false, data } };
+    });
+    if (step.full) return { batch, rest: true, carry: step.carry };
+  }
+  return { batch, rest: false, carry: null };
 }
 
 const object = value => value && typeof value === 'object' && !Array.isArray(value);
@@ -414,34 +473,41 @@ export function syncNow(reason = '') {
       const appVer = String(window.BABY_CONFIG?.appVersion || meta.appVer || '');
       let since = meta.checkedTies && appVer === (meta.appVer || '') ? meta.cursor || 0 : 0;
       let safeCursor = since;
-      const failed = new Set(), conflicts = new Set();
+      const failed = new Set(), conflicts = new Set(), skipped = new Set(), quotaRejected = new Set(), excluded = new Set();
       // 后台轮询不抹去尚未看到的冲突提示。下一次手动核对成功后清除。
       const previousConflicts = reason === 'manual' ? 0 : meta.conflictCount || 0;
-      let skippedAll = [];
+      let carry = null;
       for (let round = 0; round < 200; round++) {
         again = false;
         const { token, enc } = await keys(key);
         check();
         const pending = { acked: { ...meta.acked }, dels: { ...meta.dels } };
-        const skipped = [];
-        const collected = await collectChanges(enc, pending, check);
-        const { batch: changes, rest } = takeBatch(collected.filter(c => !failed.has(c.id)), skipped);
-        skippedAll = skipped;
-        if (rest) again = true;
+        const collected = await collectBatch(enc, pending, { excluded, skipped, carry, check });
+        const changes = collected.batch;
+        carry = collected.carry;
+        if (collected.rest) again = true;
         check();
         const res = await core.syncRequest(syncApiBase(), token, { since, changes });
         check();
         const sent = new Map(changes.map((c) => [c.id, c]));
         // 下载落盘前绝不能确认，否则下轮会把没能保存的新记录当成本机删除。
-        for (const id of res.accepted || []) {
+        const acceptedSet = new Set(res.accepted || []);
+        for (const id of acceptedSet) {
           const change = sent.get(id);
+          if (!change) continue;
           pending.acked[id] = change.updatedAt;
           if (!change.deleted) delete pending.dels[id];
+        }
+        for (const id of res.rejected || []) {
+          if (typeof id === 'string' && sent.has(id) && !acceptedSet.has(id)) {
+            quotaRejected.add(id);
+            excluded.add(id);
+          }
         }
         const result = await applyRemote([...(res.conflicts || []), ...(res.changes || [])], enc, pending, check);
         check();
         for (const id of result.conflicts) conflicts.add(id);
-        for (const id of result.failed) failed.add(id);
+        for (const id of result.failed) { failed.add(id); excluded.add(id); }
         // 继续用临时游标读取健康的后续页；磁盘停在首个失败页之前。冲突也可能来自旧游标之前。
         if (!failed.size) safeCursor = res.cursor;
         else if (res.conflicts?.some(r => failed.has(r?.id))) safeCursor = 0;
@@ -453,9 +519,12 @@ export function syncNow(reason = '') {
         if (!res.more && !again) break;
         if (round === 199) throw Error('同步尚未完成，请点「立即同步」重试');
       }
-      const lastError = failed.size ? incomplete(failed.size) :
-        skippedAll.length ? `有 ${skippedAll.length} 条数据太大未上传（如缩略图），其余已同步` : '';
-      saveMeta({ ...meta, lastSyncAt: failed.size ? meta.lastSyncAt : Date.now(), lastError }, expected);
+      const errors = [];
+      if (failed.size) errors.push(incomplete(failed.size));
+      if (quotaRejected.size) errors.push(`同步空间已满，有 ${quotaRejected.size} 条新增记录未上传（已有记录仍可修改或删除）`);
+      if (skipped.size) errors.push(`有 ${skipped.size} 条数据太大未上传（如缩略图），其余已同步`);
+      const lastError = errors.join('；');
+      saveMeta({ ...meta, lastSyncAt: failed.size || quotaRejected.size ? meta.lastSyncAt : Date.now(), lastError }, expected);
   };
   running = Promise.resolve().then(async () => {
     try {
