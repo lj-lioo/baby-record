@@ -1,12 +1,12 @@
 // 部署配置：推送服务地址（后端）。可在「设置」页覆盖。
 window.BABY_CONFIG = {
   pushApi: 'https://dod-reno-routers-button.trycloudflare.com',
-  appVersion: '1.20.0',   // 发布时同时改 sw.js 的 VERSION 和 js/views/settings.js 的 APP_BUILD
+  appVersion: '1.21.0',   // 发布时同时改 sw.js 的 VERSION 和 js/views/settings.js 的 APP_BUILD
   // 云同步服务地址（Cloudflare Worker 自定义域名，国内可直连）。留空 = 不显示「云同步」。
   syncApi: 'https://sync.jiayouzhaozhao.cn',
   // 照片服务默认 HTTPS（Cloudflare Tunnel → 极空间 8789）。本机设置可覆盖；Tunnel 未就绪前请先按 docs/photo-tunnel.md 装 connector。
   photoApi: 'https://photo.jiayouzhaozhao.cn',
-  // 方案 C 独立云端普通日程开关（默认关闭：零请求、零存储写入、零 UI 变化）。
-  cloudAgendaEnabled: false,
-  cloudAgendaApi: '',
+  // 方案 C 独立云端普通日程。绑定设备后可选存入云端，手动新建仍默认保存在本机。
+  cloudAgendaEnabled: true,
+  cloudAgendaApi: 'https://agenda.jiayouzhaozhao.cn',
 };

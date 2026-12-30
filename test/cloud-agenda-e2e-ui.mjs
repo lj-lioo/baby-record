@@ -33,7 +33,7 @@ const TOMORROW = '2026-12-31';
 
 const enabledConfigJs = `window.BABY_CONFIG = {
   pushApi: '',
-  appVersion: '1.20.0',
+  appVersion: '1.21.0',
   syncApi: '',
   photoApi: '',
   cloudAgendaEnabled: true,

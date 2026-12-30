@@ -3,7 +3,7 @@
 只记录可安全公开的工程上下文。使用方法：先读「当前状态」「踩坑」，只从日志找与本次修改相关的记录。
 
 ## 当前状态
-- 代码基线：`v1.20.0`。静态 iPhone PWA，默认本机存储，可选 Cloudflare Worker/D1 密文同步；部署从 `main` 通过 GitHub Actions 发 `site/` 到 GitHub Pages。架构参见 [README](../README.md)，最新代码和部署记录优先。
+- 代码基线：`v1.21.0`。静态 iPhone PWA，默认本机存储，可选 Cloudflare Worker/D1 密文同步。独立云端普通日程入口已开启，绑定后可选存入云端。部署从 `main` 通过 GitHub Actions 发 `site/` 到 GitHub Pages。架构参见 [README](../README.md)，最新代码和部署记录优先。
 - 记录以本地自然日归组，不重写旧事件时间；跨午夜睡眠按各日分摊。
 - 今日擦脸是独立的每日四次未定时计数，可撤销；维生素 K1 按日程展示，不是常驻卡。
 - 洗澡到期后保留至勾选，实际勾选日加三天再次出现；不是预排固定日历系列。
@@ -18,6 +18,14 @@
 - **已知缺陷**：阶段 0 的 15 项已知缺陷已全部迁入默认 `npm test`（all）的 34 个必过安全基线脚本，单独运行 `npm run test:defects` 当前报告 0 项剩余（退出 0）。后续若新增缺陷复现项，按 JSON 给出来源、当前缺陷、安全目标、复现命令和证据；修复后反转断言迁入必过回归并同步维护白名单。
 
 ## 变更日志（新在前）
+### 2026-12-30 · PR-19 开启云端普通日程（v1.21.0，待发布）
+- **前端**　基于 `origin/main @ f74ed7b`，`site/config.js` 开启 `cloudAgendaEnabled`，接口指向 `https://agenda.jiayouzhaozhao.cn`。与 `site/sw.js`、`site/js/views/settings.js` 同步升至 `1.21.0`，保留唯一空修订号。手动新建默认仍存本机，原家庭同步不变。
+- **灰度交接**　据阶段 2 上线记录，独立 D1 `baby-record-agenda`（`59b2c985-def0-44dc-b852-233ff5d28556`）已完成远端 10 表迁移，`family-agenda` 活跃版 `6adea1f9`，回滚版 `4674eb9d` / `6ab21acf`，两轮各五项冒烟通过。本批未连接生产环境复核、迁移或部署。
+- **防止配置被覆盖**　`agenda/wrangler.toml` 对齐 Workers Builds 的发布配置，顶层声明自定义域名，开启 `CLOUD_AGENDA_ENABLED`，保留 Pages 和两个本机 8080 来源。显式绑定既有 `OAUTH_KV` 与独立 `AGENDA_DB`，避免自动构建切换空命名空间或移除绑定。管理员密钥仅由 Cloudflare 保管。
+- **回归与踩坑**　`test/cloud-agenda-e2e-ui.mjs`、`test/sync-safety-ui.mjs` 仅同步模拟客户端版本和升级重试预期值，保留关闭态及写入失败断言。检查 TOML 段落时要匹配完整表头，避免误命中注释。首次本机升级探测等待更新超时，改在旧版接管并重新打开后触发更新，按激活状态和实际缓存验收。
+- **本地验证**　Windows Node v24.22.1，合成数据。5 个改动脚本 `node --check`、Python `tomllib` 全配置比对、`git diff --check` 通过。`npm run check:guard` 通过（73 个脚本、三处版本一致、70 项预缓存、0 静态环），`npm run verify` 39/39 通过（133.19s）。本机 Chromium 两次验证从 `1.20.0` 升至 `1.21.0`，旧缓存清除，离线重开可见云端入口，本机记录不变，未绑定时无日程接口请求。
+- **验收状态**　独立只读盲审 PASS，已提交待 Linux CI。未发布，待线上版本与 Workers Builds 绑定复核，以及爸妈双机和 Gemini 真机验收。预存未跟踪的根 `package-lock.json` 未改动。
+
 ### 2026-12-30 · PR-18 阶段 3 上线前修补（默认关闭）
 - **范围与状态**　基于 `origin/main @ f8c72eb`，独立只读盲审 PASS，已提交待 Linux CI。未建库、未做远端迁移、未部署 D1 或 Worker，未改线上设置。`site/config.js` 仍为 `cloudAgendaEnabled: false`、`cloudAgendaApi: ''`，三处版本保持 `1.20.0`，未改 `site/sw.js`。
 - **配置与迁移**　`agenda/wrangler.toml` 在 `[vars]` 保持 `CLOUD_AGENDA_ENABLED = "false"`，补齐 Pages 和两个本机 8080 来源，避免启用后合法来源被拒。顶层域名模板放在所有表之前，提醒部署时保留既有 `OAUTH_KV` ID，避免 Wrangler v4 自动新建替换绑定。独立 `AGENDA_DB` 模板注明迁移目录，未填真实 ID 或密钥。`agenda/migrations/0001_cloud_agenda.sql` 移除切换外键的 PRAGMA，远端沿用 D1 默认约束，本地由测试夹具开启。

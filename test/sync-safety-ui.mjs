@@ -407,13 +407,13 @@ await scenario('P1-05 开启、启动升级及切换家庭同步信息写失败�
   assert.equal(await page.evaluate(k => meta().key === k, oldKey), true);
   assert.match(await page.evaluate(() => sync.syncStatus().lastError), /保存失败/);
   const release = await failWrites(page, 'babyrecord.sync');
-  await page.evaluate(() => { BABY_CONFIG.appVersion = '1.20.0'; sync.initSync(); });
+  await page.evaluate(() => { BABY_CONFIG.appVersion = '1.21.0'; sync.initSync(); });
   await page.waitForFunction(() => !sync.syncStatus().running);
   assert.ok(await release() > 0);
   assert.match(await page.evaluate(() => sync.syncStatus().lastError), /保存失败/);
   await page.evaluate(() => dispatchEvent(new Event('online')));
   await page.waitForFunction(() => !sync.syncStatus().running && !sync.syncStatus().lastError);
-  assert.equal(await page.evaluate(() => meta().appVer), '1.20.0');
+  assert.equal(await page.evaluate(() => meta().appVer), '1.21.0');
   await page.evaluate(k => sync.enableSync(k, { confirmSwitch: () => true }), key);
   assert.equal(await page.evaluate(k => meta().key === k, key), true);
 });
