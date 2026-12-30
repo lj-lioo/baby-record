@@ -18,6 +18,19 @@
 - **已知缺陷**：阶段 0 的 15 项已知缺陷已全部迁入默认 `npm test`（all）的 34 个必过安全基线脚本，单独运行 `npm run test:defects` 当前报告 0 项剩余（退出 0）。后续若新增缺陷复现项，按 JSON 给出来源、当前缺陷、安全目标、复现命令和证据；修复后反转断言迁入必过回归并同步维护白名单。
 
 ## 变更日志（新在前）
+### 2026-12-30 · PR-12 修复 `wrangler.toml` `routes` 顺序并补记线上 Worker 部署版本
+- 基于 `main @ 005059e`（PR #31）。本批补记 `baby-record-sync` 线上部署版本，并修复 `sync/worker/wrangler.toml` 的 **P1-13** 段落顺序警告。
+- **线上 Worker 部署记录**（`baby-record-sync`，`main @ 005059e` → `sync.jiayouzhaozhao.cn`，仅记录账户前缀 `4678aa04…`，不含邮箱/令牌/密钥）：
+  - 旧 Version ID：`9f24b2be-318c-45eb-89db-21f43c4d5b0a`
+  - 新 Version ID：`6879463b-289d-4fa1-92bd-96190eb5b1a2`（100% 流量，包体积 `8.91 KiB / gzip 3.13 KiB`）
+  - 部署方式：`versions upload --keep-vars` + `versions deploy`（当时因 `routes` 段落位置触发 `Unexpected fields found in d1_databases[0] field: "routes"` 警告）
+  - 回滚命令：`npx wrangler rollback 9f24b2be-318c-45eb-89db-21f43c4d5b0a`
+  - 线上验证：`GET https://sync.jiayouzhaozhao.cn/v1/health` 返回 HTTP `200`、`{"ok":true,"service":"baby-record-sync","version":1}`
+- **变更文件与行为（PR-12）**：仅修改 `sync/worker/wrangler.toml` 与本文件 `docs/AGENT_DB.md`。将 `routes = [ { pattern = "sync.jiayouzhaozhao.cn", custom_domain = true } ]` 及其紧邻注释行移至顶层键区域（`workers_dev = true` 之后、`[vars]` 与 `[[d1_databases]]` 之前），保持 `name`、`main`、`compatibility_date`、`workers_dev`、`routes`、`[vars]`、`[[d1_databases]]` 所有键与值一字不变，不添加 `account_id`。未改业务代码、测试、版本号 `1.20.0`、`site/sw.js` 或数据库迁移；本次 PR-12 未重新部署 Worker、无行为变化、无数据库迁移。
+- **踩坑与核对**：① TOML 中 `[vars]` 同样开启表段落，`routes` 须移到 `[vars]` 之前（而非仅在 `[[d1_databases]]` 之前），否则会变成 `vars.routes`；② 直接执行 `node sync/worker/test/worker.test.mjs` 因无运行中 Worker 服务而在 14/15 处报 `fetch failed`，改用 `npm run test:service`（由 `tools/run-tests.mjs` 启动临时内存 D1 服务）通过 15/15；③ 工作树初始化即存在未跟踪的根 `package-lock.json`（并非本批生成），保持未动未纳入提交。
+- **验证结果**（Windows，Node v24.22.1，Wrangler 4.177.0 只读 dry-run，Python 3.12.8 `tomllib`）：改前 `wrangler deploy --dry-run` 复现 `Unexpected fields found in d1_databases[0] field: "routes"` 警告；改后该警告消失（退出 0，`Total Upload: 8.91 KiB / gzip: 3.13 KiB`，三项绑定 `env.DB` / `env.ALLOWED_ORIGINS` / `env.SPACE_ALLOWLIST` 不变，仅余 Wrangler 推荐 `cf` CLI 的通用横幅提示）；`tomllib` 校验 `routes` 为顶层数组且不在 `d1_databases[0]` 或 `vars` 下（退出 0）；`npm run test:service` 通过（`sync/worker/test/worker.test.mjs` **15/15**、`sync/photo-server/test.mjs` **9/9**，0.42s）；`npm run check:guard` 通过（63 个 JS/MJS 文件 `node --check`、三处 `1.20.0`、65 个预缓存文件、唯一 `REVISION` 占位行、53 个模块 / 247 条静态依赖 / 0 个循环依赖）；`git diff --check` 通过。
+- **状态与遗留**：独立只读盲审 PASS，已提交待 Linux CI；未重新部署 Worker。未跑全量 `npm test` / UI 测试 / Linux CI（本批仅调 TOML 段落顺序与文档）；未访问生产写入接口。回退仅需撤回本批 TOML 顺序与文档改动（线上 Worker 回滚见上方命令）。
+
 ### 2026-12-30 · PR-11 消除关键循环依赖与渐进类型检查（阶段 1 收官）
 - 基于 `ea67894`（PR #30，阶段 0 全部 15/15 已知缺陷已清零）。本批完成两项零运行时打包器、零新增 npm 依赖的结构性收官改进，未改动业务逻辑、对外 API 签名、数据结构、`localStorage` 键名、三处版本号 `1.20.0` 或 `site/sw.js` 预缓存清单（无新增 `site/js/` 文件）。未触碰 `server/`、`sync/worker/`、`sync/add-item.js` 或 `.github/workflows/`。
 - **循环依赖清零（2 → 0）**：新增零依赖静态扫描护栏 `tools/check-deps.mjs`（支持 `npm run check:deps` 并接入 `tools/check-guard.mjs`），以 Tarjan SCC 检查 `site/js/**/*.js` 的静态 `import`/`export ... from` 环与缺失相对路径（动态 `import()` 仅作提示不计入静态环）。扫描基线共 53 个模块、存在 2 个静态环：① `site/js/photos.js` ↔ `site/js/sync.js`：移除 `photos.js` 对 `sync.js` 的导入，改为内部 `readSyncCreds()`（检查 `!store.loadError` 并安全读取 `localStorage.getItem('babyrecord.sync')`），保持 `sync.js -> photos.js` 单向依赖；② `site/js/views/care.js` ↔ `site/js/views/home.js`：移除 `views/home.js` 对 `views/care.js` 的静态导入，改为在 `views/home.js` 导出 `registerScheduledDoseHandler(fn)`，由 `views/care.js` 模块顶层同步注册 `openScheduledDose`，保留独立装载 `views/home.js` 时的动态 `import('./care.js')` 兜底（`.catch` 防未捕获异常）。整改后 `site/js/` 为 **53 个模块、247 条静态依赖、0 个静态循环依赖**（另含 2 条动态 `import`：`views/freevax.js => views/home.js` 与兜底路径 `views/home.js => views/care.js`）。`store.js` 与 `roles.js`、`agent-owner.js` 等核心模块间无静态环（PR-06 已抽离 `role-policy.js`）。
