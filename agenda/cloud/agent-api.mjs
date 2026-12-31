@@ -1,7 +1,7 @@
 // @ts-check
 import { authenticateGrant, isCloudAgendaEnabled } from './auth.mjs';
 import { DomainError, isValidRequestId, MAX_GRANT_EVENTS, MAX_REPEAT_COUNT, VALID_REPEATS } from './domain.mjs';
-import { createEvents, getRequestStatus, listGrantEvents, updateEvent } from './repo.mjs';
+import { createEvents, deleteEvent, getRequestStatus, listGrantEvents, updateEvent } from './repo.mjs';
 
 /**
  * @typedef {import('./auth.mjs').Env} Env
@@ -33,6 +33,8 @@ export const cloudTools = [
   tool('update', 'Update one cloud appointment with current version and full title/date/time. Refresh on conflict.',
     { ...fields, id: text, version: { type: 'integer', minimum: 1 } }),
   tool('status', 'Check the cloud result for this grant and requestId.', { requestId }),
+  tool('delete', 'Soft-delete one shared active appointment using its current version. Reuse requestId on retry.',
+    { id: text, version: { type: 'integer', minimum: 1 }, requestId }),
 ];
 
 /** REST 与 MCP 共用同一份工具参数白名单。日历、标题、重复与乐观锁由仓储进一步校验。
@@ -59,17 +61,21 @@ function validate(action, args) {
 }
 
 /** 每个 HTTP 请求单独鉴权，包括 MCP 握手、通知与工具发现。执行器仅在该请求内使用。
- * @param {Env | undefined} env @param {string} secret @returns {Promise<Execute>} */
+ * @param {Env | undefined} env @param {string} secret @returns {Promise<{execute: Execute, tools: Tool[]}>} */
 export async function authorizeCloudAgent(env, secret) {
   if (!isCloudAgendaEnabled(env) || !env?.AGENDA_DB) {
     throw new DomainError('cloud_disabled', '云端日程未启用', 503);
   }
   const db = env.AGENDA_DB;
-  const { spaceId, grantId, actorId, actorType, canWrite } = await authenticateGrant(db, secret);
-  return async (action, args) => {
-    if (!canWrite && (action === 'create' || action === 'update')) {
-      throw new DomainError('forbidden', '只读权限', 403);
-    }
+  const { spaceId, grantId, actorId, actorType, permissions } = await authenticateGrant(db, secret);
+  const allowed = new Set(['status']);
+  if (permissions.read) allowed.add('list');
+  if (permissions.create) allowed.add('create');
+  if (permissions.update) allowed.add('update');
+  if (permissions.delete) allowed.add('delete');
+  /** @type {Execute} */
+  const execute = async (action, args) => {
+    if (!allowed.has(action)) throw new DomainError('forbidden', '未授权该操作', 403);
     validate(action, args);
     const actor = { spaceId, actorId, actorType, requestId: args.requestId };
     const { title, date, time } = args;
@@ -80,10 +86,13 @@ export async function authorizeCloudAgent(env, secret) {
         return createEvents(db, { ...actor, title, date, time, repeat: args.repeat, count: args.count });
       case 'update':
         return updateEvent(db, { ...actor, title, date, time, eventId: args.id, expectedVersion: args.version });
+      case 'delete':
+        return deleteEvent(db, { ...actor, eventId: args.id, expectedVersion: args.version });
       case 'status':
         return getRequestStatus(db, actor);
       default:
         throw new DomainError('not_found', '未知工具', 404);
     }
   };
+  return { execute, tools: cloudTools.filter(t => allowed.has(t.name)) };
 }

@@ -235,69 +235,46 @@ function formatCloudEvent(row) {
 }
 
 /**
+ * 同一 SQL 快照判断空间、主体、操作权限并读取本主体回执。
+ * LEFT JOIN 保留未授权与无回执的区别，拒绝访问时不取回任何回执字段。
  * @param {D1Like} db
- * @param {{ spaceId: string, actorType: ActorType, actorId: string, requireWrite: boolean, requireAdmin?: boolean }} params
+ * @param {{ spaceId: string, actorType: ActorType, actorId: string, action: 'create' | 'update' | 'delete' | 'read' | 'status' | 'undo', requestId?: string | null }} params
  * @returns {Promise<{ ok: true, actor: any } | RepoErrResult>}
  */
-async function checkActor(db, { spaceId, actorType, actorId, requireWrite, requireAdmin = false }) {
-  const space = await db
-    .prepare('SELECT space_id, status FROM spaces WHERE space_id = ?')
-    .bind(spaceId)
-    .first();
-  if (!space || space.status !== 'active') {
-    return fail(403, 'rejected', 'space_inactive', '空间不存在或已停用');
-  }
-  if (actorType === 'device') {
-    const dev = await db
-      .prepare('SELECT device_id, label, role, status FROM devices WHERE space_id = ? AND device_id = ?')
-      .bind(spaceId, actorId)
-      .first();
-    if (!dev || dev.status !== 'active') {
-      return fail(401, 'rejected', 'unauthorized', '未授权或设备已撤销');
-    }
-    if (requireAdmin && dev.role !== 'admin') {
-      return fail(403, 'rejected', 'forbidden', '仅管理员设备可执行此操作');
-    }
-    if (requireWrite && !['admin', 'editor'].includes(dev.role)) {
-      return fail(403, 'rejected', 'forbidden', '只读权限');
-    }
-    return { ok: true, actor: dev };
-  }
-  if (actorType === 'grant') {
-    if (requireAdmin) {
-      return fail(403, 'rejected', 'forbidden', '仅管理员设备可执行此操作');
-    }
-    const grant = await db
-      .prepare(
-        'SELECT grant_id, agent_name, can_write, status, max_events, max_writes, write_count FROM grants WHERE space_id = ? AND grant_id = ?'
-      )
-      .bind(spaceId, actorId)
-      .first();
-    if (!grant || grant.status !== 'active') {
-      return fail(401, 'rejected', 'unauthorized', '未授权或授权已撤销');
-    }
-    if (requireWrite && Number(grant.can_write) !== 1) {
-      return fail(403, 'rejected', 'forbidden', '只读权限');
-    }
-    return { ok: true, actor: grant };
-  }
-  return fail(401, 'rejected', 'unauthorized', '未授权');
+async function checkActor(db, { spaceId, actorType, actorId, action, requestId = null }) {
+  if (actorType !== 'device' && actorType !== 'grant') return fail(401, 'rejected', 'unauthorized', '未授权');
+  const actorSql = actorType === 'grant'
+    ? `SELECT s.space_id, g.grant_id AS actor_id, g.can_create, g.can_update, g.can_delete,
+              g.max_events, g.max_writes, g.write_count,
+              CASE ? WHEN 'read' THEN g.can_read WHEN 'create' THEN g.can_create
+                     WHEN 'update' THEN g.can_update WHEN 'delete' THEN g.can_delete
+                     WHEN 'status' THEN 1 ELSE 0 END AS allowed
+       FROM spaces s LEFT JOIN grants g ON g.space_id = s.space_id AND g.grant_id = ?
+         AND g.status = 'active' AND 1 IN (g.can_read, g.can_create, g.can_update, g.can_delete)`
+    : `SELECT s.space_id, d.device_id AS actor_id,
+              CASE ? WHEN 'undo' THEN d.role = 'admin' WHEN 'read' THEN 1 WHEN 'status' THEN 1
+                     ELSE d.role IN ('admin', 'editor') END AS allowed
+       FROM spaces s LEFT JOIN devices d ON d.space_id = s.space_id AND d.device_id = ? AND d.status = 'active'`;
+  const row = await db.prepare(`WITH actor AS (
+      ${actorSql} WHERE s.space_id = ? AND s.status = 'active'
+    )
+    SELECT a.*, r.payload_hash, r.status, r.result_json
+    FROM actor a LEFT JOIN requests r ON a.allowed = 1 AND r.space_id = a.space_id
+      AND r.actor_type = ? AND r.actor_id = a.actor_id AND r.request_id = ?`)
+    .bind(action, actorId, spaceId, actorType, requestId).first();
+  if (!row) return fail(403, 'rejected', 'space_inactive', '空间不存在或已停用');
+  if (!row.actor_id) return fail(401, 'rejected', 'unauthorized', '未授权或凭据已撤销');
+  if (row.allowed !== 1) return fail(403, 'rejected', 'forbidden', '未授权该操作');
+  return { ok: true, actor: row };
 }
 
 /**
- * 核对已存请求，区分幂等重放与 requestId 载荷篡改冲突。
- * @param {D1Like} db
- * @param {{ spaceId: string, actorType: ActorType, actorId: string, requestId: string, payloadHash: string }} params
- * @returns {Promise<RepoWriteResult | null>}
+ * 只解析上述快照，不再单独查询回执。
+ * @param {any} row @param {string} requestId @param {string} payloadHash
+ * @returns {RepoWriteResult | null}
  */
-async function checkExistingRequest(db, { spaceId, actorType, actorId, requestId, payloadHash }) {
-  const row = await db
-    .prepare(
-      'SELECT payload_hash, status, result_json FROM requests WHERE space_id = ? AND actor_type = ? AND actor_id = ? AND request_id = ?'
-    )
-    .bind(spaceId, actorType, actorId, requestId)
-    .first();
-  if (!row) return null;
+function checkExistingRequest(row, requestId, payloadHash) {
+  if (row.status == null) return null;
   if (row.payload_hash !== payloadHash) {
     return fail(409, 'conflict', 'request_id_reused', '请求编号已被其他内容占用', { requestId });
   }
@@ -429,7 +406,7 @@ export async function createEvents(db, input) {
           `UPDATE grants
            SET write_count = write_count + 1, updated_at = ?, last_mutation_id = ?
            WHERE space_id = ? AND grant_id = ?
-             AND status = 'active' AND can_write = 1 AND write_count < max_writes
+             AND status = 'active' AND can_create = 1 AND write_count < max_writes
              AND (SELECT COUNT(*) FROM grant_events WHERE space_id = ? AND grant_id = ?) + ? <= max_events
              AND EXISTS (SELECT 1 FROM spaces WHERE space_id = ? AND status = 'active')`
         )
@@ -447,7 +424,7 @@ export async function createEvents(db, input) {
     const authClause =
       actorType === 'device'
         ? `EXISTS (SELECT 1 FROM devices WHERE space_id = ? AND device_id = ? AND status = 'active' AND role IN ('admin', 'editor'))`
-        : `EXISTS (SELECT 1 FROM grants WHERE space_id = ? AND grant_id = ? AND status = 'active' AND can_write = 1 AND last_mutation_id = ?)`;
+        : `EXISTS (SELECT 1 FROM grants WHERE space_id = ? AND grant_id = ? AND status = 'active' AND can_create = 1 AND last_mutation_id = ?)`;
     const authBinds = actorType === 'device' ? [spaceId, actorId] : [spaceId, actorId, mutId];
     stmts.push(
       db
@@ -602,9 +579,9 @@ export async function createEvents(db, input) {
     return { ok: true, httpStatus: 200, ...resultBody };
   } catch (err) {
     if (!isConstraintError(err)) throw err;
-    const auth = await checkActor(db, { spaceId, actorType, actorId, requireWrite: true });
+    const auth = await checkActor(db, { spaceId, actorType, actorId, action: 'create', requestId });
     if (!auth.ok) return auth;
-    const existing = await checkExistingRequest(db, { spaceId, actorType, actorId, requestId, payloadHash });
+    const existing = checkExistingRequest(auth.actor, requestId, payloadHash);
     if (existing) return existing;
     if (actorType === 'grant') {
       const quotaErr = await checkGrantQuota(db, spaceId, actorId, expectedCount, auth.actor);
@@ -670,6 +647,9 @@ export async function updateEvent(db, input) {
   if (typeof eventId !== 'string' || !eventId || !Number.isSafeInteger(expectedVersion) || expectedVersion < 1) {
     return fail(400, 'rejected', 'invalid_version', '请先查询日程版本', { requestId });
   }
+  if (actorType === 'grant' && input.status !== undefined) {
+    return fail(400, 'rejected', 'invalid_request', '智能体不能更改日程状态', { requestId });
+  }
   let title, titleNorm, date, time, noteInput, remindersInput, statusInput;
   try {
     title = validateTitle(input.title);
@@ -718,54 +698,101 @@ export async function updateEvent(db, input) {
       : { action: 'update', eventId, expectedVersion, title, date, time };
   const payloadHash = await canonicalPayloadHash(payload);
 
-  // 先核对权限与幂等重放（确保已成功但回包丢失的重试在版本已递增/额度已满时仍返回 applied）。
-  const authPre = await checkActor(db, { spaceId, actorType, actorId, requireWrite: true });
-  if (!authPre.ok) return authPre;
-  const existingPre = await checkExistingRequest(db, { spaceId, actorType, actorId, requestId, payloadHash });
-  if (existingPre) return existingPre;
-  if (actorType === 'grant') {
-    const quotaErr = await checkGrantQuota(db, spaceId, actorId, 0, authPre.actor);
-    if (quotaErr) return { ...quotaErr, requestId };
+  return mutateEvent(db, input, payloadHash, { title, titleNorm, date, time, noteInput, remindersInput, statusInput });
+}
+
+/** @param {D1Like} db @param {DeleteEventInput} input @returns {Promise<RepoWriteResult>} */
+export async function deleteEvent(db, input) {
+  const { spaceId, actorType, actorId, requestId, eventId, expectedVersion } = input;
+  if (!spaceId || !actorId || !['device', 'grant'].includes(actorType)) {
+    return fail(401, 'rejected', 'unauthorized', '未授权');
+  }
+  if (!isValidRequestId(requestId)) {
+    return fail(400, 'rejected', 'invalid_request_id', '请提供有效请求编号', { requestId });
+  }
+  if (typeof eventId !== 'string' || !eventId || !Number.isSafeInteger(expectedVersion) || expectedVersion < 1) {
+    return fail(400, 'rejected', 'invalid_version', '请先查询日程版本', { requestId });
+  }
+  const payloadHash = await canonicalPayloadHash({ action: 'delete', eventId, expectedVersion });
+  return mutateEvent(db, input, payloadHash, null);
+}
+
+/** 修改与软删除共用版本锁、授权范围、额度和回执事务。只有设备可删除已完成或已取消的日程。
+ * @param {D1Like} db @param {DeleteEventInput} input @param {string} payloadHash
+ * @param {{title: string, titleNorm: string, date: string, time: string, noteInput?: string,
+ *   remindersInput?: import('./domain.mjs').ReminderItem[], statusInput?: EventStatus} | null} change
+ * @returns {Promise<RepoWriteResult>}
+ */
+async function mutateEvent(db, input, payloadHash, change) {
+  const { spaceId, actorType, actorId, requestId, eventId, expectedVersion } = input;
+  const action = change ? 'update' : 'delete';
+  const activeOnly = change !== null || actorType === 'grant';
+  // 回执只返回给当前仍有操作权限的主体，并优先于额度与版本冲突。
+  async function checkRequest() {
+    const auth = await checkActor(db, { spaceId, actorType, actorId, action, requestId });
+    if (!auth.ok) return auth;
+    const existing = checkExistingRequest(auth.actor, requestId, payloadHash);
+    if (existing) return existing;
+    if (actorType === 'grant') {
+      const quotaErr = await checkGrantQuota(db, spaceId, actorId, 0, auth.actor);
+      if (quotaErr) return { ...quotaErr, requestId };
+    }
+    return null;
   }
 
-  const before = await readAccessibleEvent(db, spaceId, actorType, actorId, eventId);
-  if (!before) {
-    return fail(404, 'rejected', 'not_found', '未找到可操作的日程', { requestId });
-  }
-  if (before.status !== 'active') {
-    return fail(409, 'rejected', 'event_not_active', '日程已完成或已取消', { requestId });
-  }
-  if (Number(before.revision) !== expectedVersion) {
-    return fail(409, 'conflict', 'version_conflict', '版本已变化，请重新查询', {
-      requestId,
-      currentVersion: Number(before.revision),
-    });
-  }
-
-  let nextReminders;
-  try {
-    if (actorType === 'device' && remindersInput !== undefined) {
-      nextReminders = remindersInput;
-    } else {
-      nextReminders = rebaseRemindersOnUpdate({
-        beforeDate: String(before.date),
-        beforeTime: String(before.time),
-        beforeReminders: parseReminders(before.reminders_json),
-        newDate: date,
-        newTime: time,
+  /** @param {any} row */
+  function eventConflict(row) {
+    if (!row) return fail(404, 'rejected', 'not_found', '未找到可操作的日程', { requestId });
+    if (activeOnly && row.status !== 'active') return fail(409, 'rejected', 'event_not_active', '日程已完成或已取消', { requestId });
+    if (Number(row.revision) !== expectedVersion) {
+      return fail(409, 'conflict', 'version_conflict', '版本已变化，请重新查询', {
+        requestId, currentVersion: Number(row.revision),
       });
     }
-  } catch (err) {
-    if (err instanceof DomainError) {
-      return fail(err.httpStatus, 'rejected', err.code, err.message, { requestId });
-    }
-    throw err;
+    return null;
   }
 
+  const preflight = await checkRequest();
+  if (preflight) return preflight;
+  const before = await readAccessibleEvent(db, spaceId, actorType, actorId, eventId);
+  const conflict = eventConflict(before);
+  // 并发同号请求可能在首次查回执与读取日程之间完成。
+  if (conflict) return (await checkRequest()) ?? conflict;
+
   const now = input.now ?? Date.now();
-  const nextNote = actorType === 'device' && noteInput !== undefined ? noteInput : String(before.note || '');
-  const nextStatus = actorType === 'device' && statusInput !== undefined ? statusInput : 'active';
-  const nextCompletedAt = nextStatus === 'done' ? now : null;
+  const permissionColumn = change ? 'can_update' : 'can_delete';
+  let setClause = 'deleted_at = ?';
+  let values = [now];
+  if (change) {
+    const { title, titleNorm, date, time, noteInput, remindersInput, statusInput } = change;
+    let nextReminders;
+    try {
+      if (actorType === 'device' && remindersInput !== undefined) {
+        nextReminders = remindersInput;
+      } else {
+        nextReminders = rebaseRemindersOnUpdate({
+          beforeDate: String(before.date),
+          beforeTime: String(before.time),
+          beforeReminders: parseReminders(before.reminders_json),
+          newDate: date,
+          newTime: time,
+        });
+      }
+    } catch (err) {
+      if (err instanceof DomainError) {
+        return fail(err.httpStatus, 'rejected', err.code, err.message, { requestId });
+      }
+      throw err;
+    }
+
+    setClause = 'title = ?, title_norm = ?, date = ?, time = ?, reminders_json = ?';
+    values = [title, titleNorm, date, time, JSON.stringify(nextReminders)];
+    if (actorType === 'device') {
+      const nextStatus = statusInput ?? 'active';
+      setClause += ', note = ?, status = ?, completed_at = ?';
+      values.push(noteInput ?? String(before.note || ''), nextStatus, nextStatus === 'done' ? now : null);
+    }
+  }
   const nextRevision = expectedVersion + 1;
   const mutId = crypto.randomUUID();
   const auditId = 'aud_' + crypto.randomUUID();
@@ -787,6 +814,7 @@ export async function updateEvent(db, input) {
     reminders_json: before.reminders_json,
     status: before.status,
     completed_at: before.completed_at,
+    ...(!change && { deleted_at: before.deleted_at }),
     revision: Number(before.revision),
   };
 
@@ -795,11 +823,10 @@ export async function updateEvent(db, input) {
     db
       .prepare(
         `UPDATE events
-         SET title = ?, title_norm = ?, date = ?, time = ?, note = ?, reminders_json = ?,
-             status = ?, completed_at = ?, revision = revision + 1, updated_at = ?,
+         SET ${setClause}, revision = revision + 1, updated_at = ?,
              updated_by_type = ?, updated_by_id = ?, last_mutation_id = ?
          WHERE space_id = ? AND event_id = ? AND revision = ?
-           AND deleted_at IS NULL AND status = 'active'
+           AND deleted_at IS NULL ${activeOnly ? "AND status = 'active'" : ''}
            AND EXISTS (SELECT 1 FROM spaces WHERE space_id = ? AND status = 'active')
            AND (
              (? = 'device' AND EXISTS (
@@ -809,21 +836,14 @@ export async function updateEvent(db, input) {
              OR
              (? = 'grant' AND EXISTS (
                SELECT 1 FROM grants WHERE space_id = ? AND grant_id = ?
-                 AND status = 'active' AND can_write = 1 AND write_count < max_writes
+                 AND status = 'active' AND ${permissionColumn} = 1 AND write_count < max_writes
              ) AND EXISTS (
                SELECT 1 FROM grant_events WHERE space_id = ? AND grant_id = ? AND event_id = ?
              ))
            )`
       )
       .bind(
-        title,
-        titleNorm,
-        date,
-        time,
-        nextNote,
-        JSON.stringify(nextReminders),
-        nextStatus,
-        nextCompletedAt,
+        ...values,
         now,
         actorType,
         actorId,
@@ -851,7 +871,7 @@ export async function updateEvent(db, input) {
           `UPDATE grants
            SET write_count = write_count + 1, updated_at = ?, last_mutation_id = ?
            WHERE space_id = ? AND grant_id = ?
-             AND status = 'active' AND can_write = 1 AND write_count < max_writes
+             AND status = 'active' AND ${permissionColumn} = 1 AND write_count < max_writes
              AND EXISTS (
                SELECT 1 FROM events WHERE space_id = ? AND event_id = ?
                  AND revision = ? AND last_mutation_id = ?
@@ -866,18 +886,18 @@ export async function updateEvent(db, input) {
       .prepare(
         `INSERT INTO changes (space_id, seq, entity_type, entity_id, revision, change_type, created_at)
          SELECT e.space_id, (SELECT COALESCE(MAX(seq), 0) + 1 FROM changes WHERE space_id = ?),
-                'event', e.event_id, e.revision, 'upsert', ?
+                'event', e.event_id, e.revision, ?, ?
          FROM events e
          WHERE e.space_id = ? AND e.event_id = ? AND e.last_mutation_id = ?`
       )
-      .bind(spaceId, now, spaceId, eventId, mutId),
+      .bind(spaceId, change ? 'upsert' : 'delete', now, spaceId, eventId, mutId),
     db
       .prepare(
         `INSERT INTO audit (
            space_id, audit_id, request_id, actor_type, actor_id, action,
            target_ids_json, before_json, after_versions_json, created_at
          )
-         SELECT ?, ?, ?, ?, ?, 'event_update', ?, ?, ?, ?
+         SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
          WHERE EXISTS (SELECT 1 FROM events WHERE space_id = ? AND event_id = ? AND last_mutation_id = ?)`
       )
       .bind(
@@ -886,6 +906,7 @@ export async function updateEvent(db, input) {
         requestId,
         actorType,
         actorId,
+        'event_' + action,
         JSON.stringify([eventId]),
         JSON.stringify(beforeSnapshot),
         JSON.stringify({ [eventId]: nextRevision }),
@@ -901,7 +922,7 @@ export async function updateEvent(db, input) {
            status, expected_count, committed_count, result_json, created_at, updated_at
          )
          SELECT
-           ?, ?, ?, ?, 'update', ?,
+           ?, ?, ?, ?, ?, ?,
            'applied', 1,
            CASE
              WHEN ? = 'grant' AND NOT EXISTS (
@@ -916,6 +937,7 @@ export async function updateEvent(db, input) {
         actorType,
         actorId,
         requestId,
+        action,
         payloadHash,
         actorType,
         spaceId,
@@ -935,183 +957,9 @@ export async function updateEvent(db, input) {
     return { ok: true, httpStatus: 200, ...resultBody };
   } catch (err) {
     if (!isConstraintError(err)) throw err;
-    const auth = await checkActor(db, { spaceId, actorType, actorId, requireWrite: true });
-    if (!auth.ok) return auth;
-    const existing = await checkExistingRequest(db, { spaceId, actorType, actorId, requestId, payloadHash });
-    if (existing) return existing;
-    if (actorType === 'grant') {
-      const quotaErr = await checkGrantQuota(db, spaceId, actorId, 0, auth.actor);
-      if (quotaErr) return { ...quotaErr, requestId };
-    }
     const cur = await readAccessibleEvent(db, spaceId, actorType, actorId, eventId);
-    if (!cur) return fail(404, 'rejected', 'not_found', '未找到可操作的日程', { requestId });
-    if (cur.status !== 'active') return fail(409, 'rejected', 'event_not_active', '日程已完成或已取消', { requestId });
-    if (Number(cur.revision) !== expectedVersion) {
-      return fail(409, 'conflict', 'version_conflict', '版本已变化，请重新查询', {
-        requestId,
-        currentVersion: Number(cur.revision),
-      });
-    }
-    throw err;
-  }
-}
-
-/**
- * 软删除单条云端日程（仅设备 admin/editor，强制 expectedVersion 与 0 行回滚闸门）。
- * @param {D1Like} db
- * @param {DeleteEventInput} input
- * @returns {Promise<RepoWriteResult>}
- */
-export async function deleteEvent(db, input) {
-  const { spaceId, actorType, actorId, requestId, eventId, expectedVersion } = input;
-  if (actorType !== 'device') {
-    return fail(403, 'rejected', 'forbidden', '智能体不能删除日程', { requestId });
-  }
-  if (!spaceId || !actorId) {
-    return fail(401, 'rejected', 'unauthorized', '未授权');
-  }
-  if (!isValidRequestId(requestId)) {
-    return fail(400, 'rejected', 'invalid_request_id', '请提供有效请求编号', { requestId });
-  }
-  if (typeof eventId !== 'string' || !eventId || !Number.isSafeInteger(expectedVersion) || expectedVersion < 1) {
-    return fail(400, 'rejected', 'invalid_version', '请先查询日程版本', { requestId });
-  }
-
-  const payloadHash = await canonicalPayloadHash({ action: 'delete', eventId, expectedVersion });
-  const authPre = await checkActor(db, { spaceId, actorType, actorId, requireWrite: true });
-  if (!authPre.ok) return authPre;
-  const existingPre = await checkExistingRequest(db, { spaceId, actorType, actorId, requestId, payloadHash });
-  if (existingPre) return existingPre;
-
-  const before = await db
-    .prepare('SELECT * FROM events WHERE space_id = ? AND event_id = ? AND deleted_at IS NULL')
-    .bind(spaceId, eventId)
-    .first();
-  if (!before) {
-    return fail(404, 'rejected', 'not_found', '未找到可操作的日程', { requestId });
-  }
-  if (Number(before.revision) !== expectedVersion) {
-    return fail(409, 'conflict', 'version_conflict', '版本已变化，请重新查询', {
-      requestId,
-      currentVersion: Number(before.revision),
-    });
-  }
-
-  const now = input.now ?? Date.now();
-  const nextRevision = expectedVersion + 1;
-  const mutId = crypto.randomUUID();
-  const auditId = 'aud_' + crypto.randomUUID();
-  const resultBody = {
-    requestId,
-    status: /** @type {const} */ ('applied'),
-    mode: /** @type {const} */ ('cloud'),
-    eventIds: [eventId],
-    versions: { [eventId]: nextRevision },
-    committedAt: now,
-  };
-  const beforeSnapshot = {
-    event_id: before.event_id,
-    title: before.title,
-    title_norm: before.title_norm,
-    date: before.date,
-    time: before.time,
-    note: before.note,
-    reminders_json: before.reminders_json,
-    status: before.status,
-    completed_at: before.completed_at,
-    deleted_at: before.deleted_at,
-    revision: Number(before.revision),
-  };
-
-  const stmts = [
-    db
-      .prepare(
-        `UPDATE events
-         SET deleted_at = ?, revision = revision + 1, updated_at = ?,
-             updated_by_type = 'device', updated_by_id = ?, last_mutation_id = ?
-         WHERE space_id = ? AND event_id = ? AND revision = ? AND deleted_at IS NULL
-           AND EXISTS (SELECT 1 FROM spaces WHERE space_id = ? AND status = 'active')
-           AND EXISTS (
-             SELECT 1 FROM devices WHERE space_id = ? AND device_id = ?
-               AND status = 'active' AND role IN ('admin', 'editor')
-           )`
-      )
-      .bind(now, now, actorId, mutId, spaceId, eventId, expectedVersion, spaceId, spaceId, actorId),
-    db
-      .prepare(
-        `INSERT INTO changes (space_id, seq, entity_type, entity_id, revision, change_type, created_at)
-         SELECT e.space_id, (SELECT COALESCE(MAX(seq), 0) + 1 FROM changes WHERE space_id = ?),
-                'event', e.event_id, e.revision, 'delete', ?
-         FROM events e
-         WHERE e.space_id = ? AND e.event_id = ? AND e.last_mutation_id = ?`
-      )
-      .bind(spaceId, now, spaceId, eventId, mutId),
-    db
-      .prepare(
-        `INSERT INTO audit (
-           space_id, audit_id, request_id, actor_type, actor_id, action,
-           target_ids_json, before_json, after_versions_json, created_at
-         )
-         SELECT ?, ?, ?, 'device', ?, 'event_delete', ?, ?, ?, ?
-         WHERE EXISTS (SELECT 1 FROM events WHERE space_id = ? AND event_id = ? AND last_mutation_id = ?)`
-      )
-      .bind(
-        spaceId,
-        auditId,
-        requestId,
-        actorId,
-        JSON.stringify([eventId]),
-        JSON.stringify(beforeSnapshot),
-        JSON.stringify({ [eventId]: nextRevision }),
-        now,
-        spaceId,
-        eventId,
-        mutId
-      ),
-    db
-      .prepare(
-        `INSERT INTO requests (
-           space_id, actor_type, actor_id, request_id, action, payload_hash,
-           status, expected_count, committed_count, result_json, created_at, updated_at
-         )
-         SELECT ?, 'device', ?, ?, 'delete', ?, 'applied', 1,
-                (SELECT COUNT(*) FROM events WHERE space_id = ? AND event_id = ? AND last_mutation_id = ?),
-                ?, ?, ?`
-      )
-      .bind(
-        spaceId,
-        actorId,
-        requestId,
-        payloadHash,
-        spaceId,
-        eventId,
-        mutId,
-        JSON.stringify(resultBody),
-        now,
-        now
-      ),
-  ];
-
-  try {
-    await db.batch(stmts);
-    return { ok: true, httpStatus: 200, ...resultBody };
-  } catch (err) {
-    if (!isConstraintError(err)) throw err;
-    const auth = await checkActor(db, { spaceId, actorType, actorId, requireWrite: true });
-    if (!auth.ok) return auth;
-    const existing = await checkExistingRequest(db, { spaceId, actorType, actorId, requestId, payloadHash });
-    if (existing) return existing;
-    const cur = await db
-      .prepare('SELECT revision, deleted_at FROM events WHERE space_id = ? AND event_id = ?')
-      .bind(spaceId, eventId)
-      .first();
-    if (!cur || cur.deleted_at !== null) return fail(404, 'rejected', 'not_found', '未找到可操作的日程', { requestId });
-    if (Number(cur.revision) !== expectedVersion) {
-      return fail(409, 'conflict', 'version_conflict', '版本已变化，请重新查询', {
-        requestId,
-        currentVersion: Number(cur.revision),
-      });
-    }
+    const result = (await checkRequest()) ?? eventConflict(cur);
+    if (result) return result;
     throw err;
   }
 }
@@ -1136,9 +984,9 @@ export async function undoAudit(db, input) {
   }
 
   const payloadHash = await canonicalPayloadHash({ action: 'undo', auditId });
-  const authPre = await checkActor(db, { spaceId, actorType, actorId, requireWrite: true, requireAdmin: true });
+  const authPre = await checkActor(db, { spaceId, actorType, actorId, action: 'undo', requestId });
   if (!authPre.ok) return authPre;
-  const existingPre = await checkExistingRequest(db, { spaceId, actorType, actorId, requestId, payloadHash });
+  const existingPre = checkExistingRequest(authPre.actor, requestId, payloadHash);
   if (existingPre) return existingPre;
 
   const auditRow = await db
@@ -1349,9 +1197,9 @@ export async function undoAudit(db, input) {
     return { ok: true, httpStatus: 200, ...resultBody };
   } catch (err) {
     if (!isConstraintError(err)) throw err;
-    const auth = await checkActor(db, { spaceId, actorType, actorId, requireWrite: true, requireAdmin: true });
+    const auth = await checkActor(db, { spaceId, actorType, actorId, action: 'undo', requestId });
     if (!auth.ok) return auth;
-    const existing = await checkExistingRequest(db, { spaceId, actorType, actorId, requestId, payloadHash });
+    const existing = checkExistingRequest(auth.actor, requestId, payloadHash);
     if (existing) return existing;
     return fail(409, 'conflict', 'version_conflict', '记录已变化，无法撤销，请在日程中核对', { requestId });
   }
@@ -1363,7 +1211,7 @@ export async function undoAudit(db, input) {
  * @param {{ spaceId: string, grantId: string, cursor?: string | null, limit?: number }} input
  */
 export async function listGrantEvents(db, { spaceId, grantId, cursor = null, limit = MAX_GRANT_EVENTS }) {
-  const auth = await checkActor(db, { spaceId, actorType: 'grant', actorId: grantId, requireWrite: false });
+  const auth = await checkActor(db, { spaceId, actorType: 'grant', actorId: grantId, action: 'read' });
   if (!auth.ok) return auth;
   const pageSize = Math.max(1, Math.min(MAX_GRANT_EVENTS, Number.isInteger(limit) ? limit : MAX_GRANT_EVENTS));
 
@@ -1376,20 +1224,15 @@ export async function listGrantEvents(db, { spaceId, grantId, cursor = null, lim
     after = parsed;
   }
 
-  const sql = after
-    ? `SELECT e.event_id, e.title, e.date, e.time, e.revision
+  const sql = `SELECT e.event_id, e.title, e.date, e.time, e.revision
        FROM grant_events ge
+       JOIN grants g ON g.space_id = ge.space_id AND g.grant_id = ge.grant_id
+       JOIN spaces s ON s.space_id = ge.space_id
        JOIN events e ON e.space_id = ge.space_id AND e.event_id = ge.event_id
        WHERE ge.space_id = ? AND ge.grant_id = ?
+         AND s.status = 'active' AND g.status = 'active' AND g.can_read = 1
          AND e.status = 'active' AND e.deleted_at IS NULL
-         AND (e.date > ? OR (e.date = ? AND e.time > ?) OR (e.date = ? AND e.time = ? AND e.event_id > ?))
-       ORDER BY e.date ASC, e.time ASC, e.event_id ASC
-       LIMIT ?`
-    : `SELECT e.event_id, e.title, e.date, e.time, e.revision
-       FROM grant_events ge
-       JOIN events e ON e.space_id = ge.space_id AND e.event_id = ge.event_id
-       WHERE ge.space_id = ? AND ge.grant_id = ?
-         AND e.status = 'active' AND e.deleted_at IS NULL
+         ${after ? 'AND (e.date > ? OR (e.date = ? AND e.time > ?) OR (e.date = ? AND e.time = ? AND e.event_id > ?))' : ''}
        ORDER BY e.date ASC, e.time ASC, e.event_id ASC
        LIMIT ?`;
 
@@ -1413,7 +1256,7 @@ export async function listGrantEvents(db, { spaceId, grantId, cursor = null, lim
   return {
     ok: /** @type {const} */ (true),
     mode: /** @type {const} */ ('cloud'),
-    write: Number(auth.actor.can_write) === 1,
+    write: [auth.actor.can_create, auth.actor.can_update, auth.actor.can_delete].includes(1),
     events,
     nextCursor,
   };
@@ -1493,15 +1336,10 @@ export async function syncChanges(db, spaceId, since = 0, limit = 100, now = Dat
  * @param {{ spaceId: string, actorType: ActorType, actorId: string, requestId: string }} input
  */
 export async function getRequestStatus(db, { spaceId, actorType, actorId, requestId }) {
-  const auth = await checkActor(db, { spaceId, actorType, actorId, requireWrite: false });
+  const auth = await checkActor(db, { spaceId, actorType, actorId, action: 'status', requestId });
   if (!auth.ok) return auth;
-  const row = await db
-    .prepare(
-      'SELECT status, result_json, updated_at FROM requests WHERE space_id = ? AND actor_type = ? AND actor_id = ? AND request_id = ?'
-    )
-    .bind(spaceId, actorType, actorId, requestId)
-    .first();
-  if (!row) {
+  const row = auth.actor;
+  if (row.status == null) {
     return { requestId, status: /** @type {const} */ ('unknown'), mode: /** @type {const} */ ('cloud') };
   }
   let parsed = {};

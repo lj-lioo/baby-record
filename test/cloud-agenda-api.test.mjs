@@ -114,7 +114,7 @@ test('C01/C02 A 离线后 Gemini 经 OAuth MCP 写入，B 增量拉取并改期�
   assert.ok(created.committedAt > 0);
   assert.deepEqual(await call(rest + 'status', g.token, { requestId: event.requestId }), created);
   assert.deepEqual(content(await call('/mcp', access, tool('status', { requestId: event.requestId }))), created);
-  assert.equal((await call('/mcp', access, tool('delete'))).error.code, -32602);
+  assert.equal(content(await call('/mcp', access, tool('delete'))).code, 'forbidden');
   assert.deepEqual(await call(rest + 'create', g.token, event), created);
   const first = await call('sync', b.token, { since: 0 });
   assert.equal(first.cursor, 1);
@@ -155,7 +155,7 @@ test('P0-14/C06 实时校验同意表单、历史 OAuth 与 REST，独立撤权�
   assert.equal((await call(rest + 'status', dot.token, { requestId: event.requestId })).status, 'unknown');
   const hidden = await call(rest + 'update', dot.token, { ...event, id, version: 1 }, 404);
   assert.equal(hidden.currentVersion, undefined);
-  db.prepare('UPDATE grants SET can_write=0 WHERE grant_id=?').run(gemini.grantId);
+  db.prepare('UPDATE grants SET can_write=0, can_create=0, can_update=0 WHERE grant_id=?').run(gemini.grantId);
   env.access.get('Bearer ' + access).canWrite = true;
   assert.equal(content(await call('/mcp', access, tool('list'))).write, false);
   assert.equal(content(await call('/mcp', access, tool('create', event))).code, 'forbidden');
@@ -218,6 +218,386 @@ test('C03/C04 幂等重试、并发双改单胜、审计分页、版本保护与
   const audit = (await call('audit', a.token)).items.find(x => x.requestId === created.requestId);
   await call('audit/' + audit.auditId + '/undo', a.token, {});
   assert.equal((await call(rest + 'status', g.token, { requestId: created.requestId })).status, 'undone');
+});
+
+const discover = { jsonrpc: '2.0', id: 1, method: 'tools/list' };
+const emptyError = { code: 'empty_permissions', message: '至少选择一项权限；如需停用该智能体，请点击撤销' };
+
+test('四项权限全部 16 种组合：发现与调用一致，status 独立，空集及错误字段拒绝', async t => {
+  const { call, bootstrap, consent, db } = await fixture(t);
+  const a = await bootstrap();
+  for (const permissions of [{}, { read: false, create: false, update: false, delete: false }]) {
+    assert.deepEqual(await call('grants', a.token, { agentName: '空集', permissions, canWrite: true }, 400), emptyError);
+  }
+  for (const permissions of [null, [], true, { read: 1 }, { delete: 'false' }, { read: true, write: true }]) {
+    assert.equal((await call('grants', a.token, { agentName: '非法', permissions }, 400)).code, 'invalid_grant');
+  }
+  for (let mask = 1; mask < 16; mask++) {
+    const permissions = { read: !!(mask & 1), create: !!(mask & 2), update: !!(mask & 4), delete: !!(mask & 8) };
+    const seed = { ...event, title: '共享事项' + mask, requestId: 'matrix_seed_' + mask };
+    const [id] = (await call('events', a.token, seed)).eventIds;
+    const g = await call('grants', a.token, { agentName: '助手' + mask, permissions, sharedEventIds: [id] });
+    assert.deepEqual(g.permissions, permissions);
+    assert.equal(g.canWrite, mask !== 1);
+    assert.equal(db.prepare('SELECT can_write FROM grants WHERE grant_id=?').get(g.grantId).can_write, Number(g.canWrite));
+    const access = await consent(g.token);
+    const expected = ['status'];
+    const actions = [
+      ['list', permissions.read, {}],
+      ['create', permissions.create, { ...event, title: '自建事项' + mask }],
+      ['update', permissions.update, { ...seed, id, version: 1, time: '16:00' }],
+      ['delete', permissions.delete, { id, version: permissions.update ? 2 : 1, requestId: 'matrix_delete' }],
+    ];
+    for (const [name, allowed, args] of actions) {
+      const reply = await call('/mcp', access, tool(name, args));
+      if (allowed) {
+        expected.push(name);
+        if (name === 'list') assert.deepEqual(content(reply).events.map(x => x.id), [id]);
+        else assert.equal(content(reply).status, 'applied');
+      } else {
+        assert.equal(reply.result.isError, true);
+        assert.equal(content(reply).code, 'forbidden');
+        assert.equal((await call(rest + name, g.token, args, 403)).code, 'forbidden');
+      }
+    }
+    const { tools } = (await call('/mcp', access, discover)).result;
+    assert.deepEqual(tools.map(x => x.name).sort(), expected.sort());
+    const result = content(await call('/mcp', access, tool('status', { requestId: event.requestId })));
+    assert.equal(result.status, permissions.create ? 'applied' : 'unknown');
+  }
+  assert.equal((await call('grants', a.token)).grants.length, 15);
+});
+
+test('管理员按空间原地调权，原码和 OAuth 即时生效，不重置额度、共享或其他智能体', async t => {
+  const { db, call, bootstrap, join, grant, consent, env } = await fixture(t);
+  const a = await bootstrap();
+  const other = await bootstrap();
+  const g = await grant(a.token);
+  const readOnly = await grant(a.token, 'GPT', { canWrite: false });
+  assert.deepEqual(g.permissions, { read: true, create: true, update: true, delete: false });
+  assert.deepEqual(readOnly.permissions, { read: true, create: false, update: false, delete: false });
+  const path = 'grants/' + g.grantId + '/permissions';
+  const access = await consent(g.token);
+  const tools = async () => (await call('/mcp', access, discover)).result.tools.map(x => x.name);
+  const [id] = (await call(rest + 'create', g.token, event)).eventIds;
+  const hash = () => db.prepare('SELECT token_hash FROM grants WHERE grant_id=?').get(g.grantId).token_hash;
+  const original = hash();
+  const change = { permissions: { delete: true }, canWrite: false, expectedPermissions: g.permissions };
+  for (const role of ['editor', 'viewer']) {
+    await call(path, (await join(a.token, role)).token, change, 403);
+  }
+  await call(path, g.token, change, 401);
+  await call(path, other.token, change, 404);
+  await call(path, a.token, { ...change, spaceId: other.spaceId }, 403);
+  assert.deepEqual(await call(path, a.token, { ...change, permissions: {} }, 400), emptyError);
+  assert.deepEqual(await tools(), ['list', 'create', 'update', 'status']);
+  const changed = await call(path, a.token, change);
+  assert.deepEqual(changed.permissions, { read: false, create: false, update: false, delete: true });
+  assert.equal(changed.canWrite, true);
+  assert.equal(changed.token, undefined);
+  assert.deepEqual(await tools(), ['status', 'delete']);
+  await call(rest + 'list', g.token, {}, 403);
+  assert.equal(content(await call('/mcp', access, tool('create', event))).code, 'forbidden');
+  const { grants } = await call('grants', a.token);
+  const current = grants.find(x => x.grantId === g.grantId);
+  assert.deepEqual(current.permissions, changed.permissions);
+  assert.deepEqual([current.eventCount, current.writeCount], [1, 1]);
+  assert.deepEqual(grants.find(x => x.grantId === readOnly.grantId).permissions, readOnly.permissions);
+  const del = { requestId: 'change_delete', id, version: 1 };
+  assert.equal(content(await call('/mcp', access, tool('delete', del))).versions[id], 2);
+  assert.equal((await call(rest + 'status', g.token, { requestId: del.requestId })).status, 'applied');
+  const reset = await call(path, a.token, { permissions: { read: true }, expectedPermissions: changed.permissions });
+  assert.equal(reset.canWrite, false);
+  assert.equal(db.prepare('SELECT can_write FROM grants WHERE grant_id=?').get(g.grantId).can_write, 0);
+  assert.deepEqual(await tools(), ['list', 'status']);
+  await call(rest + 'delete', g.token, del, 403);
+  assert.equal(hash(), original);
+  assert.equal(env.access.size, 1);
+  await call('grants/' + g.grantId + '/revoke', a.token, {});
+  await call(path, a.token, change, 404);
+  await call('/mcp', access, discover, 401);
+  const logs = (await call('audit', a.token)).items.filter(x => x.action === 'grant_permissions');
+  assert.equal(logs.length, 2);
+  for (const log of logs) {
+    assert.equal(log.actorId, a.deviceId);
+    assert.deepEqual(log.targetIds, [g.grantId]);
+  }
+});
+
+test('调权必须携带完整布尔基准，同一基准并发保存不可恢复已收回的删除权限', async t => {
+  const { db, env, call, bootstrap, join, grant } = await fixture(t);
+  const a = await bootstrap();
+  const b = await join(a.token, 'admin');
+  const g = await grant(a.token, '助手', { permissions: { read: true, delete: true } });
+  const path = 'grants/' + g.grantId + '/permissions';
+  const base = g.permissions;
+  const body = { permissions: { ...base, create: true }, expectedPermissions: base };
+  const batch = env.AGENDA_DB.batch;
+  const paused = Promise.withResolvers();
+  const resume = Promise.withResolvers();
+  // 暂停 B 的整批写入，确保 A 在 B 的所有预读结束后才收权。
+  const hook = t.mock.method(env.AGENDA_DB, 'batch', async statements => {
+    paused.resolve();
+    await resume.promise;
+    return batch(statements);
+  }, { times: 1 });
+  const slow = call(path, b.token, body, 409);
+  await paused.promise;
+  const changed = await call(path, a.token, { permissions: { read: true }, expectedPermissions: base });
+  resume.resolve();
+  const conflict = await slow;
+  hook.mock.restore();
+  assert.deepEqual(conflict, { code: 'permissions_conflict', message: '该智能体权限已被其他设备修改，已刷新，请确认后再保存' });
+  assert.deepEqual((await call('grants', a.token)).grants[0].permissions, changed.permissions);
+  for (const expectedPermissions of [undefined, null, [], {}, { read: true }, { ...base, read: 1 },
+    { ...base, delete: 'false' }, { ...base, extra: false }, { ...base, update: undefined, other: false }]) {
+    await call(path, b.token, { ...body, expectedPermissions }, 400);
+  }
+  for (const key of Object.keys(base)) {
+    const expectedPermissions = { ...changed.permissions, [key]: !changed.permissions[key] };
+    await call(path, b.token, { ...body, expectedPermissions }, 409);
+  }
+  const logs = db.prepare("SELECT actor_id FROM audit WHERE action='grant_permissions'").all();
+  assert.deepEqual(logs.map(x => x.actor_id), [a.deviceId]);
+  const saved = await call(path, b.token, { permissions: { read: true, create: true }, expectedPermissions: changed.permissions });
+  assert.deepEqual(saved.permissions, { ...changed.permissions, create: true });
+  await call(path, a.token, { ...body, expectedPermissions: { ...saved.permissions, read: false } }, 409);
+});
+
+function holdFirstReceipt(t, DB, { beforeRead = false } = {}) {
+  const prepare = DB.prepare;
+  const paused = Promise.withResolvers();
+  const resume = Promise.withResolvers();
+  const hook = t.mock.method(DB, 'prepare', sql => {
+    const stmt = prepare(sql);
+    if (!/\b(?:FROM|JOIN)\s+requests\b/i.test(sql) || !sql.includes('payload_hash')) return stmt;
+    hook.mock.restore();
+    return { bind: (...params) => ({ async first() {
+      if (beforeRead) {
+        paused.resolve();
+        await resume.promise;
+        return stmt.bind(...params).first();
+      }
+      const result = stmt.bind(...params).first();
+      paused.resolve(result?.payload_hash ?? null);
+      await resume.promise;
+      return result;
+    } }) };
+  });
+  return { paused: paused.promise, resume: resume.resolve };
+}
+
+for (const action of ['delete', 'update']) {
+  test('慢' + action + '在首次查无回执后被同参请求抢先提交，返回同一回执且只计一次', async t => {
+    const { call, bootstrap, grant, db, env } = await fixture(t);
+    const a = await bootstrap();
+    const [id] = (await call('events', a.token, event)).eventIds;
+    const g = await grant(a.token, '助手', {
+      permissions: { read: true, [action]: true }, sharedEventIds: [id], maxWrites: 1,
+    });
+    const args = { id, version: 1, requestId: 'slow_request',
+      ...(action === 'update' && { title: event.title, date: event.date, time: '17:00' }) };
+    const gate = holdFirstReceipt(t, env.AGENDA_DB);
+    const slow = call(rest + action, g.token, args);
+    assert.equal(await gate.paused, null);
+    const fast = await call(rest + action, g.token, args);
+    gate.resume();
+    assert.equal(fast.status, 'applied');
+    assert.deepEqual(await slow, fast);
+    assert.equal(db.prepare('SELECT write_count FROM grants').get().write_count, 1);
+    assert.equal(db.prepare('SELECT revision FROM events').get().revision, 2);
+    for (const table of ['requests', 'audit']) {
+      assert.equal(db.prepare(`SELECT count(*) AS n FROM ${table} WHERE actor_type='grant'`).get().n, 1);
+    }
+  });
+}
+
+test('慢请求重查回执仍拒绝同号异参、权限收回和授权撤销，设备完成状态可幂等重放', async t => {
+  const { call, bootstrap, grant, env } = await fixture(t);
+  const a = await bootstrap();
+  for (const [scenario, status, code] of [
+    ['changed', 409, 'request_id_reused'], ['reduced', 403, 'forbidden'], ['revoked', 401, 'unauthorized'],
+  ]) {
+    const g = await grant(a.token, scenario, { permissions: { read: true, create: true, delete: true } });
+    const [id] = (await call(rest + 'create', g.token, event)).eventIds;
+    const args = { id, requestId: 'delete_race', version: 1 };
+    const gate = holdFirstReceipt(t, env.AGENDA_DB);
+    const slow = call(rest + 'delete', g.token, { ...args, version: scenario === 'changed' ? 2 : 1 }, status);
+    assert.equal(await gate.paused, null);
+    await call(rest + 'delete', g.token, args);
+    if (scenario === 'reduced') {
+      await call('grants/' + g.grantId + '/permissions', a.token, {
+        permissions: { read: true }, expectedPermissions: g.permissions,
+      });
+    }
+    if (scenario === 'revoked') await call('grants/' + g.grantId + '/revoke', a.token, {});
+    gate.resume();
+    assert.equal((await slow).code, code);
+  }
+  const [id] = (await call('events', a.token, event)).eventIds;
+  const gate = holdFirstReceipt(t, env.AGENDA_DB);
+  const complete = () => call('events/' + id + '/update', a.token, {
+    ...event, requestId: 'device_done', expectedVersion: 1, status: 'done',
+  });
+  const slow = complete();
+  assert.equal(await gate.paused, null);
+  const fast = await complete();
+  gate.resume();
+  assert.deepEqual(await slow, fast);
+});
+
+test('二轮：回执 SQL 执行前收权或撤销，慢修改与删除均不得读到 applied 或 undone', { timeout: 10000 }, async t => {
+  const { call, bootstrap, grant, env, db } = await fixture(t);
+  const a = await bootstrap();
+  for (const action of ['update', 'delete']) {
+    for (const scenario of ['keep', 'reduce', 'revoke']) {
+      const requestId = 'snapshot_' + action + '_' + scenario;
+      const seed = { ...event, requestId: 'seed_' + requestId, title: '收拾书架' + requestId };
+      const [id] = (await call('events', a.token, seed)).eventIds;
+      const g = await grant(a.token, '助手', { permissions: { read: true, [action]: true }, sharedEventIds: [id] });
+      const args = { id, requestId, version: 1,
+        ...(action === 'update' && { title: seed.title, date: seed.date, time: '16:00' }) };
+      const first = holdFirstReceipt(t, env.AGENDA_DB);
+      const slow = call(rest + action, g.token, args, scenario === 'keep' ? 200 : scenario === 'reduce' ? 403 : 401);
+      assert.equal(await first.paused, null);
+      const fast = await call(rest + action, g.token, args);
+      assert.equal(fast.status, 'applied');
+      // 直到慢请求第二次读回执的 SQL 即将执行才改变权限，排除只在读前另查一次授权的实现。
+      const second = holdFirstReceipt(t, env.AGENDA_DB, { beforeRead: true });
+      first.resume();
+      await second.paused;
+      const path = 'grants/' + g.grantId;
+      if (scenario === 'reduce') {
+        await call(path + '/permissions', a.token, { permissions: { read: true }, expectedPermissions: g.permissions });
+      } else if (scenario === 'revoke') {
+        await call(path + '/revoke', a.token, {});
+        const log = (await call('audit', a.token)).items.find(x => x.requestId === requestId);
+        await call('audit/' + log.auditId + '/undo', a.token, {});
+        assert.equal(db.prepare('SELECT status FROM requests WHERE request_id=?').get(requestId).status, 'undone');
+      }
+      second.resume();
+      const reply = await slow;
+      if (scenario === 'keep') assert.deepEqual(reply, fast);
+      else {
+        assert.equal(reply.code, scenario === 'reduce' ? 'forbidden' : 'unauthorized');
+        assert.doesNotMatch(JSON.stringify(reply), /applied|undone|eventIds|versions|committedAt/);
+      }
+    }
+  }
+});
+
+test('MCP 软删除限自建或显式共享，跨授权跨空间不可见，并发重试只计一次，管理员撤销完整恢复', async t => {
+  const { db, call, bootstrap, join, grant, consent, env } = await fixture(t);
+  const a = await bootstrap();
+  const b = await join(a.token, 'editor');
+  const other = await bootstrap();
+  const [id] = (await call('events', a.token, {
+    ...event, note: '仅设备可见', reminders: [{ kind: 'abs', at: '2027-01-14T09:00' }],
+  })).eventIds;
+  const before = (await call('sync', b.token, {})).changes[0].event;
+  const options = { permissions: { read: true, delete: true }, maxWrites: 2 };
+  const g = await grant(a.token, '豆包', { ...options, sharedEventIds: [id] });
+  const access = await consent(g.token);
+  const del = { id, version: 1, requestId: 'delete_shared' };
+  const strangers = [await grant(a.token, 'GPT', options), await grant(other.token, 'DeepSeek', options)];
+  for (const stranger of strangers) {
+    const hidden = await call(rest + 'delete', stranger.token, { ...del, version: 99 }, 404);
+    assert.equal(hidden.currentVersion, undefined);
+    assert.equal(hidden.code, 'not_found');
+  }
+  for (const args of [{ id, version: 1 }, { ...del, requestId: '?' }, { ...del, version: 0 },
+    { ...del, version: '1' }, { ...del, spaceId: other.spaceId }, { ...del, status: 'done' }]) {
+    await call(rest + 'delete', g.token, args, 400);
+  }
+  assert.equal((await call(rest + 'delete', g.token, { ...del, version: 9 }, 409)).currentVersion, 1);
+  const barrier = dbBatchBarrier(t, env.AGENDA_DB, 2);
+  const [reply, retry] = await Promise.all([
+    call('/mcp', access, tool('delete', del)), call(rest + 'delete', g.token, del),
+  ]);
+  barrier.mock.restore();
+  assert.deepEqual(content(reply), retry);
+  assert.equal(retry.versions[id], 2);
+  assert.doesNotMatch(JSON.stringify(retry), /仅设备可见|整理书架/);
+  assert.equal((await call(rest + 'delete', g.token, { ...del, version: 2 }, 409)).code, 'request_id_reused');
+  await call(rest + 'delete', g.token, { ...del, version: 2, requestId: 'already_gone' }, 404);
+  assert.deepEqual((await call(rest + 'list', g.token, {})).events, []);
+  for (const stranger of strangers) {
+    assert.equal((await call(rest + 'status', stranger.token, { requestId: del.requestId })).status, 'unknown');
+  }
+  const row = db.prepare('SELECT * FROM events WHERE event_id=?').get(id);
+  assert.deepEqual([row.deleted_at, row.revision, row.updated_by_type, row.updated_by_id], [retry.committedAt, 2, 'grant', g.grantId]);
+  const { changes } = await call('sync', b.token, { since: 1 });
+  assert.equal(changes.length, 1);
+  assert.deepEqual([changes[0].entityId, changes[0].changeType, changes[0].event], [id, 'delete', null]);
+  const logs = (await call('audit', a.token)).items.filter(x => x.action === 'event_delete');
+  assert.equal(logs.length, 1);
+  assert.equal(logs[0].actorId, g.grantId);
+  assert.deepEqual(logs[0].afterVersions, { [id]: 2 });
+  const undo = 'audit/' + logs[0].auditId + '/undo';
+  await call(undo, b.token, {}, 403);
+  await call(undo, other.token, {}, 404);
+  const undone = await call(undo, a.token, {});
+  assert.equal(undone.versions[id], 3);
+  assert.deepEqual(await call(undo, a.token, {}), undone);
+  await call(undo, a.token, { requestId: 'undo_twice' }, 409);
+  const restored = (await call('sync', b.token, { since: 2 })).changes[0];
+  assert.equal(restored.changeType, 'upsert');
+  for (const key of ['id', 'title', 'date', 'time', 'note', 'reminders', 'status', 'sourceType', 'sourceId', 'deletedAt']) {
+    assert.deepEqual(restored.event[key], before[key]);
+  }
+  assert.equal((await call(rest + 'list', g.token, {})).events[0].version, 3);
+  assert.equal((await call(rest + 'status', g.token, { requestId: del.requestId })).status, 'undone');
+  assert.equal((await call(rest + 'delete', g.token, del)).status, 'undone');
+  const writes = async () => (await call('grants', a.token)).grants.find(x => x.grantId === g.grantId).writeCount;
+  assert.equal(await writes(), 1);
+  const last = { ...del, version: 3, requestId: 'last_write' };
+  const applied = await call(rest + 'delete', g.token, last);
+  assert.deepEqual(await call(rest + 'delete', g.token, last), applied);
+  assert.equal((await call(rest + 'delete', g.token, { ...del, requestId: 'over_quota' }, 429)).code, 'quota_exceeded');
+  assert.equal(await writes(), 2);
+});
+
+test('授权预检后收回单项权限或共享关系，SQL 拦截并完整回滚；已完成日程仍仅设备可删', async t => {
+  const { db, env, call, bootstrap, grant } = await fixture(t);
+  const a = await bootstrap();
+  const [id] = (await call('events', a.token, event)).eventIds;
+  const g = await grant(a.token, '助手', {
+    permissions: { read: true, create: true, update: true, delete: true }, sharedEventIds: [id],
+  });
+  const DB = env.AGENDA_DB;
+  const batch = DB.batch;
+  const args = { id, version: 1, requestId: 'race_test' };
+  for (const extra of [{ status: 'done' }, { status: 'cancelled' }, { deletedAt: 1 }, { deleted_at: 1 }]) {
+    await call(rest + 'update', g.token, { ...event, ...args, ...extra }, 400);
+  }
+  for (const [action, payload] of [
+    ['create', { ...event, title: '未被允许的新增' }],
+    ['update', { ...event, ...args, time: '16:00' }],
+    ['delete', args],
+  ]) {
+    const hook = t.mock.method(DB, 'batch', statements => {
+      db.exec(`UPDATE grants SET can_${action}=0`);
+      return batch(statements);
+    });
+    await call(rest + action, g.token, payload, 403);
+    hook.mock.restore();
+    db.exec(`UPDATE grants SET can_${action}=1`);
+  }
+  const unshare = t.mock.method(DB, 'batch', statements => {
+    db.exec('DELETE FROM grant_events');
+    return batch(statements);
+  });
+  await call(rest + 'delete', g.token, args, 404);
+  unshare.mock.restore();
+  assert.equal(db.prepare('SELECT write_count FROM grants').get().write_count, 0);
+  assert.equal(db.prepare('SELECT count(*) AS n FROM changes').get().n, 1);
+  for (const table of ['requests', 'audit']) {
+    assert.equal(db.prepare(`SELECT count(*) AS n FROM ${table} WHERE actor_type='grant'`).get().n, 0);
+  }
+  const shared = await grant(a.token, '另一助手', { permissions: { delete: true }, sharedEventIds: [id] });
+  await call('events/' + id + '/update', a.token, { ...event, requestId: 'done_event', expectedVersion: 1, status: 'done' });
+  assert.equal((await call(rest + 'delete', shared.token, { ...args, version: 2 }, 409)).code, 'event_not_active');
+  await call('events/' + id + '/delete', a.token, { requestId: 'device_delete', expectedVersion: 2 });
 });
 
 function dbBatchBarrier(t, DB, n) {
@@ -423,6 +803,9 @@ test('C10/C12 开关关闭或缺 D1 全拒，旧队列、REST、OAuth 全程独�
     env.CLOUD_AGENDA_ENABLED = flag;
     env.AGENDA_DB = trap;
     const oldAccess = await consent(secret);
+    assert.deepEqual((await call('/mcp', oldAccess, discover)).result.tools.map(x => x.name), ['list', 'create', 'update', 'status']);
+    assert.equal((await call('/mcp', oldAccess, tool('delete'))).error.code, -32602);
+    await call(rest + 'delete', secret, {}, 404);
     assert.equal(content(await call('/mcp', oldAccess, tool('list'))).write, true);
     const pending = await call(rest + 'create', secret, { ...event, requestId: 'legacy_' + flag }, 202);
     assert.equal(pending.status, 'pending');

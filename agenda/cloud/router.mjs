@@ -1,7 +1,7 @@
 // @ts-check
 import {
   authenticateDevice, consumeBootstrapCode, createDeviceInvite, createGrant, isCloudAgendaEnabled,
-  issueBootstrapCode, joinDeviceWithInvite, listDevices, listGrants, parseTokenPrefix, revokeDevice, revokeGrant,
+  issueBootstrapCode, joinDeviceWithInvite, listDevices, listGrants, parseTokenPrefix, revokeDevice, revokeGrant, updateGrantPermissions,
 } from './auth.mjs';
 import { DomainError, isValidRequestId } from './domain.mjs';
 import { createEvents, deleteEvent, listAudit, syncChanges, undoAudit, updateEvent } from './repo.mjs';
@@ -23,10 +23,12 @@ function error(code, status = 400) {
   return new DomainError(code, code, status);
 }
 
-/** 仅输出领域错误码。数据库异常可能包含绑定参数，不向客户端转发。
+/** 仅输出领域错误码及固定的权限提示。数据库异常可能包含绑定参数，不向客户端转发。
  * @param {unknown} err @returns {HttpResult} */
 export function cloudError(err) {
-  if (err instanceof DomainError) return { status: err.httpStatus, body: { code: err.code } };
+  if (err instanceof DomainError) return { status: err.httpStatus, body: {
+    code: err.code, ...(['empty_permissions', 'permissions_conflict'].includes(err.code) && { message: err.message }),
+  } };
   return { status: 503, body: { code: 'service_unavailable' } };
 }
 
@@ -94,11 +96,11 @@ function routeFor(pathname) {
     case 'grants':
       return { methods: ['GET', 'POST'], path, roles: ['admin'] };
   }
-  const match = /^(devices|grants|events|audit)\/([\w-]+)\/(revoke|update|delete|undo)$/.exec(path);
+  const match = /^(devices|grants|events|audit)\/([\w-]+)\/(revoke|update|delete|undo|permissions)$/.exec(path);
   if (match) {
     const [, resource, id, action] = match;
     const key = resource + '/' + action;
-    if (['devices/revoke', 'grants/revoke', 'audit/undo'].includes(key)) {
+    if (['devices/revoke', 'grants/revoke', 'grants/permissions', 'audit/undo'].includes(key)) {
       return { methods: ['POST'], path: key, id, roles: ['admin'] };
     }
     if (key === 'events/update' || key === 'events/delete') {
@@ -164,8 +166,12 @@ async function dispatch(req, env, db) {
     case 'grants':
       if (req.method === 'GET') return success({ grants: await listGrants(db, actor) });
       return success(await createGrant(db, actor, {
-        agentName: body.agentName, canWrite: body.canWrite, sharedEventIds: body.sharedEventIds,
+        agentName: body.agentName, permissions: body.permissions, canWrite: body.canWrite, sharedEventIds: body.sharedEventIds,
         maxEvents: body.maxEvents, maxWrites: body.maxWrites,
+      }));
+    case 'grants/permissions':
+      return success(await updateGrantPermissions(db, actor, {
+        grantId: id, permissions: body.permissions, canWrite: body.canWrite, expectedPermissions: body.expectedPermissions,
       }));
     case 'grants/revoke':
       return success(await revokeGrant(db, actor, { grantId: id }));

@@ -200,7 +200,10 @@ test('黄金闭环（C01 + C02）：手机 A 离线后 AI 直写 -> 手机 B 同
 
   // 签发 Gemini 写入授权（验证一次性弹窗与列表不含明文和 token_hash）
   await phoneA.page.fill('#ca-agent-name', 'Gemini');
-  await phoneA.page.selectOption('#ca-agent-scope', 'write');
+  assert.deepEqual(await phoneA.page.locator('#ca-agent-scope input').evaluateAll(inputs =>
+    inputs.map(i => [i.dataset.caPermission, i.checked])), [
+    ['read', true], ['create', true], ['update', true], ['delete', false],
+  ]);
   await phoneA.page.click('#ca-grant-btn');
   await phoneA.page.waitForSelector('#ca-grant-token-once');
   const geminiToken = await phoneA.page.inputValue('#ca-grant-token-once');
@@ -651,6 +654,263 @@ test('管理员从操作日志撤销修改，提示成功、刷新面板并恢�
   assert.deepEqual(phone.errors, []);
 });
 
+test('四项权限独立签发、原地调整、原 OAuth 删除并从日志撤销恢复', { timeout: 20000 }, async t => {
+  const backend = await setupBackend(t);
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const admin = (await backend.callDeviceApi('bootstrap', {
+    body: { bootstrapCode: await backend.issueBootstrap(), spaceName: '权限测试', deviceLabel: 'A' },
+  })).json;
+  const { page, cloudRequests, errors } = await openContext(browser, backend, {
+    routePath: '/#/settings',
+    initData: { 'babyrecord.cloudAgenda.auth': { ...admin, label: 'A' } },
+  });
+  await page.click('#cloudAgendaEntry');
+  const form = page.locator('#ca-agent-scope');
+  const option = (scope, key) => scope.locator(`[data-ca-permission="${key}"]`);
+  const posts = () => cloudRequests.filter(r => r.method === 'POST' && r.path.includes('/grants'));
+  await page.fill('#ca-agent-name', '千问');
+  await option(form, 'read').uncheck();
+  assert.match(await form.innerText(), /未勾选查询时，智能体只能凭已知编号操作/);
+  await option(form, 'update').uncheck();
+  assert.equal(await form.locator('[data-ca-no-read]').isVisible(), false);
+  await option(form, 'create').uncheck();
+  await page.click('#ca-grant-btn');
+  await waitToastContains(page, '至少选择一项权限');
+  assert.equal(posts().length, 0);
+  await option(form, 'create').check();
+  await page.click('#ca-grant-btn');
+  const oauth = await backend.consentOAuth(await page.inputValue('#ca-grant-token-once'));
+  assert.match(await page.innerText('#sheet'), /千问（新增）/);
+  await page.click('#ca-grant-once-done');
+  const row = page.locator('[data-ca-grant]', { hasText: '千问' });
+  assert.equal(await row.locator('.ca-permission-badge').innerText(), '新增');
+  const created = mcpJson((await backend.callMcp(oauth, 'create', {
+    requestId: 'granular_new', title: '取快递', date: TODAY, time: '15:00',
+  })).json);
+  const [id] = created.eventIds;
+  await row.getByRole('button', { name: '调整权限' }).click();
+  await option(row, 'create').uncheck();
+  await row.getByRole('button', { name: '保存权限' }).click();
+  assert.equal(await row.locator('[data-ca-empty]').isVisible(), true);
+  assert.equal(posts().length, 1);
+  await option(row, 'delete').check();
+  assert.match(await row.innerText(), /开启后智能体可删除其创建或共享的日程.*允许一次/);
+  assert.equal(await row.locator('[data-ca-no-read]').isVisible(), true);
+  await option(row, 'read').check();
+  assert.equal(await row.locator('[data-ca-no-read]').isVisible(), false);
+  await row.getByRole('button', { name: '保存权限' }).click();
+  await page.locator('#ca-audit-list').getByText('调整智能体权限').waitFor();
+  await row.locator('.ca-permission-badge', { hasText: '查询 / 删除' }).waitFor();
+  assert.deepEqual(JSON.parse(posts()[1].body).permissions, { read: true, create: false, update: false, delete: true });
+  assert.equal(await row.locator('[data-ca-editor]').isVisible(), false);
+  assert.equal(await page.locator('#ca-grant-token-once').count(), 0);
+  const deleted = await backend.callMcp(oauth, 'delete', { id, version: 1, requestId: 'granular_del' });
+  assert.equal(mcpJson(deleted.json).versions[id], 2);
+  await page.click('#ca-sync-now');
+  await page.locator('[data-ca-audit]', { hasText: '删除日程' }).locator('[data-ca-undo]').click();
+  await page.click('[data-a="yes"]');
+  await page.locator('#ca-audit-list').getByText('撤销操作').waitFor();
+  assert.deepEqual(mcpJson((await backend.callMcp(oauth, 'list')).json).events,
+    [{ id, title: '取快递', date: TODAY, time: '15:00', version: 3 }]);
+  assert.deepEqual(errors, []);
+});
+
+async function manageGrants(t, initial, setup) {
+  const backend = await setupBackend(t);
+  const admin = (await backend.callDeviceApi('bootstrap', {
+    body: { bootstrapCode: await backend.issueBootstrap(), spaceName: '管理测试', deviceLabel: 'A' },
+  })).json;
+  const grants = [];
+  for (const [agentName, permissions] of Object.entries(initial)) {
+    grants.push((await backend.callDeviceApi('grants', { token: admin.token, body: { agentName, permissions } })).json);
+  }
+  await setup?.(backend, grants);
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const phone = await openContext(browser, backend, {
+    routePath: '/#/settings', initData: { 'babyrecord.cloudAgenda.auth': { ...admin, label: 'A' } },
+  });
+  await phone.page.click('#cloudAgendaEntry');
+  const rows = grants.map(g => phone.page.locator(`[data-ca-grant="${g.grantId}"]`));
+  await rows[0].waitFor();
+  return { ...phone, backend, admin, grants, rows };
+}
+
+test('调权 409 刷新基准并重新勾选，旧草稿不会恢复已收回的删除权限', { timeout: 15000 }, async t => {
+  const { backend, admin, page, grants: [g], rows: [row], cloudRequests, errors } =
+    await manageGrants(t, { Gemini: { read: true, delete: true } });
+  await row.locator('[data-ca-edit-grant]').click();
+  const add = row.locator('[data-ca-permission="create"]');
+  const remove = row.locator('[data-ca-permission="delete"]');
+  assert.equal(await remove.isChecked(), true);
+  const path = 'grants/' + g.grantId + '/permissions';
+  const other = await backend.callDeviceApi(path, {
+    token: admin.token, body: { permissions: { read: true }, expectedPermissions: g.permissions },
+  });
+  assert.equal(other.status, 200);
+  await add.check();
+  const response = page.waitForResponse(r => r.url().endsWith(path));
+  await row.locator('[data-ca-save-grant]').click();
+  assert.equal((await response).status(), 409);
+  await waitToastContains(page, '该智能体权限已被其他设备修改，已刷新，请确认后再保存');
+  assert.equal(await row.locator('.ca-permission-badge').innerText(), '查询');
+  assert.equal(await add.isVisible(), true);
+  assert.equal(await add.isChecked(), false);
+  assert.equal(await remove.isChecked(), false);
+  await remove.check();
+  assert.equal(await row.locator('[data-ca-delete-hint]').isVisible(), true);
+  await remove.uncheck();
+  await add.check();
+  await row.locator('[data-ca-save-grant]').click();
+  await row.locator('.ca-permission-badge', { hasText: '查询 / 新增' }).waitFor();
+  const posts = cloudRequests.filter(r => r.path.endsWith(path));
+  assert.deepEqual(posts.map(r => JSON.parse(r.body).expectedPermissions), [g.permissions, other.json.permissions]);
+  assert.equal(backend.db.prepare('SELECT can_delete FROM grants').get().can_delete, 0);
+  assert.deepEqual(errors, []);
+});
+
+test('授权列表慢响应不能覆盖新徽标，其他编辑行保留未提交勾选和原基准', { timeout: 18000 }, async t => {
+  const { page, backend, rows: [a, b, c], grants, admin, errors } = await manageGrants(t, {
+    Gemini: { read: true }, GPT: { read: true }, DeepSeek: { read: true, delete: true },
+  });
+  for (const row of [a, b, c]) await row.locator('[data-ca-edit-grant]').click();
+  await a.locator('[data-ca-permission="create"]').check();
+  await c.locator('[data-ca-permission="update"]').check();
+  const frozen = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  const fetch = backend.fetchWorker;
+  let held = false;
+  backend.fetchWorker = async (path, init) => {
+    const res = await fetch(path, init);
+    if (!held && path.endsWith('/grants') && init.method === 'GET') {
+      held = true;
+      frozen.resolve();
+      await release.promise;
+      res.headers.set('X-Delayed', 'yes');
+    }
+    return res;
+  };
+  await a.locator('[data-ca-save-grant]').click();
+  await frozen.promise;
+  const path = 'grants/' + grants[2].grantId + '/permissions';
+  assert.equal((await backend.callDeviceApi(path, {
+    token: admin.token, body: { permissions: { read: true }, expectedPermissions: grants[2].permissions },
+  })).status, 200);
+  await b.locator('[data-ca-permission="delete"]').check();
+  await b.locator('[data-ca-save-grant]').click();
+  await b.locator('.ca-permission-badge', { hasText: '查询 / 删除' }).waitFor();
+  const delayed = page.waitForResponse(r => r.headers()['x-delayed'] === 'yes');
+  release.resolve();
+  await (await delayed).finished();
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  assert.equal(await b.locator('.ca-permission-badge').innerText(), '查询 / 删除');
+  assert.equal(await a.locator('.ca-permission-badge').innerText(), '查询 / 新增');
+  assert.equal(await c.locator('[data-ca-editor]').isVisible(), true);
+  assert.equal(await c.locator('[data-ca-permission="update"]').isChecked(), true);
+  assert.equal(await c.locator('[data-ca-permission="delete"]').isChecked(), true);
+  const conflict = page.waitForResponse(r => r.url().endsWith(path));
+  await c.locator('[data-ca-save-grant]').click();
+  assert.equal((await conflict).status(), 409);
+  await waitToastContains(page, '权限已被其他设备修改');
+  assert.equal(await c.locator('[data-ca-permission="delete"]').isChecked(), false);
+  // 保存完成，但刷新网络中断时，提示重试并保留其他编辑行。
+  await a.locator('[data-ca-edit-grant]').click();
+  await a.locator('[data-ca-permission="update"]').check();
+  await c.locator('[data-ca-permission="create"]').check();
+  await page.route('**/v1/cloud-agenda/grants', route => route.abort('failed'), { times: 1 });
+  await c.locator('[data-ca-save-grant]').click();
+  await page.getByRole('button', { name: '重新加载授权列表' }).click();
+  await c.locator('.ca-permission-badge', { hasText: '查询 / 新增' }).waitFor();
+  assert.equal(await a.locator('[data-ca-permission="update"]').isChecked(), true);
+  assert.deepEqual(errors, []);
+});
+
+async function deletionHistory(t) {
+  let firstId, oauth;
+  const phone = await manageGrants(t, {
+    Gemini: { read: true, create: true, delete: true },
+  }, async (api, [g]) => {
+    oauth = await api.consentOAuth(g.token);
+    const created = mcpJson((await api.callMcp(oauth, 'create', {
+      requestId: 'history_new', title: '收拾书架', date: TODAY, time: '10:00', repeat: 'daily', count: 31,
+    })).json);
+    [firstId] = created.eventIds;
+    for (const [i, id] of created.eventIds.entries()) {
+      const result = await api.callMcp(oauth, 'delete', { id, version: 1, requestId: 'history_del_' + i });
+      assert.equal(mcpJson(result.json).status, 'applied');
+    }
+    // 固定日志先后顺序，避免同毫秒按随机 audit_id 排序。
+    api.db.exec("UPDATE audit SET created_at=1 WHERE action!='event_delete'; UPDATE audit SET created_at=2 WHERE request_id='history_del_0'");
+  });
+  const { page, backend } = phone;
+  const audit = page.locator('#ca-audit-list [data-ca-audit]');
+  const more = page.getByRole('button', { name: '加载更早记录' });
+  const firstAudit = backend.db.prepare("SELECT audit_id FROM audit WHERE request_id='history_del_0'").get().audit_id;
+  const target = page.locator(`[data-ca-audit="${firstAudit}"]`);
+  await audit.first().waitFor();
+  return { ...phone, firstId, oauth, audit, more, target };
+}
+
+test('连续软删除 31 条后加载更早记录并撤销第 31 条，刷新后仍可继续翻页', { timeout: 20000 }, async t => {
+  const { page, backend, errors, cloudRequests, firstId, oauth, audit, more, target } = await deletionHistory(t);
+  assert.equal(await audit.count(), 30);
+  assert.equal(await target.count(), 0);
+  const countGets = () => cloudRequests.filter(r => r.path.endsWith('/audit')).length;
+  const before = countGets();
+  await more.evaluate(btn => { btn.click(); btn.click(); });
+  await target.waitFor();
+  assert.equal(countGets(), before + 1);
+  assert.equal(await audit.count(), 34);
+  await target.locator('[data-ca-undo]').click();
+  await page.click('[data-a="yes"]');
+  await page.locator('#ca-audit-list').getByText('撤销操作').waitFor();
+  assert.deepEqual(mcpJson((await backend.callMcp(oauth, 'list')).json).events.map(e => [e.id, e.version]), [[firstId, 3]]);
+  await more.click();
+  await target.waitFor();
+  assert.equal(await audit.count(), 35);
+  assert.equal(await more.isVisible(), false);
+  assert.deepEqual(errors, []);
+});
+
+test('二轮：旧撤销回包不得重建重开的管理面板、清除调权草稿或重置 35 条日志', { timeout: 20000 }, async t => {
+  const { page, backend, errors, cloudRequests, audit, more, target, rows: [row] } = await deletionHistory(t);
+  await more.click();
+  await target.waitFor();
+  const sent = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  const fetch = backend.fetchWorker;
+  backend.fetchWorker = async (path, init) => {
+    const res = await fetch(path, init);
+    if (path.endsWith('/undo') && init.method === 'POST') {
+      sent.resolve(res.status);
+      await release.promise;
+    }
+    return res;
+  };
+  await target.locator('[data-ca-undo]').click();
+  await page.click('[data-a="yes"]');
+  assert.equal(await sent.promise, 200);
+  await page.waitForSelector('#sheet', { state: 'hidden' });
+  await page.click('#cloudAgendaEntry');
+  await row.locator('[data-ca-edit-grant]').click();
+  const draft = row.locator('[data-ca-permission="update"]');
+  await draft.check();
+  await more.click();
+  await target.waitFor();
+  assert.equal(await audit.count(), 35);
+  const before = cloudRequests.length;
+  const response = page.waitForResponse(r => r.url().endsWith('/undo'));
+  release.resolve();
+  await (await response).finished();
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  assert.equal(await audit.count(), 35);
+  assert.equal(await draft.isVisible(), true);
+  assert.equal(await draft.isChecked(), true);
+  assert.equal(cloudRequests.length, before, '旧回包不得触发同步或重新加载列表');
+  assert.deepEqual(errors, []);
+});
+
 test('C06 独立撤权 + C12 显式关闭零副作用', { timeout: 15000 }, async (t) => {
   const backend = await setupBackend(t);
   const browser = await chromium.launch();
@@ -692,6 +952,7 @@ test('C06 独立撤权 + C12 显式关闭零副作用', { timeout: 15000 }, asyn
   assert.equal(await phone.page.locator('#sheet').isVisible(), true);
   assert.match(await phone.page.textContent(`[data-ca-grant="${gGem.grantId}"]`), /已撤销/);
   assert.equal(await phone.page.locator(`[data-ca-revoke-grant="${gGem.grantId}"]`).count(), 0);
+  assert.equal(await phone.page.locator(`[data-ca-grant="${gGem.grantId}"] [data-ca-edit-grant]`).count(), 0);
 
   // B-2：撤销设备点「取消」再点「确认」，均须回到并刷新设备列表
   await phone.page.waitForSelector(`[data-ca-revoke-device="${devB.deviceId}"]`);
