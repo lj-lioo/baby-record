@@ -51,23 +51,45 @@ async function seedSpace(db, { spaceId = 'sp_1', maxEvents = 64, maxWrites = 250
 
   db.prepare(
     `INSERT INTO grants (
-       space_id, grant_id, agent_name, token_hash, can_write, status,
+       space_id, grant_id, agent_name, token_hash, can_write, can_create, can_update, status,
        max_events, max_writes, write_count, created_by_device_id, created_at, updated_at, last_mutation_id
-     ) VALUES (?, 'gr_gemini', 'Gemini', ?, 1, 'active', ?, ?, 0, 'dev_admin', ?, ?, 'seed-gr1')`
+     ) VALUES (?, 'gr_gemini', 'Gemini', ?, 1, 1, 1, 'active', ?, ?, 0, 'dev_admin', ?, ?, 'seed-gr1')`
   ).run(spaceId, await hash('cag1_gemini_' + spaceId), maxEvents, maxWrites, NOW, NOW);
   db.prepare(
     `INSERT INTO grants (
-       space_id, grant_id, agent_name, token_hash, can_write, status,
+       space_id, grant_id, agent_name, token_hash, can_write, can_create, can_update, status,
        max_events, max_writes, write_count, created_by_device_id, created_at, updated_at, last_mutation_id
-     ) VALUES (?, 'gr_dot', 'Dot', ?, 1, 'active', 64, 250, 0, 'dev_admin', ?, ?, 'seed-gr2')`
+     ) VALUES (?, 'gr_dot', 'Dot', ?, 1, 1, 1, 'active', 64, 250, 0, 'dev_admin', ?, ?, 'seed-gr2')`
   ).run(spaceId, await hash('cag1_dot_' + spaceId), NOW, NOW);
   db.prepare(
     `INSERT INTO grants (
-       space_id, grant_id, agent_name, token_hash, can_write, status,
+       space_id, grant_id, agent_name, token_hash, can_write, can_create, can_update, status,
        max_events, max_writes, write_count, created_by_device_id, created_at, updated_at, last_mutation_id
-     ) VALUES (?, 'gr_ro', '只读助手', ?, 0, 'active', 64, 250, 0, 'dev_admin', ?, ?, 'seed-gr3')`
+     ) VALUES (?, 'gr_ro', '只读助手', ?, 0, 0, 0, 'active', 64, 250, 0, 'dev_admin', ?, ?, 'seed-gr3')`
   ).run(spaceId, await hash('cag1_ro_' + spaceId), NOW, NOW);
 }
+
+test('0001 → 0002 存量授权保留查询、额度和外键，原读写仅继承新增修改，均不开删除', async t => {
+  const { db } = await cloudAgendaD1({ afterMigration(db, file) {
+    if (file !== '0001_cloud_agenda.sql') return;
+    db.exec(`
+      INSERT INTO spaces(space_id,name,created_at,updated_at) VALUES ('s','测试',1,1);
+      INSERT INTO devices(space_id,device_id,label,role,token_hash,created_at,last_mutation_id)
+        VALUES ('s','d','测试设备','admin','device',1,'seed');
+      INSERT INTO grants(space_id,grant_id,agent_name,token_hash,can_write,write_count,created_by_device_id,created_at,updated_at,last_mutation_id)
+        VALUES ('s','r','只读','r',0,0,'d',1,1,'seed'), ('s','w','读写','w',1,7,'d',1,1,'seed');
+    `);
+  } });
+  t.after(() => db.close());
+  assert.deepEqual(db.prepare(`SELECT token_hash, can_write, can_read, can_create, can_update, can_delete, write_count
+    FROM grants ORDER BY grant_id`).all().map(Object.values), [
+    ['r', 0, 1, 0, 0, 0, 0], ['w', 1, 1, 1, 1, 0, 7],
+  ]);
+  assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(), []);
+  for (const column of ['can_read', 'can_create', 'can_update', 'can_delete']) {
+    assert.throws(() => db.exec(`UPDATE grants SET ${column} = 2`), /CHECK/);
+  }
+});
 
 const countOf = (db, table, where = '1=1', ...args) =>
   Number(db.prepare(`SELECT COUNT(*) AS n FROM ${table} WHERE ${where}`).get(...args).n);
@@ -681,7 +703,7 @@ test('权限边界、撤销审计 undoAudit、增量同步 syncChanges 与 curso
   assert.equal(dotCross.httpStatus, 404);
   assert.ok(!JSON.stringify(dotCross).includes('Gemini事项'));
 
-  // grant 禁删、禁 undoAudit；editor 禁 undoAudit
+  // 未开删除权限的 grant 禁删、禁 undoAudit；editor 禁 undoAudit
   const gDel = await deleteEvent(DB, {
     spaceId: 'sp_1',
     actorType: 'grant',

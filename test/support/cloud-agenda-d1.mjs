@@ -1,8 +1,8 @@
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 
 // 模拟 Cloudflare D1 对云端日程 10 表模型的事务与外键行为。
 // batch() 使用 BEGIN IMMEDIATE + COMMIT / ROLLBACK 包裹整批语句，任意约束失败整批回滚。
-export async function cloudAgendaD1() {
+export async function cloudAgendaD1({ afterMigration } = {}) {
   const { DatabaseSync } = await import('node:sqlite');
   const db = new DatabaseSync(':memory:');
   const DB = {
@@ -34,7 +34,11 @@ export async function cloudAgendaD1() {
   };
   try {
     db.exec('PRAGMA foreign_keys = ON;');
-    db.exec(readFileSync(new URL('../../agenda/migrations/0001_cloud_agenda.sql', import.meta.url), 'utf8'));
+    const dir = new URL('../../agenda/migrations/', import.meta.url);
+    for (const file of readdirSync(dir).filter(file => /^\d+_.*\.sql$/.test(file)).sort()) {
+      db.exec(readFileSync(new URL(file, dir), 'utf8'));
+      afterMigration?.(db, file);
+    }
     return { db, DB };
   } catch (error) {
     db.close();

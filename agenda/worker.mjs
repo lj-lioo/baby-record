@@ -22,7 +22,7 @@ const auth={async fetch(req,env){
     return new Response(`<!doctype html><meta name="viewport" content="width=device-width"><h2>家有朝朝 · 连接日程</h2>
       <p>请核实客户端 ${escape(request.clientId)} 和回调地址 <b>${escape(request.redirectUri)}</b>。不认识请拒绝。</p>
       <p>授权范围 ${escape(request.scope.join(' '))}。仅共享普通日程，允许的查询、新增和修改由手机授权决定，可在手机撤销。</p>
-      ${cloud?'<p>云端授权码允许在授权范围内直接操作云端日程，无需等待手机同步。</p>':''}
+      ${cloud?'<p>云端授权码允许在授权范围内直接操作云端日程，无需等待手机同步。仅在手机明确授权删除时，可软删除共享日程，管理员可在操作日志中撤销。</p>':''}
       <form method="post" action="/authorize"><input type="hidden" name="handle" value="${escape(consent.handle)}">
       <label>专用日程授权码（请勿输入家庭密钥）<input name="secret" type="password" autocomplete="off" pattern="${prefix}[a-zA-Z0-9_\\-]{43}" required></label>
       <button name="decision" value="approve">允许</button><button formnovalidate name="decision" value="deny">拒绝</button></form>`,{headers:consent.headers});
@@ -51,7 +51,7 @@ export default {async fetch(req,env,ctx){
   try {
     if(u.pathname.startsWith('/v1/cloud-agenda/'))
       return isCloudAgendaEnabled(env)?routeCloudAgenda(req,env):new Response(null,{status:404});
-    if(/^\/v1\/agenda\/(list|create|update|status)$/.test(u.pathname))
+    if(/^\/v1\/agenda\/(list|create|update|status|delete)$/.test(u.pathname))
       return api(req,/^Bearer (.+)$/.exec(req.headers.get('Authorization'))?.[1],env);
     const provider=new OAuthProvider({
       apiRoute:'/mcp',apiHandler:{fetch:(req,env,ctx)=>api(req,ctx.props?.secret,env)},defaultHandler:auth,

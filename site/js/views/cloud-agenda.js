@@ -41,6 +41,7 @@ const ACTION_LABELS = {
   device_join: '新设备加入',
   device_revoke: '撤销设备',
   grant_create: '签发智能体授权',
+  grant_permissions: '调整智能体权限',
   grant_revoke: '撤销智能体授权',
   event_create: '新增日程',
   event_update: '修改日程',
@@ -50,6 +51,51 @@ const ACTION_LABELS = {
 
 /** @type {Set<string>} */
 const UNDOABLE_ACTIONS = new Set(['event_create', 'event_update', 'event_delete']);
+const PERMISSION_LABELS = { read: '查询', create: '新增', update: '修改', delete: '删除' };
+const DEFAULT_PERMISSIONS = { read: true, create: true, update: true, delete: false };
+const EMPTY_PERMISSIONS = '至少选择一项权限；如需停用该智能体，请点击撤销';
+const PERMISSIONS_CONFLICT = '该智能体权限已被其他设备修改，已刷新，请确认后再保存';
+let panelGeneration = 0;
+
+/** @param {Record<string, boolean>} permissions */
+function permissionText(permissions) {
+  return Object.entries(PERMISSION_LABELS).filter(([key]) => permissions[key]).map(([, label]) => label).join(' / ');
+}
+
+/** @param {Record<string, boolean>} permissions */
+function permissionFields(permissions) {
+  return `<fieldset class="ca-permissions">
+    <legend>权限（可多选）</legend>
+    <div class="ca-options">${Object.entries(PERMISSION_LABELS).map(([key, label]) =>
+      `<label><input type="checkbox" data-ca-permission="${key}" ${permissions[key] ? 'checked' : ''}>${label}</label>`
+    ).join('')}</div>
+    <div aria-live="polite">
+      <p class="small muted" data-ca-no-read hidden>未勾选查询时，智能体只能凭已知编号操作，建议同时勾选查询</p>
+      <p class="note small" data-ca-delete-hint hidden>开启后智能体可删除其创建或共享的日程，删后仍可在下方操作日志点撤销；建议在 AI 确认弹窗选允许一次。</p>
+      <p class="bad small" data-ca-empty hidden>${EMPTY_PERMISSIONS}</p>
+    </div>
+  </fieldset>`;
+}
+
+/** @param {HTMLElement} box @param {boolean} [hadDelete] */
+function bindPermissionFields(box, hadDelete = false) {
+  const inputs = [...box.querySelectorAll('input')];
+  const read = () => Object.fromEntries(inputs.map(input => [input.dataset.caPermission, input.checked]));
+  function refresh() {
+    const p = read();
+    box.querySelector('[data-ca-no-read]').toggleAttribute('hidden', p.read || !(p.update || p.delete));
+    box.querySelector('[data-ca-delete-hint]').toggleAttribute('hidden', !p.delete || hadDelete);
+    box.querySelector('[data-ca-empty]').toggleAttribute('hidden', Object.values(p).some(Boolean));
+  }
+  box.addEventListener('change', refresh);
+  refresh();
+  return () => {
+    const permissions = read();
+    if (Object.values(permissions).some(Boolean)) return permissions;
+    toast(EMPTY_PERMISSIONS, 4000);
+    return null;
+  };
+}
 
 /** @returns {string} */
 function apiBase() {
@@ -82,6 +128,7 @@ export function cloudErrorText(code, status = 0) {
     invalid_label: '名称无效（1～100 字，不能包含控制字符或尖括号）',
     invalid_role: '角色无效',
     invalid_grant: '授权参数无效',
+    empty_permissions: EMPTY_PERMISSIONS,
     invalid_title: '仅支持普通日程，请核对标题',
     forbidden_category: '仅支持普通日程，医疗或特殊事项请在本机管理',
     duplicate_event: '已存在相同时间与标题的普通日程',
@@ -144,15 +191,15 @@ function outboxOpLabel(op) {
  * 一次性展示新签发的智能体明文令牌（关闭后服务端不会再次返回）。
  * @param {string} agentName
  * @param {string} token
- * @param {boolean} canWrite
+ * @param {Record<string, boolean>} permissions
  */
-function showOneTimeGrantToken(agentName, token, canWrite) {
+function showOneTimeGrantToken(agentName, token, permissions) {
   let secret = token;
   /** @type {HTMLInputElement | null} */
   let inputEl = null;
   openSheet(`
     <h3>☁️ 智能体授权已签发</h3>
-    <p class="small"><b>${esc(agentName)}</b>（${canWrite ? '可新增和修改普通日程' : '仅查询'}）</p>
+    <p class="small"><b>${esc(agentName)}</b>（${permissionText(permissions)}）</p>
     <div class="note small" role="alert">
       <b>请立即复制并妥善保存！</b>此 <code>cag1_</code> 授权码<b>仅本次显示</b>，关闭本弹窗后服务器和本机都不会再次展示明文。不要发到群聊或写入公开仓库。
     </div>
@@ -260,6 +307,7 @@ function renderUnboundSheet() {
     <button type="button" class="btn ghost block" id="ca-close">关闭</button>
   `, (s) => {
     s.dataset.kind = 'cloud-agenda';
+    panelGeneration++;
     const q = (sel) => /** @type {any} */ (s.querySelector(sel));
     const showErr = (msg) => {
       const el = q('#ca-bind-err');
@@ -333,7 +381,7 @@ function renderUnboundSheet() {
         btn.disabled = false;
       }
     };
-  });
+  }, () => { panelGeneration++; });
 }
 
 /**
@@ -408,12 +456,8 @@ function renderBoundSheet(auth) {
     <section class="card" id="ca-grants-card" style="margin:10px 0">
       <h4 style="margin:0 0 8px">云端智能体授权（独立于旧中转）</h4>
       <div class="field"><label for="ca-agent-name">智能体名称</label>
-        <input id="ca-agent-name" class="input" maxlength="60" placeholder="例如：Gemini 或 Dot" value="Gemini"></div>
-      <div class="field"><label for="ca-agent-scope">权限</label>
-        <select id="ca-agent-scope" class="input">
-          <option value="write">查询、新增、修改普通日程</option>
-          <option value="read">仅查询共享日程</option>
-        </select></div>
+        <input id="ca-agent-name" class="input" maxlength="60" placeholder="如 Gemini、GPT、豆包、DeepSeek、千问" value="Gemini"></div>
+      <div id="ca-agent-scope">${permissionFields(DEFAULT_PERMISSIONS)}</div>
       <details style="margin-bottom:10px">
         <summary class="small">勾选额外共享的已有云端日程（可选）</summary>
         <div id="ca-grant-share-list" class="small" style="margin-top:6px">
@@ -424,6 +468,7 @@ function renderBoundSheet(auth) {
       </details>
       <button type="button" class="btn block" id="ca-grant-btn" style="margin-bottom:10px">签发智能体授权码（仅显示一次）</button>
       <div id="ca-grants-list" class="small muted">加载中…</div>
+      <button type="button" class="btn ghost block" id="ca-grants-retry" hidden>重新加载授权列表</button>
     </section>
     ` : ''}
 
@@ -431,13 +476,16 @@ function renderBoundSheet(auth) {
     <section class="card" id="ca-audit-card" style="margin:10px 0">
       <h4 style="margin:0 0 8px">操作日志</h4>
       <div id="ca-audit-list" class="small muted">加载中…</div>
+      <button type="button" class="btn ghost block" id="ca-audit-more" hidden>加载更早记录</button>
     </section>
     ` : ''}
 
     <button type="button" class="btn ghost block" id="ca-close">关闭</button>
   `, (s) => {
     s.dataset.kind = 'cloud-agenda';
-    const isOpen = () => s.dataset.kind === 'cloud-agenda' && !s.hidden && s.isConnected;
+    panelGeneration++;
+    const panel = s.querySelector('#ca-outbox-card');
+    const isOpen = () => panel.isConnected && s.dataset.kind === 'cloud-agenda' && !s.hidden;
     // confirmSheet() 会复用 #sheet 并在关闭时将 s.hidden 置为 true，不能用 !s.hidden 判断重开资格。
     const canReopen = () => isCloudAgendaEnabled() && !store.loadError && location.hash.includes('settings') && (s.hidden || s.dataset.kind === 'cloud-agenda');
     const q = (sel) => /** @type {any} */ (s.querySelector(sel));
@@ -544,9 +592,12 @@ function renderBoundSheet(auth) {
         }
       };
 
+      const readNewPermissions = bindPermissionFields(q('#ca-agent-scope'));
       q('#ca-grant-btn').onclick = async () => {
+        if (!isAdmin() || getCloudAuth()?.token !== auth.token) return;
         const agentName = q('#ca-agent-name').value.trim();
-        const canWrite = q('#ca-agent-scope').value === 'write';
+        const permissions = readNewPermissions();
+        if (!permissions) return;
         if (!agentName) { toast('请填写智能体名称'); return; }
         const sharedEventIds = [...s.querySelectorAll('[data-ca-share-ev]:checked')]
           .map((el) => /** @type {HTMLElement} */ (el).dataset.caShareEv || '')
@@ -556,7 +607,7 @@ function renderBoundSheet(auth) {
         try {
           const res = await requestCloudAgenda('grants', {
             method: 'POST',
-            body: { agentName, canWrite, sharedEventIds },
+            body: { agentName, permissions, sharedEventIds },
           });
           if (!isOpen()) return;
           if (!res.ok || !res.data?.token) {
@@ -564,7 +615,7 @@ function renderBoundSheet(auth) {
             btn.disabled = false;
             return;
           }
-          showOneTimeGrantToken(agentName, res.data.token, res.data.canWrite === true);
+          showOneTimeGrantToken(agentName, res.data.token, res.data.permissions ?? permissions);
         } catch {
           if (!isOpen()) return;
           toast('签发授权失败，请检查网络');
@@ -606,24 +657,100 @@ function renderBoundSheet(auth) {
         if (isOpen() && q('#ca-devices-list')) q('#ca-devices-list').textContent = '加载失败，请检查网络';
       });
 
-      // 异步加载智能体授权列表（不含明文令牌）
-      requestCloudAgenda('grants', { method: 'GET' }).then((res) => {
-        if (!isOpen()) return;
+      // 只保留正在编辑的草稿及其原基准，列表刷新不能把旧草稿套到新权限上。
+      const drafts = new Map();
+      const conflicts = new Set();
+      let grantRequest = 0;
+      const retryGrants = q('#ca-grants-retry');
+      const setSaving = (row, saving) => {
+        row.querySelectorAll('[data-ca-edit-grant], [data-ca-save-grant], fieldset').forEach(el => {
+          el.disabled = saving;
+        });
+      };
+      const loadGrants = async () => {
+        const current = ++grantRequest;
+        retryGrants.hidden = true;
         const box = q('#ca-grants-list');
-        if (!box) return;
-        if (!res.ok || !Array.isArray(res.data?.grants)) {
-          box.textContent = cloudErrorText(res.data?.code, res.status);
+        const res = await requestCloudAgenda('grants', { method: 'GET' }).catch(() => null);
+        if (!isOpen() || current !== grantRequest) return;
+        if (!res?.ok || !Array.isArray(res.data?.grants)) {
+          retryGrants.hidden = false;
+          const message = res ? cloudErrorText(res.data?.code, res.status) : '加载失败，请检查网络';
+          if (box.querySelector('[data-ca-grant]')) toast('授权列表未刷新，' + message, 4000);
+          else box.textContent = message;
           return;
         }
         const grants = res.data.grants;
+        const byId = new Map();
         box.innerHTML = grants.length ? grants.map((g) => {
           const active = g.status === 'active';
-          return `<div class="kv" style="border-top:1px solid var(--line);padding:6px 0;gap:8px" data-ca-grant="${esc(g.grantId)}">
-            <div><b>${esc(g.agentName)}</b> · ${g.canWrite ? '可读写' : '仅查询'} · ${active ? '有效' : '已撤销'}<br>
-              <span class="muted">编号 ${esc(String(g.grantId).slice(0, 12))} · 事件 ${esc(String(g.eventCount ?? 0))}/${esc(String(g.maxEvents ?? 64))} · 写入 ${esc(String(g.writeCount ?? 0))}/${esc(String(g.maxWrites ?? 250))}</span></div>
-            ${active ? `<button type="button" class="chip-btn" data-ca-revoke-grant="${esc(g.grantId)}">撤销</button>` : ''}
+          const p = g.permissions ?? { read: true, create: g.canWrite, update: g.canWrite, delete: false };
+          const draft = drafts.get(g.grantId) ?? {
+            expected: p, selected: { ...p }, expanded: conflicts.has(g.grantId), saving: false,
+          };
+          byId.set(g.grantId, draft);
+          return `<div class="ca-grant" data-ca-grant="${esc(g.grantId)}">
+            <div><b>${esc(g.agentName)}</b> · ${active ? '有效' : '已撤销'}</div>
+            <span class="ca-permission-badge">${permissionText(p)}</span>
+            <div>编号 ${esc(String(g.grantId).slice(0, 12))} · 事件 ${esc(String(g.eventCount ?? 0))}/${esc(String(g.maxEvents ?? 64))} · 写入 ${esc(String(g.writeCount ?? 0))}/${esc(String(g.maxWrites ?? 250))}</div>
+            ${active ? `<div class="btn-row">
+              <button type="button" class="chip-btn" data-ca-edit-grant aria-expanded="${draft.expanded}">${draft.expanded ? '收起' : '调整权限'}</button>
+              <button type="button" class="chip-btn" data-ca-revoke-grant="${esc(g.grantId)}">撤销</button>
+            </div>
+            <div data-ca-editor ${draft.expanded ? '' : 'hidden'}>
+              ${permissionFields(draft.selected)}
+              <button type="button" class="btn block" data-ca-save-grant>保存权限</button>
+            </div>` : ''}
           </div>`;
         }).join('') : '暂无智能体授权';
+        box.querySelectorAll('[data-ca-edit-grant]').forEach((toggle) => {
+          const row = toggle.closest('[data-ca-grant]');
+          const id = row.dataset.caGrant;
+          const draft = byId.get(id);
+          const editor = row.querySelector('[data-ca-editor]');
+          const save = editor.querySelector('[data-ca-save-grant]');
+          const readPermissions = bindPermissionFields(editor, draft.expected.delete);
+          setSaving(row, draft.saving);
+          editor.onchange = (event) => {
+            draft.selected[event.target.dataset.caPermission] = event.target.checked;
+            drafts.set(id, draft);
+          };
+          toggle.onclick = () => {
+            editor.hidden = !editor.hidden;
+            draft.expanded = !editor.hidden;
+            drafts.set(id, draft);
+            toggle.setAttribute('aria-expanded', String(!editor.hidden));
+            toggle.textContent = editor.hidden ? '调整权限' : '收起';
+          };
+          save.onclick = async () => {
+            if (draft.saving || !isAdmin() || getCloudAuth()?.token !== auth.token) return;
+            const permissions = readPermissions();
+            if (!permissions) return;
+            drafts.set(id, draft);
+            draft.saving = true;
+            setSaving(row, true);
+            try {
+              const r = await requestCloudAgenda(`grants/${encodeURIComponent(id)}/permissions`, {
+                method: 'POST', body: { permissions, expectedPermissions: draft.expected },
+              });
+              if (!isOpen()) return;
+              if (!r.ok && r.status !== 409) { toast(cloudErrorText(r.data?.code, r.status), 4000); return; }
+              drafts.delete(id);
+              if (r.status === 409) conflicts.add(id);
+              else toast('权限已保存，原授权码和连接继续有效');
+              await Promise.all([loadGrants(), loadAudit()]);
+            } catch {
+              if (isOpen()) toast('保存失败，请检查网络');
+            } finally {
+              draft.saving = false;
+              // 等待 POST 时其他授权的刷新可能已替换了本行。
+              if (drafts.get(id) === draft) {
+                const currentRow = [...box.querySelectorAll('[data-ca-grant]')].find(el => el.dataset.caGrant === id);
+                if (currentRow) setSaving(currentRow, false);
+              }
+            }
+          };
+        });
         box.querySelectorAll('[data-ca-revoke-grant]').forEach((btn) => {
           btn.addEventListener('click', async () => {
             const grantId = /** @type {HTMLElement} */ (btn).dataset.caRevokeGrant || '';
@@ -636,22 +763,33 @@ function renderBoundSheet(auth) {
             if (canReopen()) openCloudAgenda();
           });
         });
-      }).catch(() => {
-        if (isOpen() && q('#ca-grants-list')) q('#ca-grants-list').textContent = '加载失败，请检查网络';
-      });
+        if (conflicts.size) {
+          conflicts.clear();
+          toast(PERMISSIONS_CONFLICT, 5000);
+        }
+      };
+      retryGrants.onclick = loadGrants;
+      loadGrants();
     }
 
-    if (canAudit) {
-      requestCloudAgenda('audit?limit=30', { method: 'GET' }).then((res) => {
-        if (!isOpen()) return;
+    let auditRequest = 0;
+    function loadAudit(cursor = '') {
+      const current = ++auditRequest;
+      const more = q('#ca-audit-more');
+      more.disabled = true;
+      const path = 'audit?limit=30' + (cursor ? '&cursor=' + encodeURIComponent(cursor) : '');
+      return requestCloudAgenda(path, { method: 'GET' }).then((res) => {
+        if (!isOpen() || current !== auditRequest) return;
         const box = q('#ca-audit-list');
         if (!box) return;
         if (!res.ok || !Array.isArray(res.data?.items)) {
-          box.textContent = cloudErrorText(res.data?.code, res.status);
+          if (box.querySelector('[data-ca-audit]')) toast(cloudErrorText(res.data?.code, res.status), 4000);
+          else box.textContent = cloudErrorText(res.data?.code, res.status);
           return;
         }
-        const items = res.data.items;
-        box.innerHTML = items.length ? items.map((item) => {
+        const { items, nextCursor } = res.data;
+        const page = document.createElement('div');
+        page.innerHTML = items.length ? items.map((item) => {
           const canUndo = canManage && UNDOABLE_ACTIONS.has(item.action);
           const beforeTitle = item.before?.title ? ` · 原「${esc(String(item.before.title))}」` : '';
           return `<div class="kv" style="border-top:1px solid var(--line);padding:6px 0;gap:8px" data-ca-audit="${esc(item.auditId)}">
@@ -660,31 +798,50 @@ function renderBoundSheet(auth) {
             ${canUndo ? `<button type="button" class="chip-btn" data-ca-undo="${esc(item.auditId)}">撤销</button>` : ''}
           </div>`;
         }).join('') : '暂无操作日志';
-        box.querySelectorAll('[data-ca-undo]').forEach((btn) => {
+        if (cursor) box.append(page);
+        else box.replaceChildren(page);
+        more.hidden = !nextCursor;
+        more.onclick = () => { if (!more.disabled && nextCursor) loadAudit(nextCursor); };
+        page.querySelectorAll('[data-ca-undo]').forEach((btn) => {
           btn.addEventListener('click', async () => {
             const auditId = /** @type {HTMLElement} */ (btn).dataset.caUndo || '';
-            const ok = await confirmSheet('按版本核验撤销本次操作？若目标日程此后已被修改，将拒绝覆盖。', '确认撤销', true);
-            if (!ok) { if (canReopen()) openCloudAgenda(); return; }
+            // confirmSheet 同步替换并清理原面板，必须在替换之后记录代次。
+            const decision = confirmSheet('按版本核验撤销本次操作？若目标日程此后已被修改，将拒绝覆盖。', '确认撤销', true);
+            const generation = panelGeneration;
+            const currentUndo = () => generation === panelGeneration && canReopen() && getCloudAuth()?.token === auth.token;
+            const ok = await decision;
+            if (!currentUndo()) return;
+            if (!ok) { openCloudAgenda(); return; }
             try {
               const r = await requestCloudAgenda(`audit/${encodeURIComponent(auditId)}/undo`, {
                 method: 'POST',
                 body: { requestId: newCloudRequestId() },
               });
+              if (!currentUndo()) return;
               if (r.ok && (r.data?.status === 'applied' || r.data?.status === 'undone')) {
                 await syncCloudAgenda({ force: true, flush: false }).catch(() => {});
+                if (!currentUndo()) return;
                 toast('已撤销该操作');
               } else {
                 toast(cloudErrorText(r.data?.code, r.status), 4000);
               }
-            } catch { toast('撤销失败，请检查网络'); }
-            if (canReopen()) openCloudAgenda();
+            } catch {
+              if (!currentUndo()) return;
+              toast('撤销失败，请检查网络');
+            }
+            if (currentUndo()) openCloudAgenda();
           });
         });
       }).catch(() => {
-        if (isOpen() && q('#ca-audit-list')) q('#ca-audit-list').textContent = '加载失败，请检查网络';
+        if (!isOpen() || current !== auditRequest) return;
+        if (q('[data-ca-audit]')) toast('加载失败，请检查网络');
+        else q('#ca-audit-list').textContent = '加载失败，请检查网络';
+      }).finally(() => {
+        if (isOpen() && current === auditRequest) more.disabled = false;
       });
     }
-  });
+    if (canAudit) loadAudit();
+  }, () => { panelGeneration++; });
 }
 
 /**

@@ -18,9 +18,9 @@ const tools=[
 ];
 const json=(body,status=200)=>Response.json(body,{status,headers:{'Cache-Control':'no-store'}});
 export async function api(req,secret,env){
-  let execute;
+  let cloud;
   if (typeof secret==='string' && secret.startsWith('cag1_')) {
-    try { execute=await authorizeCloudAgent(env,secret); }
+    try { cloud=await authorizeCloudAgent(env,secret); }
     catch (err) {
       const {body,status}=cloudError(err);
       return json(body,status);
@@ -30,6 +30,7 @@ export async function api(req,secret,env){
   if (req.headers.has('Origin') && req.headers.get('Origin')!==origin) return json({error:'origin'},403);
   if (req.method!=='POST') return new Response(null,{status:405,headers:{Allow:'POST'}});
   let body;
+  const execute=cloud?.execute;
   if (execute) {
     try { body=await readJson(req,8192); }
     catch (err) {
@@ -57,7 +58,7 @@ export async function api(req,secret,env){
         capabilities:{tools:{}},serverInfo:{name:'family-agenda',version:'1.0.0'}});
     }
     if(body.method==='ping') return reply({});
-    if(body.method==='tools/list') return reply({tools:available});
+    if(body.method==='tools/list') return reply({tools:cloud?.tools ?? tools});
     if(body.method!=='tools/call') return fail(-32601,'Method not found');
   }
   const action=mcp?body.params?.name:pathname.split('/').at(-1);

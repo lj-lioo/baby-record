@@ -9,12 +9,14 @@ import { DomainError, MAX_GRANT_EVENTS, MAX_GRANT_WRITES, sha256Hex } from './do
  * @typedef {'admin' | 'editor' | 'viewer'} Role
  * @typedef {'brs1_' | 'agenda1_' | 'cdev1_' | 'cag1_' | 'unknown'} Prefix
  * @typedef {Readonly<{spaceId: string, actorType: 'device', actorId: string, deviceId: string, role: Role, label: string}>} DeviceActor
- * @typedef {Readonly<{spaceId: string, actorType: 'grant', actorId: string, grantId: string, agentName: string, canWrite: boolean}>} GrantActor
+ * @typedef {{read: boolean, create: boolean, update: boolean, delete: boolean}} Permissions
+ * @typedef {{permissions?: Partial<Permissions>, canWrite?: boolean}} PermissionInput
+ * @typedef {Readonly<{spaceId: string, actorType: 'grant', actorId: string, grantId: string, agentName: string, canWrite: boolean, permissions: Permissions}>} GrantActor
  * @typedef {{adminSecret?: string, spaceId?: string, ttlMs?: number, nowMs?: number}} BootstrapInput
  * @typedef {{code: string, spaceName?: string, deviceLabel: string, nowMs?: number}} ConsumeInput
  * @typedef {{role: Role, ttlMs?: number, nowMs?: number}} InviteInput
  * @typedef {{code: string, label: string, nowMs?: number}} JoinInput
- * @typedef {{agentName: string, canWrite: boolean, maxEvents?: number, maxWrites?: number, sharedEventIds?: string[], nowMs?: number}} GrantInput
+ * @typedef {PermissionInput & {agentName: string, maxEvents?: number, maxWrites?: number, sharedEventIds?: string[], nowMs?: number}} GrantInput
  * @typedef {{spaceId: string, actor?: DeviceActor, action: string, targetId: string, now: number, condition: string, binds: (string | number)[]}} Audit
  */
 
@@ -88,16 +90,54 @@ export async function authenticateDevice(db, authHeaderOrToken, { requiredRoles 
   return actor;
 }
 
+/** 未提供的权限默认为关。仅旧客户端没有 permissions 时才读取 canWrite。
+ * @param {PermissionInput} input @returns {Permissions} */
+function normalizePermissions({ permissions, canWrite }) {
+  if (permissions === undefined && typeof canWrite === 'boolean') {
+    return { read: true, create: canWrite, update: canWrite, delete: false };
+  }
+  if (permissions === undefined && canWrite === undefined) permissions = {};
+  if (!permissions || typeof permissions !== 'object' || Array.isArray(permissions) ||
+      Object.entries(permissions).some(([key, value]) =>
+        !['read', 'create', 'update', 'delete'].includes(key) || typeof value !== 'boolean')) {
+    throw new DomainError('invalid_grant', '授权范围无效');
+  }
+  const result = {
+    read: permissions.read === true, create: permissions.create === true,
+    update: permissions.update === true, delete: permissions.delete === true,
+  };
+  if (!Object.values(result).some(Boolean)) {
+    throw new DomainError('empty_permissions', '至少选择一项权限；如需停用该智能体，请点击撤销');
+  }
+  return result;
+}
+
+/** @param {Record<string, any>} row */
+function grantAccess(row) {
+  const permissions = {
+    read: row.can_read === 1, create: row.can_create === 1,
+    update: row.can_update === 1, delete: row.can_delete === 1,
+  };
+  return { permissions, canWrite: permissions.create || permissions.update || permissions.delete };
+}
+
+/** @param {Permissions} p */
+function permissionValues(p) {
+  return [p.create || p.update || p.delete, p.read, p.create, p.update, p.delete].map(Number);
+}
+
 /** @param {DB} db @param {unknown} authHeaderOrToken @returns {Promise<GrantActor>} */
 export async function authenticateGrant(db, authHeaderOrToken) {
   const hash = await tokenHash(authHeaderOrToken, 'cag1_');
-  const row = await db.prepare(`SELECT g.space_id, g.grant_id, g.agent_name, g.can_write
+  const row = await db.prepare(`SELECT g.space_id, g.grant_id, g.agent_name, g.can_read, g.can_create, g.can_update, g.can_delete
     FROM grants g JOIN spaces s ON s.space_id = g.space_id
     WHERE g.token_hash = ? AND g.status = 'active' AND s.status = 'active'`).bind(hash).first();
   if (!row) throw unauthorized();
+  const access = grantAccess(row);
+  if (!access.permissions.read && !access.canWrite) throw unauthorized();
   return Object.freeze({
     spaceId: row.space_id, actorType: 'grant', actorId: row.grant_id,
-    grantId: row.grant_id, agentName: row.agent_name, canWrite: row.can_write === 1,
+    grantId: row.grant_id, agentName: row.agent_name, ...access,
   });
 }
 
@@ -127,7 +167,8 @@ function expiry(now, ttl = DEFAULT_TTL) {
 /**
  * 以审计行为批次的最后一道约束。条件更新命中 0 行、或共享只成功一部分时，
  * 让 audit.space_id 的 NOT NULL 强制整批回滚。其他数据库故障原样上抛。
- * @param {DB} db @param {Statement[]} statements @param {Audit} audit @param {DomainError} onMiss
+ * @param {DB} db @param {Statement[]} statements @param {Audit} audit
+ * @param {DomainError | (() => Promise<DomainError>)} onMiss
  */
 async function auditedBatch(db, statements, audit, onMiss) {
   const { spaceId, actor, action, targetId, now, condition, binds } = audit;
@@ -144,7 +185,7 @@ async function auditedBatch(db, statements, audit, onMiss) {
     const gate = /NOT NULL constraint failed: audit\.space_id/i;
     if (!(err instanceof Error && gate.test(err.message)) && !(cause instanceof Error && gate.test(cause.message))) throw err;
     if (actor && !await db.prepare(ADMIN_SQL).bind(...admin(db, actor)).first()) throw forbidden();
-    throw onMiss;
+    throw typeof onMiss === 'function' ? await onMiss() : onMiss;
   }
 }
 
@@ -286,13 +327,14 @@ export async function revokeDevice(db, actor, { deviceId, nowMs = Date.now() }) 
 
 /** @param {DB} db @param {DeviceActor} actor @param {GrantInput} input */
 export async function createGrant(db, actor, {
-  agentName, canWrite, maxEvents = MAX_GRANT_EVENTS, maxWrites = MAX_GRANT_WRITES,
+  agentName, permissions: input, canWrite, maxEvents = MAX_GRANT_EVENTS, maxWrites = MAX_GRANT_WRITES,
   sharedEventIds = [], nowMs = Date.now(),
 }) {
   const auth = admin(db, actor);
   const { spaceId, deviceId } = actor;
-  if (typeof canWrite !== 'boolean' ||
-      !Number.isInteger(maxEvents) || maxEvents < 1 || maxEvents > MAX_GRANT_EVENTS ||
+  const permissions = normalizePermissions({ permissions: input, canWrite });
+  const values = permissionValues(permissions);
+  if (!Number.isInteger(maxEvents) || maxEvents < 1 || maxEvents > MAX_GRANT_EVENTS ||
       !Number.isInteger(maxWrites) || maxWrites < 1 || maxWrites > MAX_GRANT_WRITES ||
       !Array.isArray(sharedEventIds) || sharedEventIds.length > maxEvents ||
       sharedEventIds.some(id => typeof id !== 'string' || !id) ||
@@ -304,10 +346,10 @@ export async function createGrant(db, actor, {
   const token = 'cag1_' + randomCode();
   const mutation = crypto.randomUUID();
   const statements = [db.prepare(`INSERT INTO grants
-    (space_id, grant_id, agent_name, token_hash, can_write, max_events, max_writes,
+    (space_id, grant_id, agent_name, token_hash, can_write, can_read, can_create, can_update, can_delete, max_events, max_writes,
      created_by_device_id, created_at, updated_at, last_mutation_id)
-    SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE EXISTS (${ADMIN_SQL})`)
-    .bind(spaceId, grantId, label(agentName), await sha256Hex(token), Number(canWrite), maxEvents,
+    SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE EXISTS (${ADMIN_SQL})`)
+    .bind(spaceId, grantId, label(agentName), await sha256Hex(token), ...values, maxEvents,
       maxWrites, deviceId, nowMs, nowMs, mutation, ...auth)];
   if (ids.length) {
     statements.push(db.prepare(`INSERT INTO grant_events
@@ -324,7 +366,44 @@ export async function createGrant(db, actor, {
       AND (SELECT COUNT(*) FROM grant_events WHERE space_id = ? AND grant_id = ?) = ?`,
     binds: [spaceId, grantId, mutation, spaceId, grantId, ids.length],
   }, notFound());
-  return { spaceId, grantId, token, canWrite, maxEvents, maxWrites };
+  return { spaceId, grantId, token, permissions, canWrite: Boolean(values[0]), maxEvents, maxWrites };
+}
+
+/** 调权不改变 token_hash、共享范围、已有写入计数或 OAuth 连接。
+ * @param {DB} db @param {DeviceActor} actor
+ * @param {PermissionInput & {grantId: string, expectedPermissions: Permissions}} input */
+export async function updateGrantPermissions(db, actor, input) {
+  const auth = admin(db, actor);
+  const { grantId, expectedPermissions } = input;
+  if (typeof grantId !== 'string' || !grantId) throw notFound();
+  const permissions = normalizePermissions(input);
+  // 仅对新权限做缺项补全。原基准必须完整，不能从旧 canWrite 推断。
+  if (!expectedPermissions || typeof expectedPermissions !== 'object' || Array.isArray(expectedPermissions) ||
+      Object.keys(expectedPermissions).length !== 4 ||
+      !['read', 'create', 'update', 'delete'].every(key =>
+        Object.hasOwn(expectedPermissions, key) && typeof expectedPermissions[key] === 'boolean')) {
+    throw new DomainError('invalid_grant', '请提供完整的原权限');
+  }
+  const values = permissionValues(permissions);
+  const mutation = crypto.randomUUID();
+  const now = Date.now();
+  const update = db.prepare(`UPDATE grants SET can_write = ?, can_read = ?, can_create = ?,
+      can_update = ?, can_delete = ?, updated_at = ?, last_mutation_id = ?
+    WHERE space_id = ? AND grant_id = ? AND status = 'active'
+      AND can_read = ? AND can_create = ? AND can_update = ? AND can_delete = ?
+      AND EXISTS (${ADMIN_SQL})`)
+    .bind(...values, now, mutation, actor.spaceId, grantId, ...permissionValues(expectedPermissions).slice(1), ...auth);
+  await auditedBatch(db, [update], {
+    spaceId: actor.spaceId, actor, action: 'grant_permissions', targetId: grantId, now,
+    condition: 'EXISTS (SELECT 1 FROM grants WHERE space_id = ? AND grant_id = ? AND last_mutation_id = ?)',
+    binds: [actor.spaceId, grantId, mutation],
+  }, async () => {
+    // 零行写入已整批回滚，只有本空间仍有效的授权才报告并发冲突。
+    const active = await db.prepare("SELECT 1 FROM grants WHERE space_id = ? AND grant_id = ? AND status = 'active'")
+      .bind(actor.spaceId, grantId).first();
+    return active ? new DomainError('permissions_conflict', '该智能体权限已被其他设备修改，已刷新，请确认后再保存', 409) : notFound();
+  });
+  return { grantId, status: 'active', permissions, canWrite: Boolean(values[0]) };
 }
 
 /** @param {DB} db @param {DeviceActor} actor */
@@ -332,14 +411,17 @@ export async function listGrants(db, actor) {
   const auth = admin(db, actor);
   // LEFT JOIN 区分管理员尚无授权（返回空数组）和无管理权限（拒绝）。
   const { results } = await db.prepare(`SELECT g.grant_id AS grantId, g.agent_name AS agentName,
-      g.can_write AS canWrite, g.status, g.max_events AS maxEvents, g.max_writes AS maxWrites,
+      g.can_read, g.can_create, g.can_update, g.can_delete, g.status, g.max_events AS maxEvents, g.max_writes AS maxWrites,
       g.write_count AS writeCount, g.created_at AS createdAt, g.revoked_at AS revokedAt,
       g.created_by_device_id AS createdByDeviceId, g.revoked_by_device_id AS revokedByDeviceId,
       (SELECT COUNT(*) FROM grant_events ge WHERE ge.space_id = g.space_id AND ge.grant_id = g.grant_id) AS eventCount
     FROM (${ADMIN_SQL}) a LEFT JOIN grants g ON g.space_id = a.space_id
     ORDER BY g.created_at, g.grant_id`).bind(...auth).all();
   if (!results.length) throw forbidden();
-  return results.filter(row => row.grantId !== null).map(row => ({ ...row, canWrite: row.canWrite === 1 }));
+  return results.filter(row => row.grantId !== null).map(row => {
+    const { can_read, can_create, can_update, can_delete, ...fields } = row;
+    return { ...fields, ...grantAccess(row) };
+  });
 }
 
 /** @param {DB} db @param {DeviceActor} actor @param {{grantId: string, nowMs?: number}} input */
