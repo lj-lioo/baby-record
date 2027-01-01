@@ -14,6 +14,7 @@ import {
   updateDevicePushSettings,
 } from './push-subscriptions.mjs';
 import { createEvents, deleteEvent, listAudit, syncChanges, undoAudit, updateEvent } from './repo.mjs';
+import { isCloudPushSendEnabled } from './web-push.mjs';
 
 /**
  * @typedef {import('./push-subscriptions.mjs').PushEnv & {ALLOWED_ORIGINS?: string}} Env
@@ -241,7 +242,10 @@ async function dispatch(req, env, db, deps = {}) {
       return success(await revokeGrant(db, actor, { grantId: id }));
     case 'sync':
       if (body.limit !== undefined && (!Number.isSafeInteger(body.limit) || body.limit < 1)) throw error('invalid_limit');
-      return publicResult(await syncChanges(db, spaceId, body.since, body.limit));
+      return publicResult({
+        ...await syncChanges(db, spaceId, body.since, body.limit),
+        capabilities: { cloudPush: isCloudPushEnabled(env) && isCloudPushSendEnabled(env) },
+      });
     case 'events':
       return publicResult(await createEvents(db, {
         ...mutation, title, date, time, note, reminders, repeat: body.repeat, count: body.count,

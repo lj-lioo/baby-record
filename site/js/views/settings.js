@@ -6,6 +6,7 @@ import { pendingRevokes, refreshAgents } from '../agent-owner.js';
 import { store, uid } from '../store.js';
 import { esc, toast, trySave, confirmSheet, openSheet, closeSheet } from '../ui.js';
 import { pushStatus, isIOS, isStandalone } from '../push.js';
+import { hasLocalPush } from '../cloud-push.js';
 import { showAlarm } from './alarm.js';
 import { openHelpSheet } from './help.js';
 import { unlockAudio } from '../sound.js';
@@ -22,7 +23,7 @@ import {
   ROLE_RESELECT_HINT, ADMIN_ROLES, ELDER_ROLES, roleCapabilityText, openRolePicker, copyInviteFor,
 } from '../roles.js';
 // 本组 JS 文件的版本（每次发布与 config.js 的 appVersion、sw.js 的 VERSION 一起改）；两者不一致说明 JS 还是旧缓存
-export const APP_BUILD = '1.22.0';
+export const APP_BUILD = '1.23.0';
 
 const HELP_ENTRY = `<button class="card settings-help-entry" type="button" id="openSettingsHelp" aria-haspopup="dialog">
   <span class="settings-help-icon" aria-hidden="true">📖</span>
@@ -184,7 +185,7 @@ export function renderSettings(root) {
 
     <section class="card">
       <h2>🔔 锁屏提醒</h2>
-      <p class="small muted">旧的临时提醒通道已停用，不再自动上传日程或订阅信息；本机系统闹钟和苹果提醒事项不受影响，新版锁屏提醒正在准备中。</p>
+      <p class="small muted">旧的临时提醒通道已停用，不再自动上传日程或订阅信息；本机系统闹钟和苹果提醒事项不受影响，${window.BABY_CONFIG?.cloudPushEnabled === true ? '爸妈可在「云端普通日程」中分别查看本机锁屏提醒' : '新版锁屏提醒正在准备中'}。</p>
       <p class="small" id="legacySubscription" hidden>检测到本机旧提醒订阅，新版启用前会提醒你重新开通。</p>
     </section>
 
@@ -232,7 +233,8 @@ export function renderSettings(root) {
   q('#cloudAgendaEntry')?.addEventListener('click', () => openCloudAgenda());
   if (pendingAgentRevokes && syncStatus().enabled) refreshAgents()?.catch(() => {});
   const subscriptionHint = q('#legacySubscription');
-  pushStatus().then(({ subscribed }) => { subscriptionHint.hidden = !subscribed; });
+  pushStatus().then(({ subscribed }) => { subscriptionHint.hidden = !subscribed || hasLocalPush(); })
+    .catch(() => { subscriptionHint.hidden = true; });
 
   const fr = q('#familyRole');
   if (fr) fr.onchange = () => {
@@ -334,7 +336,7 @@ export function renderSettings(root) {
       const expected = store.state;
       const mode = await chooseImport(summary);
       if (!mode || !requireDangerousSettings()) return;
-      const n = store.importJSON(text, { mode, expected });
+      const n = await store.importJSON(text, { mode, expected });
       merged = mode === 'merge';
       renderSettings(root);
       toast(merged ? `合并成功，共 ${n} 个事项` : '已仅恢复本机，云同步已暂停', 4000);
@@ -348,7 +350,7 @@ export function renderSettings(root) {
     const ok = await confirmSheet('只清本机，不删云端全家记录。将断开同步、移除本机密钥和设置。' + isolationWarning, '清空本机', true);
     if (!ok || !requireDangerousSettings()) return;
     try {
-      store.resetAll({ expected });
+      await store.resetAll({ expected });
       renderSettings(root);
       toast('已清空本机并断开同步，云端记录保留');
     } catch (e) {

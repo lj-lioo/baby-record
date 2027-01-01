@@ -12,6 +12,7 @@ import { showAlarm, closeAlarm, checkDueAlarms, alarmShowing } from './views/ala
 import { unlockAudio } from './sound.js';
 import { initSync, syncAvailable, takePendingPairKey } from './sync.js';
 import { isCloudAgendaEnabled, syncCloudAgenda } from './cloud-agenda-client.js';
+import { listenForPushConfirmation } from './cloud-push.js';
 import { openPairSheet } from './views/settings.js';
 import { applyInviteFromParams, hasRole, openRolePicker, roleLabel } from './roles.js';
 
@@ -129,6 +130,7 @@ scheduleMidnight();
 setInterval(() => { if (new Date().getDate() !== lastDay) { lastDay = new Date().getDate(); render(); } }, 60000);
 
 if ('serviceWorker' in navigator) {
+  listenForPushConfirmation(toast);
   // 通知点击由 SW 负责聚焦，不接受旧版 open-url 或 alarm 指令。
   navigator.serviceWorker.register('./sw.js', { updateViaCache: 'none' })
     .catch((e) => console.warn('SW 注册失败', e));

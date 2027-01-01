@@ -160,7 +160,7 @@ export async function enableSync(key, { confirmSwitch } = {}) {
       check();
       const incoming = await applyRemote([...recordsById.values()], enc, pending, check, true);
       check();
-      try { store.resetAll({ key: k, keepSettings: !switching, expected, incoming, pending }); }
+      try { await store.resetAll({ key: k, keepSettings: !switching, expected, incoming, pending }); }
       catch (error) {
         meta.lastError = '新家庭保存失败，已保留原家庭，请检查本机存储后重试';
         emit();

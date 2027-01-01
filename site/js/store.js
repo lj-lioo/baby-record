@@ -557,6 +557,28 @@ function patchedSettings(patch) {
   return { ...state.settings, ...patch };
 }
 
+// 原有无推送调用保持同步。等待退订期间再检查家庭、设备及同步元数据，避免清掉另一页的新绑定。
+function isolateFamily(write) {
+  const pushKey = 'babyrecord.cloudAgenda.push';
+  if (!storage.getItem(pushKey)) return write();
+  const current = state;
+  const auth = storage.getItem('babyrecord.cloudAgenda.auth');
+  const sync = storage.getItem(SYNC);
+  const check = () => {
+    assertReadable();
+    assertEditable(state);
+    if (state !== current || auth !== storage.getItem('babyrecord.cloudAgenda.auth') ||
+        sync !== storage.getItem(SYNC)) throw Error('家庭信息已变化，请重新核对');
+  };
+  return import('./cloud-push.js').then(async ({ beforeCloudDisconnect }) => {
+    check();
+    await beforeCloudDisconnect();
+    check();
+    if (storage.getItem(pushKey)) throw Error('锁屏提醒状态已变化，请重新核对');
+    return write();
+  });
+}
+
 function familyKeys() {
   const keys = [];
   for (let i = 0; i < storage.length; i++) {
@@ -669,6 +691,17 @@ function authorizePhoto(data, photo) {
 export const store = {
   refresh,
   get scope() { return scopeOf(state); },
+  // 异步绑定前后只比较家庭身份，不受普通同步游标和时间戳写入影响。
+  familyGuard() {
+    const scope = this.scope;
+    this.assertScope(scope);
+    const { key, spaceId, url } = readSync();
+    return () => {
+      this.assertScope(scope);
+      const now = readSync();
+      return key === now.key && spaceId === now.spaceId && url === now.url;
+    };
+  },
   assertScope(scope) {
     assertReadable();
     if (scope !== scopeOf(state) || scope !== (readSync().localScope || '')) throw Error('本机家庭已变化，操作已停止');
@@ -1066,9 +1099,12 @@ export const store = {
     if (mode === 'merge') {
       commit(next, { replace: true, reason: 'import', meta: summary.syncedOnly || metaChanged ? meta : null });
     } else if (mode === 'local') {
-      commit(backup, { replace: true, reason: 'isolate', remove: familyKeys(), meta: {
-        enabled: false, key: meta.key, url: meta.url, acked: {}, dels: {}, cursor: 0, localScope: uid(),
-      } });
+      return isolateFamily(() => {
+        commit(backup, { replace: true, reason: 'isolate', remove: familyKeys(), meta: {
+          enabled: false, key: meta.key, url: meta.url, acked: {}, dels: {}, cursor: 0, localScope: uid(),
+        } });
+        return state.events.length;
+      });
     } else throw Error('请选择导入方式');
     return state.events.length;
   },
@@ -1086,10 +1122,10 @@ export const store = {
         babyBirthTime: profile.babyBirthTime || '', babySex: profile.babySex || '', profileUpdatedAt: profile.updatedAt,
       });
     }
-    commit(migrate(empty), { replace: true, reason: 'isolate', remove: familyKeys(), meta: {
+    return isolateFamily(() => commit(migrate(empty), { replace: true, reason: 'isolate', remove: familyKeys(), meta: {
       enabled: !!key, key, url: key ? readSync().url : undefined, acked: {}, dels: {}, cursor: 0, localScope: uid(),
       ...pending, lastSyncAt: key ? Date.now() : 0,
-    } });
+    } }));
   },
 };
 

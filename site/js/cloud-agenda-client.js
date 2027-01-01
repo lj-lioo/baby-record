@@ -32,11 +32,30 @@ let authRevoked = false;
 let consecutiveFailures = 0;
 let nextRetryAt = 0;
 let sessionEpoch = 0;
+// 仅在当前设备本次会话内有效。旧服务、未同步、撤权一律按关闭处理。
+/** @type {string | null} */
+let pushDevice = null;
+
+/** @param {string} token */
+export function hasPushCapability(token) {
+  return isCloudAgendaEnabled() && !authRevoked && pushDevice === token &&
+    /** @type {any} */ (globalThis.window)?.BABY_CONFIG?.cloudPushEnabled === true;
+}
+
+/** @param {string} token @param {boolean} available */
+function updatePushCapability(token, available) {
+  if (getCloudAuth()?.token !== token) return;
+  const next = available ? token : '';
+  if (next === pushDevice) return;
+  pushDevice = next;
+  globalThis.window?.dispatchEvent?.(new Event('cloud-push-changed'));
+}
 
 // 切换家庭 / 隔离 / 保护态时重置内存重试状态并递增 epoch，丢弃在途旧响应。
 store.subscribe((_, reason) => {
   if (reason === 'isolate' || reason === 'detached' || reason === 'protected') {
     sessionEpoch++;
+    pushDevice = null;
     authRevoked = false;
     consecutiveFailures = 0;
     nextRetryAt = 0;
@@ -76,6 +95,7 @@ export function newCloudRequestId() {
 
 /** 重置指数退避与 401 暂停标记（例如重新绑定设备后调用）。 */
 export function resetCloudAgendaClientState() {
+  pushDevice = null;
   authRevoked = false;
   consecutiveFailures = 0;
   nextRetryAt = 0;
@@ -101,7 +121,7 @@ function recordSuccess() {
 /**
  * 发起带设备令牌的 HTTP 请求（关闭态直接拒绝，零 fetch）。
  * @param {string} path
- * @param {{ method?: 'GET' | 'POST', body?: Record<string, any> | null, token?: string }} [opts]
+ * @param {{ method?: 'GET' | 'POST', body?: Record<string, any> | null, token?: string, signal?: AbortSignal }} [opts]
  * @returns {Promise<{ ok: boolean, status: number, data: any }>}
  */
 export async function requestCloudAgenda(path, opts = {}) {
@@ -117,6 +137,7 @@ export async function requestCloudAgenda(path, opts = {}) {
   const headers = { Authorization: 'Bearer ' + auth.token };
   /** @type {RequestInit} */
   const init = { method, headers, cache: 'no-store' };
+  if (opts.signal) { init.signal = opts.signal; init.redirect = 'error'; }
   if (method === 'POST' && opts.body !== undefined && opts.body !== null) {
     headers['Content-Type'] = 'application/json';
     init.body = JSON.stringify(opts.body);
@@ -127,6 +148,11 @@ export async function requestCloudAgenda(path, opts = {}) {
     data = await res.json();
   } catch {
     data = null;
+  }
+  if (cleanPath === 'sync' && res.ok) updatePushCapability(auth.token, data?.capabilities?.cloudPush === true);
+  if (res.status === 401 && !cleanPath.startsWith('push/') && getCloudAuth()?.token === auth.token) {
+    if (cleanPath === 'sync') authRevoked = true;
+    updatePushCapability(auth.token, false);
   }
   return { ok: res.ok, status: res.status, data };
 }

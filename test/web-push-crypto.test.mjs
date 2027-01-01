@@ -556,5 +556,6 @@ test('createVerificationSender 门控与无日程内容确认载荷', async () =
     title: '家有朝朝',
     body: '点此确认开启日程提醒',
     confirmToken: 'chal_one_time_secret',
+    generation: 'gen_1',
   });
 });
