@@ -33,7 +33,7 @@ const TOMORROW = '2026-12-31';
 
 const enabledConfigJs = `window.BABY_CONFIG = {
   pushApi: '',
-  appVersion: '1.23.0',
+  appVersion: '1.24.0',
   syncApi: '',
   photoApi: '',
   cloudAgendaEnabled: true,
@@ -204,7 +204,7 @@ test('黄金闭环（C01 + C02）：手机 A 离线后 AI 直写 -> 手机 B 同
   // 1) 手机 A（Context A）引导绑定管理员 + 签发 Gemini 授权 + 生成手机 B 邀请码
   const phoneA = await openContext(browser, backend, { routePath: '/#/settings' });
   await phoneA.page.click('#cloudAgendaEntry');
-  assert.equal(await phoneA.page.innerText('#appVer'), '宝宝记录 v1.23.0');
+  assert.equal(await phoneA.page.innerText('#appVer'), '宝宝记录 v1.24.0');
   assert.equal(await phoneA.page.getAttribute('#ca-boot-label', 'placeholder'), '例如：我的手机');
   assert.equal(await phoneA.page.getAttribute('#ca-join-label', 'placeholder'), '例如：家人的手机');
   await checkFamilyPanel(phoneA.page);
@@ -577,8 +577,12 @@ test('C13 离线队列不假报成功 + 恢复联网 409 同步冲突且不覆�
   assert.equal(dbRow.time, '18:00');
   assert.equal(dbRow.revision, 2);
 
-  // 管理面板可见冲突条目及放弃按钮（N-3：冲突态点击完成不得误报「当前离线」）
-  await phone.page.locator('.item[data-source="cloud"] [data-act="done"]').click();
+  // 未同步记录不可再次完成，保留原有冲突告警。
+  assert.equal(await phone.page.locator('.item[data-source="cloud"] [data-act="done"]').count(), 0);
+  await phone.page.evaluate(async () => {
+    const { completeEvent } = await import('/js/views/home.js');
+    completeEvent(document.querySelector('.item[data-source="cloud"]').dataset.id);
+  });
   await waitToastContains(phone.page, '同步冲突');
   const conflictToast = await phone.page.textContent('#toast');
   assert.doesNotMatch(conflictToast, /当前离线/);
@@ -1103,4 +1107,344 @@ test('盲审一轮回归：B-1 reminders[].id 存储型 XSS 零执行不泄密 +
   assert.equal(await elderPhone.page.locator('[data-ca-drop-req]').count(), 0);
   assert.equal(await elderPhone.page.locator('[data-ca-retry-req]').count(), 0);
   assert.deepEqual(elderPhone.errors, []);
+});
+
+async function reminderFamily(t) {
+  const backend = await setupBackend(t);
+  Object.assign(backend.env, {
+    CLOUD_PUSH_ENABLED: 'true', CLOUD_PUSH_SEND: 'true', CLOUD_PUSH_SLOTS_ENABLED: 'true',
+    CLOUD_PUSH_SLOTS_SEND: 'true', CLOUD_PUSH_SLOTS_SEND_FROM: '1700000000000',
+  });
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const admin = (await backend.callDeviceApi('bootstrap', {
+    body: { bootstrapCode: await backend.issueBootstrap(), spaceName: '提醒家庭', deviceLabel: '爸爸' },
+  })).json;
+  const invite = (await backend.callDeviceApi('devices/invite', { token: admin.token, body: { role: 'editor' } })).json;
+  const editor = (await backend.callDeviceApi('devices/join', { body: { inviteCode: invite.inviteCode, label: '妈妈' } })).json;
+  async function phone(auth, enabled = true) {
+    const context = await openContext(browser, backend, {
+      role: auth === admin ? '爸爸' : '妈妈',
+      configJs: enabledConfigJs + 'Object.assign(window.BABY_CONFIG, {cloudPushEnabled:true, cloudPushSlotsEnabled:' + enabled + '});',
+      initData: { 'babyrecord.cloudAgenda.auth': auth },
+    });
+    await context.page.waitForFunction(async () => {
+      const client = await import('/js/cloud-agenda-client.js');
+      return !client.getCloudClientStatus().syncInFlight;
+    });
+    return context;
+  }
+  const create = async (fields = {}) => {
+    const result = await backend.callDeviceApi('events', { token: admin.token, body: {
+      requestId: crypto.randomUUID(), date: YESTERDAY, time: '17:21', title: '取包裹',
+      reminders: [{ kind: 'preset', preset: 'm0' }], ...fields,
+    } });
+    assert.equal(result.status, 200);
+    return result.json.eventIds[0];
+  };
+  return { backend, phone, create, admin, editor };
+}
+
+test('阶段 5 编辑器本机与云端默认、手动清空、三次与间隔、追提醒、旧规则与单次平移', { timeout: 30000 }, async t => {
+  const { backend, phone, create, admin } = await reminderFamily(t);
+  const id = await create({ reminders: [{ kind: 'abs', at: YESTERDAY + 'T09:30' }] });
+  const { page, cloudRequests, errors } = await phone(admin);
+  const selected = () => page.locator('#f-presets .on').evaluateAll(nodes => nodes.map(n => n.dataset.p));
+  async function start(title) {
+    await page.click('#addHere');
+    await page.click('[data-cat="other"]');
+    await page.fill('#f-title', title);
+  }
+  async function save() {
+    await page.click('#f-save');
+    await page.waitForSelector('#f-save', { state: 'detached' });
+    return JSON.parse(cloudRequests.filter(r => /\/events(\/[^/]+\/update)?$/.test(r.path)).at(-1).body);
+  }
+  await start('买书');
+  assert.deepEqual(await selected(), ['eve20']);
+  await page.fill('#f-time', '17:21');
+  assert.deepEqual(await selected(), ['eve20', 'h1']);
+  await page.check('#f-cloud-save');
+  assert.deepEqual(await selected(), ['m0']);
+  assert.equal(await page.inputValue('#f-follow'), 'none');
+  await page.selectOption('#f-follow', 'follow10_30');
+  await page.click('[data-p=m15]');
+  await page.click('[data-p=h1]');
+  assert.match(await page.innerText('#f-preview'), /北京时间/);
+  assert.match(await page.innerText('#f-preview'), /17:06/);
+  await page.click('[data-p=d1]');
+  await page.click('#f-save');
+  assert.match(await page.innerText('#f-conflict'), /最多三个/);
+  await page.click('[data-p=d1]');
+  await page.click('[data-p=h1]');
+  await page.click('#f-addcustom');
+  await page.fill('#f-customs input', TODAY + 'T17:19');
+  await page.click('#f-save');
+  assert.match(await page.innerText('#f-conflict'), /间隔至少十/);
+  await page.click('#f-customs button');
+  const body = await save();
+  assert.deepEqual(body.pushPlan, { mode: 'slots', follow: 'follow10_30' });
+  assert.deepEqual(body.reminders.map(r => r.preset), ['m0', 'm15']);
+  await start('全天取书');
+  await page.check('#f-cloud-save');
+  assert.equal(await page.locator('#f-follow').count(), 0);
+  assert.equal((await save()).reminders[0].preset, 'morning8');
+  await start('不提醒');
+  await page.check('#f-cloud-save');
+  await page.fill('#f-time', '13:00');
+  assert.deepEqual(await selected(), ['m0']);
+  await page.click('[data-p=m0]');
+  assert.deepEqual((await save()).reminders, []);
+  await page.click('.ritem[data-id="' + id + '"] .rtitle');
+  await page.click('#evdEdit');
+  assert.equal(await page.isChecked('#f-reset-plan'), false);
+  await page.fill('#f-date', TODAY);
+  await page.fill('#f-date', TOMORROW);
+  const moved = await save();
+  assert.equal(moved.pushPlan, undefined);
+  assert.equal(moved.reminders[0].at, TOMORROW + 'T09:30');
+  assert.equal(backend.db.prepare('SELECT push_plan_json FROM events WHERE event_id=?').get(id).push_plan_json, null);
+  await page.click('.ritem[data-id="' + id + '"] .rtitle');
+  await page.click('#evdEdit');
+  await page.check('#f-reset-plan');
+  await page.click('[data-p=m0]');
+  await page.selectOption('#f-follow', 'follow10');
+  await page.fill('#f-customs input', TOMORROW + 'T10:00');
+  await page.fill('#f-date', '2027-01-01');
+  const explicit = await save();
+  assert.deepEqual(explicit.pushPlan, { mode: 'slots', follow: 'follow10' });
+  assert.equal(explicit.reminders[0].at, TOMORROW + 'T10:00');
+  assert.deepEqual(errors, []);
+});
+
+test('阶段 5 双机稍后与停止、A3 原约、丢包同号重试、回退仍能停止', { timeout: 30000 }, async t => {
+  t.mock.method(Date, 'now', () => NOW);
+  const { backend, phone, create, admin, editor } = await reminderFamily(t);
+  const id = await create();
+  const original = () => backend.db.prepare('SELECT date,time,status,reminders_json FROM events WHERE event_id=?').get(id);
+  const before = original();
+  const a = await phone(admin);
+  const b = await phone(editor);
+  const page = a.page;
+  const path = '**/events/' + id + '/reminder';
+  const calls = [];
+  await page.route(path, async route => {
+    calls.push(route.request().postDataJSON());
+    if (calls.length === 1) return route.abort();
+    if (calls.length === 2) {
+      const response = await backend.callDeviceApi('events/' + id + '/reminder', { token: admin.token, body: calls[1] });
+      assert.equal(response.status, 200);
+      return route.abort();
+    }
+    return route.fallback();
+  });
+  await page.click('.ritem [data-reminder=snooze]');
+  assert.match(await page.innerText('#sheet'), /爸爸和妈妈都会生效，只再响一次，原约时间不变/);
+  assert.match(await page.innerText('#sheet'), /2026-12-31 08:00/);
+  for (let i = 1; i <= 2; i++) {
+    await page.locator('[data-choice=tomorrow8]').evaluate(btn => { btn.click(); btn.click(); });
+    await page.waitForFunction(() => !document.querySelector('[data-choice=tomorrow8]').disabled);
+    assert.match(await page.innerText('#sheet'), /云端尚未确认，仍可能收到提醒/);
+    assert.equal(calls.length, i);
+  }
+  await page.click('[data-choice=tomorrow8]');
+  await waitToastContains(page, '再提醒一次');
+  assert.deepEqual(calls, [calls[0], calls[0], calls[0]]);
+  assert.deepEqual(original(), before);
+  assert.equal(await page.evaluate(() => Object.keys(localStorage).some(k => k.includes('outbox'))), false);
+  await b.page.click('#cloudSyncBtn');
+  await b.page.getByText('明早 8 点再提醒', { exact: false }).first().waitFor();
+  for (const p of [page, b.page]) {
+    const text = await p.innerText('.ritem[data-source=cloud]');
+    for (const re of [/原约12月29日/, /17:21/, /逾期待确认/, /明早 8 点再提醒/]) assert.match(text, re);
+  }
+  await page.goto(BASE + '/#/care');
+  const text = await page.innerText('.care-plan[data-source=cloud]');
+  for (const re of [/原约12月29日/, /17:21/, /待确认/, /明早 8 点再提醒/]) assert.match(text, re);
+  const off = await phone(admin, false);
+  assert.equal(await off.page.locator('[data-reminder=snooze]').count(), 0);
+  assert.equal(await off.page.locator('[data-reminder=stop]').count(), 1);
+  backend.env.CLOUD_PUSH_SLOTS_ENABLED = 'false';
+  await b.page.reload();
+  await b.page.waitForSelector('.ritem [data-reminder=stop]');
+  assert.equal(await b.page.locator('[data-reminder=snooze]').count(), 0);
+  await b.page.click('.ritem [data-reminder=stop]');
+  await b.page.click('[data-choice]');
+  await waitToastContains(b.page, '已停止本条剩余提醒');
+  await off.page.click('#cloudSyncBtn');
+  await off.page.getByText('已停止本条剩余提醒').first().waitFor();
+  assert.deepEqual(original(), before);
+  assert.deepEqual([...a.errors, ...b.errors, ...off.errors], []);
+});
+
+test('阶段 5 双机冲突、完成取消拒稍后、事项六次及设备十二轮提示', { timeout: 25000 }, async t => {
+  t.mock.method(Date, 'now', () => NOW);
+  const { backend, phone, create, admin, editor } = await reminderFamily(t);
+  const ids = [];
+  for (const title of ['完成测试', '取消测试', '修改测试', '满额测试', '本机上限']) ids.push(await create({ title }));
+  const a = await phone(admin);
+  const b = await phone(editor);
+  const row = (p, i) => p.locator('.ritem[data-id="' + ids[i] + '"]');
+  const open = async i => row(b.page, i).locator('[data-reminder=snooze]').click();
+  const refuse = async re => {
+    await b.page.click('[data-choice="10m"]');
+    await b.page.getByText(/云端尚未确认，仍可能收到提醒/).waitFor();
+    assert.match(await b.page.innerText('#sheet'), re);
+    await b.page.click('[data-close]');
+  };
+  await open(0);
+  await row(a.page, 0).locator('[data-done]').click();
+  await waitToastContains(a.page, '已完成云端日程');
+  await refuse(/已完成或取消/);
+  await open(1);
+  await row(a.page, 1).locator('.rtitle').click();
+  await a.page.click('#evdCancel');
+  await a.page.click('[data-a=yes]');
+  await waitToastContains(a.page, '已取消云端日程');
+  await refuse(/已完成或取消/);
+  await open(2);
+  await row(a.page, 2).locator('[data-reminder=stop]').click();
+  await a.page.click('[data-choice]');
+  await waitToastContains(a.page, '已停止本条剩余提醒');
+  await refuse(/日程有变化/);
+  backend.db.prepare("UPDATE events SET push_used_json='[1,2,3,4,5,6]' WHERE event_id=?").run(ids[3]);
+  await open(3);
+  await refuse(/6 次提醒已用完，待办仍保留/);
+  // 直接在隔离 SQLite 填入本机今天已尝试的 12 轮，让 Worker 自行判断每日上限。
+  backend.db.prepare(`INSERT INTO push_subscriptions(space_id,device_id,generation,state,updated_at)
+    VALUES(?,?,'test','disabled',?)`).run(admin.spaceId, editor.deviceId, NOW);
+  const attempted = backend.db.prepare(`INSERT INTO push_deliveries
+    (space_id,event_id,trigger_at,device_id,event_revision,generation,state,next_at,updated_at,budget_at)
+    VALUES(?,?,?,?,1,'test','sent',?,?,?)`);
+  for (let i = 1; i <= 12; i++) {
+    const at = NOW - i * 600000;
+    attempted.run(admin.spaceId, ids[i % 3], at, editor.deviceId, at, at, at);
+  }
+  await open(4);
+  await b.page.click('[data-choice="30m"]');
+  await waitToastContains(b.page, '12 轮提醒上限');
+  assert.equal(await row(b.page, 4).count(), 1);
+  backend.env.CLOUD_PUSH_SLOTS_SEND = 'false';
+  await a.page.reload();
+  await a.page.waitForFunction(async () => !(await import('/js/cloud-agenda-client.js')).getCloudClientStatus().syncInFlight);
+  assert.equal(await a.page.locator('[data-reminder=snooze]').count(), 0);
+  await a.page.click('#addHere');
+  await a.page.click('[data-cat=other]');
+  await a.page.check('#f-cloud-save');
+  await a.page.fill('#f-time', '12:00');
+  assert.equal(await a.page.locator('#f-follow, [data-p=m15]').count(), 0);
+  assert.deepEqual([...a.errors, ...b.errors], []);
+});
+
+const pullReminderChanges = page => page.evaluate(async () =>
+  (await import('/js/cloud-agenda-client.js')).syncCloudAgenda({ force: true, flush: false }));
+
+test('PR4 首轮盲审：旧详情不能完成另一台改期后的新约', async t => {
+  const { backend, phone, create, admin, editor } = await reminderFamily(t);
+  const id = await create();
+  const { page, cloudRequests } = await phone(admin);
+  await page.click('.ritem .rtitle');
+  const edited = await backend.callDeviceApi('events/' + id + '/update', { token: editor.token, body: {
+    requestId: crypto.randomUUID(), expectedVersion: 1, title: '取包裹', date: TOMORROW, time: '14:00',
+  } });
+  assert.equal(edited.status, 200);
+  assert.equal((await pullReminderChanges(page)).ok, true);
+  assert.match(await page.innerText('.ev-detail'), /17:21/);
+  await page.click('#evdDone');
+  await page.waitForFunction(() => !document.querySelector('#toast').hidden);
+  assert.match(await page.innerText('#toast'), /这条日程刚有更新，请刷新后再核对/);
+  assert.equal(cloudRequests.filter(r => r.path.endsWith('/update')).length, 0);
+  assert.equal(backend.db.prepare('SELECT status FROM events WHERE event_id=?').get(id).status, 'active');
+});
+
+for (const initial of [true, false]) {
+  test('PR4 首轮盲审：编辑器不能静默切换提醒次数，初始开关 ' + initial, async t => {
+    const { backend, phone, admin } = await reminderFamily(t);
+    backend.env.CLOUD_PUSH_SLOTS_ENABLED = String(initial);
+    const { page, cloudRequests } = await phone(admin);
+    await page.click('#addHere');
+    await page.click('[data-cat=other]');
+    await page.check('#f-cloud-save');
+    await page.fill('#f-title', '寄信');
+    await page.fill('#f-time', '17:21');
+    await page.click('[data-p=h1]');
+    assert.match(await page.innerText('#f-preview'), initial ? /最多 3 个/ : /最多提醒一次/);
+    backend.env.CLOUD_PUSH_SLOTS_ENABLED = String(!initial);
+    assert.equal((await pullReminderChanges(page)).ok, true);
+    await page.click('#f-save');
+    await page.waitForFunction(() => !document.querySelector('#f-conflict')?.hidden);
+    assert.equal(cloudRequests.filter(r => r.path.endsWith('/events')).length, 0);
+    assert.match(await page.innerText('#f-conflict'), /核对/);
+    assert.match(await page.innerText('#f-preview'), initial ? /最多提醒一次/ : /最多 3 个/);
+    await page.click('#f-save');
+    await waitToastContains(page, '已添加到云端');
+    const body = JSON.parse(cloudRequests.find(r => r.path.endsWith('/events')).body);
+    assert.equal(!!body.pushPlan, !initial);
+    assert.deepEqual(body.reminders.map(r => r.preset), ['m0', 'h1']);
+  });
+}
+
+test('PR4 首轮盲审：无法识别的旧提醒保留到明确清空重选', async t => {
+  const { phone, create, admin } = await reminderFamily(t);
+  const old = [{ kind: 'preset', preset: 'other' }];
+  await create({ reminders: old });
+  const { page, cloudRequests } = await phone(admin);
+  const edit = async () => { await page.click('.ritem .rtitle'); await page.click('#evdEdit'); };
+  await edit();
+  await page.fill('#f-note', '备注');
+  await page.click('#f-save');
+  await waitToastContains(page, '已保存云端修改');
+  const last = () => JSON.parse(cloudRequests.filter(r => r.path.endsWith('/update')).at(-1).body);
+  assert.deepEqual(last().reminders, old);
+  assert.equal(last().pushPlan, undefined);
+  await edit();
+  await page.check('#f-reset-plan');
+  assert.match(await page.innerText('#sheet'), /无法识别/);
+  await page.getByRole('button', { name: '清空重选' }).click();
+  await page.click('[data-p=m0]');
+  await page.click('#f-save');
+  await page.waitForSelector('#f-save', { state: 'detached' });
+  assert.deepEqual(last().reminders.map(r => r.preset), ['m0']);
+  assert.equal(last().pushPlan.mode, 'slots');
+});
+
+test('PR4 首轮盲审：同步中收到稍后回执，保留设备上限提示，旧按钮不死重试', async t => {
+  t.mock.method(Date, 'now', () => NOW);
+  const { backend, phone, create, admin } = await reminderFamily(t);
+  const id = await create();
+  const { page } = await phone(admin);
+  await page.click('[data-reminder=snooze]');
+  let release;
+  const hold = new Promise(resolve => { release = resolve; });
+  await page.route('**/sync', async route => { await hold; await route.fallback(); }, { times: 1 });
+  const waiting = page.waitForRequest(req => req.url().endsWith('/sync'));
+  const sync = pullReminderChanges(page);
+  await waiting;
+  let posts = 0;
+  await page.route('**/reminder', async route => {
+    posts++;
+    const response = await backend.callDeviceApi('events/' + id + '/reminder',
+      { token: admin.token, body: route.request().postDataJSON() });
+    await route.fulfill({ json: { ...response.json, warning: 'device_daily_limit' } });
+  });
+  try {
+    const response = page.waitForResponse(r => r.url().endsWith('/reminder'));
+    await page.click('[data-choice="10m"]');
+    await (await response).finished();
+    await page.waitForTimeout(150);
+  } finally { release(); }
+  await sync;
+  await page.waitForFunction(() => !document.querySelector('[data-choice]') ||
+    document.querySelector('#sheet').textContent.includes('云端尚未确认'));
+  assert.match(await page.textContent('#toast'), /12 轮提醒上限/);
+  assert.equal(posts, 1);
+  await page.click('[data-reminder=snooze]');
+  await backend.callDeviceApi('events/' + id + '/reminder', { token: admin.token, body: {
+    action: 'stop', expectedVersion: 2, requestId: crypto.randomUUID(),
+  } });
+  await pullReminderChanges(page);
+  await page.click('[data-choice="10m"]');
+  assert.match(await page.innerText('#sheet'), /刷新/);
+  assert.equal(await page.isDisabled('[data-choice="10m"]'), true);
+  assert.equal(posts, 1);
 });

@@ -2,7 +2,8 @@
 // 云端普通日程设备 HTTP 客户端、增量同步与离线 FIFO 冲刷状态机。
 // 严格遵守默认关闭零副作用：cloudAgendaEnabled !== true 或 cloudAgendaApi 为空时，
 // 零 fetch、零 localStorage 写入。
-import { isValidDateStr, isValidRequestId, isValidTimeStr, validateTitle } from './cloud-agenda-rules.js';
+import { canEditRole } from './role-policy.js';
+import { sha256Hex, isValidDateStr, isValidRequestId, isValidTimeStr, validateTitle } from './cloud-agenda-rules.js';
 import {
   appendOutboxItem,
   applySyncPage,
@@ -35,6 +36,31 @@ let sessionEpoch = 0;
 // 仅在当前设备本次会话内有效。旧服务、未同步、撤权一律按关闭处理。
 /** @type {string | null} */
 let pushDevice = null;
+let reminderDevice = '';
+
+export function reminderPageEnabled() {
+  const cfg = /** @type {any} */ (readConfig());
+  return isCloudAgendaEnabled() && cfg.cloudPushEnabled === true && cfg.cloudPushSlotsEnabled === true;
+}
+
+export function reminderPlansEnabled() {
+  return reminderPageEnabled() && !authRevoked && !!reminderDevice && reminderDevice === getCloudAuth()?.token;
+}
+
+/** @param {import('./cloud-agenda-store.js').CloudAgendaAuth} auth */
+export async function refreshReminderCapabilities(auth) {
+  if (!reminderPageEnabled() || store.loadError || auth.role === 'viewer') return false;
+  const epoch = sessionEpoch;
+  let caps;
+  try {
+    const { ok, data } = await requestCloudAgenda('me', { token: auth.token, signal: AbortSignal.timeout(5000) });
+    if (ok && data?.spaceId === auth.spaceId && data.deviceId === auth.deviceId &&
+        ['admin', 'editor'].includes(data.role)) caps = data.capabilities;
+  } catch { /* 旧服务或断网时不启用 */ }
+  if (epoch !== sessionEpoch || auth.token !== getCloudAuth()?.token || !reminderPageEnabled()) return false;
+  reminderDevice = caps?.pushSlots === true && caps.pushSlotsSend === true ? auth.token : '';
+  return caps?.pushClickLookup === true;
+}
 
 /** @param {string} token */
 export function hasPushCapability(token) {
@@ -55,6 +81,7 @@ function updatePushCapability(token, available) {
 store.subscribe((_, reason) => {
   if (reason === 'isolate' || reason === 'detached' || reason === 'protected') {
     sessionEpoch++;
+    reminderDevice = '';
     pushDevice = null;
     authRevoked = false;
     consecutiveFailures = 0;
@@ -95,6 +122,7 @@ export function newCloudRequestId() {
 
 /** 重置指数退避与 401 暂停标记（例如重新绑定设备后调用）。 */
 export function resetCloudAgendaClientState() {
+  reminderDevice = '';
   pushDevice = null;
   authRevoked = false;
   consecutiveFailures = 0;
@@ -149,6 +177,7 @@ export async function requestCloudAgenda(path, opts = {}) {
   } catch {
     data = null;
   }
+  if (res.status === 401 && getCloudAuth()?.token === auth.token) reminderDevice = '';
   if (cleanPath === 'sync' && res.ok) updatePushCapability(auth.token, data?.capabilities?.cloudPush === true);
   if (res.status === 401 && !cleanPath.startsWith('push/') && getCloudAuth()?.token === auth.token) {
     if (cleanPath === 'sync') authRevoked = true;
@@ -402,8 +431,9 @@ export async function flushCloudOutbox(opts = {}) {
  * @param {any} expiredData
  * @param {number} limit
  * @param {number} epoch
+ * @param {AbortSignal} [signal]
  */
-async function handleCursorExpired(spaceId, token, expiredData, limit, epoch) {
+async function handleCursorExpired(spaceId, token, expiredData, limit, epoch, signal) {
   const preservedOutbox = getCloudOutbox(spaceId).items.length;
   if (Array.isArray(expiredData?.events)) {
     const cursor = Number.isSafeInteger(expiredData.cursor) && expiredData.cursor >= 0 ? expiredData.cursor : 0;
@@ -417,12 +447,12 @@ async function handleCursorExpired(spaceId, token, expiredData, limit, epoch) {
   for (let pageIdx = 0; pageIdx < MAX_SYNC_PAGES; pageIdx++) {
     let res;
     try {
-      res = await requestCloudAgenda('sync', { method: 'POST', token, body: { since, limit } });
+      res = await requestCloudAgenda('sync', { method: 'POST', token, signal, body: { since, limit } });
     } catch {
       recordFailure();
       return { ok: false, networkError: true, cursorExpired: true, preservedOutbox };
     }
-    if (epoch !== sessionEpoch) return { ok: false, aborted: true, preservedOutbox };
+    if (epoch !== sessionEpoch || getCloudAuth()?.token !== token) return { ok: false, aborted: true, preservedOutbox };
     if (res.status === 401) {
       authRevoked = true;
       return { ok: false, unauthorized: true, paused: true, preservedOutbox };
@@ -454,6 +484,9 @@ async function handleCursorExpired(spaceId, token, expiredData, limit, epoch) {
     const nextCursor = Number.isSafeInteger(res.data.cursor) && res.data.cursor >= 0 ? res.data.cursor : since;
     serverTime = typeof res.data.serverTime === 'number' ? res.data.serverTime : serverTime;
     const more = res.data.more === true && nextCursor > since;
+    if (signal && res.data.more === true && (!more || pageIdx + 1 === MAX_SYNC_PAGES)) {
+      return { ok: false, incomplete: true, preservedOutbox };
+    }
     since = nextCursor;
     if (!more) break;
   }
@@ -464,7 +497,7 @@ async function handleCursorExpired(spaceId, token, expiredData, limit, epoch) {
 /**
  * 增量拉取云端普通日程（含防重入锁、指数退避、可选先冲刷 outbox）。
  * 关闭态直接安全返回，零 fetch、零存储写入。
- * @param {{ force?: boolean, flush?: boolean, limit?: number }} [opts]
+ * @param {{ force?: boolean, flush?: boolean, limit?: number, signal?: AbortSignal }} [opts]
  */
 export async function syncCloudAgenda(opts = {}) {
   if (!isCloudAgendaEnabled()) {
@@ -520,17 +553,21 @@ export async function syncCloudAgenda(opts = {}) {
       }
     }
 
+    if (reminderPageEnabled()) await refreshReminderCapabilities(auth);
+    if (epoch !== sessionEpoch || getCloudAuth()?.token !== auth.token) {
+      return { ok: false, aborted: true, cursor: 0, applied, outboxFlushed };
+    }
     let cursor = getCloudCache(auth.spaceId).cursor;
     for (let pageIdx = 0; pageIdx < MAX_SYNC_PAGES; pageIdx++) {
-      if (epoch !== sessionEpoch) return { ok: false, aborted: true, cursor, applied, outboxFlushed };
+      if (epoch !== sessionEpoch || getCloudAuth()?.token !== auth.token) return { ok: false, aborted: true, cursor, applied, outboxFlushed };
       let res;
       try {
-        res = await requestCloudAgenda('sync', { method: 'POST', token: auth.token, body: { since: cursor, limit } });
+        res = await requestCloudAgenda('sync', { method: 'POST', token: auth.token, signal: opts.signal, body: { since: cursor, limit } });
       } catch {
         recordFailure();
         return { ok: false, networkError: true, cursor, applied, outboxFlushed };
       }
-      if (epoch !== sessionEpoch) return { ok: false, aborted: true, cursor, applied, outboxFlushed };
+      if (epoch !== sessionEpoch || getCloudAuth()?.token !== auth.token) return { ok: false, aborted: true, cursor, applied, outboxFlushed };
       if (res.status === 401) {
         authRevoked = true;
         return { ok: false, unauthorized: true, paused: true, cursor, applied, outboxFlushed };
@@ -540,7 +577,7 @@ export async function syncCloudAgenda(opts = {}) {
         return { ok: false, status: res.status, cursor, applied, outboxFlushed };
       }
       if (res.data.cursorExpired === true) {
-        const rb = await handleCursorExpired(auth.spaceId, auth.token, res.data, limit, epoch);
+        const rb = await handleCursorExpired(auth.spaceId, auth.token, res.data, limit, epoch, opts.signal);
         if (!rb.ok) return { ...rb, applied, outboxFlushed };
         rebuilt = true;
         cursor = rb.cursor ?? cursor;
@@ -552,10 +589,76 @@ export async function syncCloudAgenda(opts = {}) {
       applied += Array.isArray(res.data.changes) ? res.data.changes.length : 0;
       cursor = updated.cursor;
       recordSuccess();
+      if (opts.signal && res.data.more === true && (cursor <= prevCursor || pageIdx + 1 === MAX_SYNC_PAGES)) {
+        return { ok: false, incomplete: true, cursor, applied, outboxFlushed };
+      }
       if (!(res.data.more === true && cursor > prevCursor)) break;
     }
     return { ok: true, rebuilt, cursor, applied, outboxFlushed };
   } finally {
     syncInFlight = false;
   }
+}
+
+// 前台恢复时常有一轮较早的同步，等它释放后再单独拉取新状态。
+// 等待和拉取共用超时，期间不得切换到另一台设备的凭据。
+/** @param {string} token */
+export async function syncReminderState(token) {
+  const signal = AbortSignal.timeout(10000);
+  while (syncInFlight && !signal.aborted && getCloudAuth()?.token === token) {
+    await new Promise(resolve => setTimeout(resolve, 100));
+  }
+  if (signal.aborted || getCloudAuth()?.token !== token) return false;
+  return (await syncCloudAgenda({ force: true, flush: false, signal })).ok;
+}
+
+// 专用在线动作。每次成功都递增版本，同设备、同版本和相同选择能在丢包或刷新后复用请求号。
+// 不保存操作内容，不自动重发，也不进入增删改队列。
+const reminderBusy = new Set();
+
+/** @param {any} event @param {'stop'|'snooze'} action @param {string} [preset] */
+export async function changeCloudReminder(event, action, preset) {
+  const auth = getCloudAuth();
+  if (!auth || auth.spaceId !== event._spaceId) return { stale: true };
+  if (!['admin', 'editor'].includes(auth.role) ||
+      store.loadError || !canEditRole(store.state.settings.memberRole) || !isCloudAgendaEnabled() || authRevoked || event._source !== 'cloud' ||
+      event._preview || event._syncState || !['stop', 'snooze'].includes(action)) return null;
+  const raw = getCloudCache(auth.spaceId).events[event.id];
+  if (raw?.status !== 'active' || raw.revision !== event.revision) return { stale: true };
+  if (getCloudOutbox(auth.spaceId).items.some(item => item.eventId === event.id) ||
+      (!reminderPlansEnabled() && !(action === 'stop' && raw.pushPlan && raw.pushPlan.mode !== 'stopped')) ||
+      (action === 'snooze' && !['10m', '30m', '60m', 'tomorrow8'].includes(preset || ''))) return null;
+  const key = JSON.stringify([auth.spaceId, auth.deviceId, event.id]);
+  if (reminderBusy.has(key)) return null;
+  const retry = JSON.stringify([key, event.revision, action, preset]);
+  reminderBusy.add(key);
+  const epoch = sessionEpoch;
+  const current = () => epoch === sessionEpoch && getCloudAuth()?.token === auth.token &&
+    auth.spaceId === getCloudAuth()?.spaceId && canEditRole(store.state.settings.memberRole);
+  try {
+    const requestId = 'crq_' + (await sha256Hex(retry)).slice(0, 32);
+    if (!current()) return { stale: true };
+    const { ok, data, status } = await requestCloudAgenda('events/' + encodeURIComponent(event.id) + '/reminder', {
+      token: auth.token, signal: AbortSignal.timeout(10000),
+      body: { action, ...(action === 'snooze' && { preset }), expectedVersion: event.revision, requestId },
+    });
+    if (!current()) return { stale: true };
+    if (!ok) {
+      if (status === 409) await syncReminderState(auth.token).catch(() => false);
+      return current() ? { code: data?.code, conflict: status === 409 } : { stale: true };
+    }
+    if (data?.status !== 'applied' || data.requestId !== requestId || data.versions?.[event.id] !== event.revision + 1 ||
+        (action === 'snooze' && (!Number.isSafeInteger(data.snoozeAt) || data.snoozeAt <= 0 || data.snoozeAt % 60000))) return null;
+    await syncReminderState(auth.token).catch(() => false);
+    if (!current()) return { stale: true };
+    const latest = getCloudCache(auth.spaceId).events[event.id];
+    // 等待中的同步也可能已取得本次写入。回执与缓存完全一致即可确认。
+    if (latest?.revision !== event.revision + 1 ||
+        (action === 'stop' ? latest.pushPlan?.mode !== 'stopped'
+          : latest.pushPlan?.mode !== 'snooze' || latest.pushPlan.at !== data.snoozeAt)) {
+      return { stale: latest?.revision !== event.revision, warning: data.warning };
+    }
+    return { applied: true, at: data.snoozeAt, warning: data.warning };
+  } catch { return null; }
+  finally { reminderBusy.delete(key); }
 }

@@ -1,4 +1,5 @@
 // 今日事项和喂养页按同一自然日显示。
+import { reminderNote } from '../cloud-reminder-time.js';
 import { isBath } from '../bath.js';
 import { eventDoseKey, isK1Schedule } from '../care.js';
 import { addDays, cnDate, todayStr, toLocalInput } from '../dates.js';
@@ -135,13 +136,13 @@ export function scheduleRow(event, date, current) {
   const day = cnDate(event.date, event.date.slice(0, 4) !== date.slice(0, 4));
   const original = !ordinarySchedule(event) && event.date.slice(0, 7) === date.slice(0, 7) ? Number(event.date.slice(8)) + '日' : day;
   const cloud = isCloudEvent(event);
-  const cloudWritable = cloud && canWriteCloud() && !event._preview && isCloudServerActive(event);
+  const cloudWritable = cloud && canWriteCloud() && !event._preview && !event._syncState && isCloudServerActive(event);
   const syncText = cloud ? cloudSyncBadge(event) : '';
   const badges = cloud ? ['☁️ 云端日程', syncText, event._dupHint ? '可能与本地重复' : ''].filter(Boolean).join(' · ') : '';
   const status = [
-    badges,
+    badges, reminderNote(event),
     due ? event.done ? completionText(event) : [event.time, '未完成'].filter(Boolean).join(' · ')
-      : late ? `原约${original} · 待确认` : `明天 · ${day}${event.time ? ' ' + event.time : ''}`,
+      : late ? `原约${original} · 待确认${cloud && event.time ? ' · ' + event.time : ''}` : `明天 · ${day}${event.time ? ' ' + event.time : ''}`,
   ].filter(Boolean).join(' · ');
   const title = esc(event.title);
   const check = `<span class="care-med-check${event.done ? ' is-filled' : ''}" aria-hidden="true">${event.done ? lineIcon('check') : ''}</span>`;

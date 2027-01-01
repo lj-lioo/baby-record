@@ -53,6 +53,8 @@ const ACTION_LABELS = {
   grant_revoke: '撤销智能体授权',
   event_create: '新增日程',
   event_update: '修改日程',
+  event_stop: '停止本条剩余提醒',
+  event_snooze: '稍后提醒',
   event_delete: '删除日程',
   audit_undo: '撤销操作',
 };
@@ -132,6 +134,9 @@ async function postPublicCloud(path, body, signal) {
 /** @param {unknown} code @param {number} [status] @returns {string} */
 export function cloudErrorText(code, status = 0) {
   const map = /** @type {Record<string, string>} */ ({
+    push_plan_disabled: '锁屏提醒设置暂不可用，请刷新后重新选择',
+    invalid_push_plan: '请重新选择提醒时间',
+    invalid_reminders: '请核对提醒时间和间隔',
     unauthorized: '设备凭据无效或已被撤销，请重新绑定',
     forbidden: '没有操作权限',
     invalid_code: '引导码或邀请码无效、已使用或已过期',
@@ -401,7 +406,7 @@ function mountPush(card, auth) {
       if (!card.isConnected || revision !== current) return;
       const last = state.last && new Date(state.last).toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai' });
       card.innerHTML = `<div class="kv"><b>锁屏提醒</b><strong aria-live="polite">${esc(state.status)}</strong></div>
-        <p class="small muted">仅用于云端普通日程（定时准点、全天早 8 点），锁屏直接显示精简标题和时间；照护记录与相册不会走这里，本机系统闹钟照常保留。</p>
+        <p class="small muted">仅用于云端普通日程（默认定时准点、全天早 8 点）。iPhone 锁屏没有操作按钮，点横幅进入应用处理。照护记录与相册不会走这里，本机系统闹钟照常保留。</p>
         ${state.detail ? `<p class="small">${esc(state.detail)}</p>` : ''}
         ${last ? `<p class="small muted">通知服务最近接收（北京时间）<br>${esc(last)}</p>` : ''}`;
       for (const action of state.actions) {
