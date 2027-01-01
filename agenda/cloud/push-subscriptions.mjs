@@ -1156,3 +1156,23 @@ export async function unsubscribeDevicePush(db, actor, input = {}, deps = {}) {
     prefRev: Number(saved.pref_rev),
   };
 }
+
+/** 旧通知、非本机、换代和日程变版统一回首页，tag 本身不授予访问权。
+ * @param {DB} db @param {DeviceActor} actor @param {unknown} tag @param {number} now */
+export async function lookupPushClick(db, actor, tag, now) {
+  assertWriterActor(actor);
+  const missing = { status: 'unavailable' };
+  if (typeof tag !== 'string' || !/^ca-[\w-]{22}$/.test(tag)) return missing;
+  const row = await db.prepare(`SELECT p.event_id, p.event_revision
+    FROM push_deliveries p INDEXED BY ix_delivery_click
+    JOIN events e ON e.space_id = p.space_id AND e.event_id = p.event_id
+    JOIN push_subscriptions ps ON ps.space_id = p.space_id AND ps.device_id = p.device_id
+    WHERE p.click_tag = ? AND p.space_id = ? AND p.device_id = ?
+      AND p.dispatch_at BETWEEN ? AND ? AND p.state IN ('sent','sending','failed')
+      AND ps.generation = p.generation AND ps.state = 'active' AND ps.enabled = 1
+      AND ps.enabled_at <= p.trigger_at AND e.revision = p.event_revision
+      AND e.status = 'active' AND e.deleted_at IS NULL AND EXISTS (${ACTIVE_WRITER_SQL})
+    LIMIT 1`).bind(tag, actor.spaceId, actor.deviceId, now - 7 * 86400000, now,
+      actor.spaceId, actor.deviceId).first();
+  return row ? { status: 'found', eventId: row.event_id, revision: row.event_revision } : missing;
+}

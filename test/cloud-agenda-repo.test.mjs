@@ -1155,7 +1155,7 @@ test('盲审 P1① 首次转换并清空后撤销，旧准点只还原为未来�
   assert.equal(slots().length, 0);
   assert.equal((await undo(change.requestId)).ok, true);
   assert.equal(row().push_at, null);
-  assert.deepEqual(JSON.parse(row().push_plan_json), change.pushPlan);
+  assert.deepEqual(JSON.parse(row().push_plan_json), { ...change.pushPlan, legacySingle: true });
   assert.deepEqual(slots().map(Object.values), [[anchor, 3, 'onTime']]);
   assert.equal(row().push_used_json, '[1234567890123]');
 });

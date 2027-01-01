@@ -17,8 +17,10 @@ import {
   isValidTimeStr,
   normalizeTitle,
   rebaseRemindersOnUpdate,
+  resolveReminder,
   validateTitle,
 } from './domain.mjs';
+import { beijingDayStart, DAILY_ROUNDS, DAY_MS, hasEventRoom } from './push-budget.mjs';
 import { computeEventPushAt } from './push-time.mjs';
 
 /**
@@ -47,6 +49,8 @@ import { computeEventPushAt } from './push-time.mjs';
  * @property {string[]} eventIds
  * @property {Record<string, number>} versions
  * @property {number} committedAt
+ * @property {number} [snoozeAt]
+ * @property {string} [warning]
  * @property {boolean} [idempotent]
  */
 
@@ -188,13 +192,16 @@ function validateReminders(reminders) {
   return reminders;
 }
 
+/** @typedef {import('./domain.mjs').PushPlan & {legacySingle?:boolean}} StoredPlan */
+
 /** 未知非空计划保守停止，绝不退回旧单次投影。
- * @param {string|null|undefined} raw @returns {import('./domain.mjs').PushPlan|null} */
+ * @param {string|null|undefined} raw @returns {StoredPlan|null} */
 function storedPlan(raw) {
   if (raw == null) return null;
   try {
-    const plan = publicPushPlan(JSON.parse(raw));
-    if (plan) return plan;
+    const parsed = JSON.parse(raw);
+    const plan = publicPushPlan(parsed);
+    if (plan) return parsed.legacySingle === true ? { ...plan, legacySingle: true } : plan;
   } catch { /* 无效计划不发送 */ }
   return { mode: 'stopped' };
 }
@@ -209,8 +216,16 @@ function requestedPlan(input) {
 }
 
 /** @param {{date:string,time:string,reminders:import('./domain.mjs').ReminderItem[],status:string}} event
- * @param {import('./domain.mjs').PushPlan|null} plan @param {number} now */
+ * @param {StoredPlan|null} plan @param {number} now */
 function projection(event, plan, now) {
+  // 稍后不代表同意启用多级。仍用旧算法选唯一时间，但不降级到 push_at 或严格校验旧多选。
+  if (plan?.legacySingle && plan.mode === 'slots') {
+    const triggerAt = computeEventPushAt(event);
+    const anchor = resolveReminder(event.date, event.time, { kind: 'preset', preset: 'm0' })?.fireAt;
+    const slots = triggerAt != null && triggerAt > now
+      ? [{ triggerAt, kind: triggerAt === anchor ? 'onTime' : 'base' }] : [];
+    return { pushAt: null, planJson: JSON.stringify(plan), slots };
+  }
   return plan
     ? { pushAt: null, planJson: JSON.stringify(plan), slots: projectPushSlots(event, plan, now) }
     : { pushAt: computeEventPushAt(event), planJson: null, slots: [] };
@@ -219,18 +234,18 @@ function projection(event, plan, now) {
 // 撤销首次转换也不能退回旧调度器。只接受与原单次完全等价的计划，
 // 否则保留原规则但停止提醒，避免多选在这次撤销或后续改期时静默扩发。
 /** @param {Parameters<typeof projection>[0]} event @param {number|null} originalAt
- * @returns {import('./domain.mjs').PushPlan} */
+ * @returns {StoredPlan} */
 function convertedSnapshotPlan(event, originalAt) {
   const plan = /** @type {const} */ ({ mode: 'slots', follow: 'none' });
   try {
     // morning8 和 m0 今天可能重合，改期后却会分成两轮。
-    if (new Set(event.reminders.map(ruleIdentity)).size !== 1) return { mode: 'stopped' };
+    if (new Set(event.reminders.map(ruleIdentity)).size !== 1) return { mode: 'stopped', legacySingle: true };
     const all = projectPushSlots(event, plan, 0);
-    if (all.length === 1 && all[0].triggerAt === originalAt) return plan;
+    if (all.length === 1 && all[0].triggerAt === originalAt) return { ...plan, legacySingle: true };
   } catch (err) {
     if (!(err instanceof DomainError)) throw err;
   }
-  return { mode: 'stopped' };
+  return { mode: 'stopped', legacySingle: true };
 }
 
 /** @param {import('./domain.mjs').ReminderItem} rule */
@@ -276,11 +291,11 @@ function replaceSlots(db, stmts, { spaceId, eventId, mutId, now, revision, error
   if (refresh) {
     stmts.push(db.prepare(`UPDATE push_deliveries SET event_revision = ?, updated_at = ?
       WHERE space_id = ? AND event_id = ? AND state = 'pending' AND dispatch_at IS NULL
-        AND ${guard} AND ${sameSlot}`).bind(revision, now, ...keys));
+        AND attempts = 0 AND ${guard} AND ${sameSlot}`).bind(revision, now, ...keys));
   }
-  const keepPending = refresh ? `AND NOT (${sameSlot} OR EXISTS (SELECT 1 FROM events e
+  const keepPending = refresh ? `AND NOT (attempts = 0 AND (${sameSlot} OR EXISTS (SELECT 1 FROM events e
     WHERE e.space_id = push_deliveries.space_id AND e.event_id = push_deliveries.event_id
-      AND e.push_at = push_deliveries.trigger_at))` : '';
+      AND e.push_at = push_deliveries.trigger_at)))` : '';
   stmts.push(db.prepare(`UPDATE push_deliveries
     SET state = 'skipped', error_code = ?, claim_id = NULL, lease_until = NULL, updated_at = ?
     WHERE space_id = ? AND event_id = ? AND dispatch_at IS NULL
@@ -329,7 +344,7 @@ function formatCloudEvent(row) {
     category: String(row.category || 'other'),
     note: String(row.note || ''),
     reminders: parseReminders(row.reminders_json),
-    pushPlan: storedPlan(row.push_plan_json),
+    pushPlan: publicPushPlan(storedPlan(row.push_plan_json)),
     status: /** @type {EventStatus} */ (row.status),
     completedAt: row.completed_at ?? null,
     sourceType: /** @type {ActorType} */ (row.source_type),
@@ -407,6 +422,8 @@ function checkExistingRequest(row, requestId, payloadHash) {
       eventIds: Array.isArray(parsed.eventIds) ? parsed.eventIds : [],
       versions: parsed.versions && typeof parsed.versions === 'object' ? parsed.versions : {},
       committedAt: Number(parsed.committedAt || 0),
+      ...(Number.isSafeInteger(parsed.snoozeAt) && { snoozeAt: parsed.snoozeAt }),
+      ...(parsed.warning === 'device_daily_limit' && { warning: parsed.warning }),
     };
   }
   return fail(
@@ -852,16 +869,37 @@ export async function deleteEvent(db, input) {
   return mutateEvent(db, input, payloadHash, null);
 }
 
-/** 修改与软删除共用版本锁、授权范围、额度和回执事务。只有设备可删除已完成或已取消的日程。
+/**
+ * @typedef {{action:'stop'|'snooze', preset?:string, slotsEnabled?:boolean}} ReminderAction
+ * @param {D1Like} db @param {DeleteEventInput & ReminderAction} input
+ */
+export async function changeReminder(db, input) {
+  const { actorType, requestId, eventId, expectedVersion, action, preset, slotsEnabled } = input;
+  if (actorType !== 'device') return fail(403, 'rejected', 'forbidden', '只允许设备操作');
+  if (!isValidRequestId(requestId)) return fail(400, 'rejected', 'invalid_request_id', '请求编号无效');
+  if (!eventId || !Number.isSafeInteger(expectedVersion) || expectedVersion < 1) {
+    return fail(400, 'rejected', 'invalid_version', '请先查询日程版本');
+  }
+  if (!(action === 'stop' && preset === undefined) &&
+      !(action === 'snooze' && ['10m', '30m', '60m', 'tomorrow8'].includes(preset ?? ''))) {
+    return fail(400, 'rejected', 'invalid_reminder_action', '提醒操作无效');
+  }
+  const hash = await canonicalPayloadHash({ action, preset, eventId, expectedVersion });
+  return mutateEvent(db, input, hash, null, { action, preset, slotsEnabled });
+}
+
+/** 修改、提醒操作与软删除共用版本锁、授权范围、额度和回执事务。只有设备可删除已完成或已取消的日程。
  * @param {D1Like} db @param {DeleteEventInput & {pushPlan?:unknown,slotsEnabled?:boolean}} input @param {string} payloadHash
  * @param {{title: string, titleNorm: string, date: string, time: string, noteInput?: string,
  *   remindersInput?: import('./domain.mjs').ReminderItem[], statusInput?: EventStatus} | null} change
+ * @param {ReminderAction} [reminder]
  * @returns {Promise<RepoWriteResult>}
  */
-async function mutateEvent(db, input, payloadHash, change) {
+async function mutateEvent(db, input, payloadHash, change, reminder) {
   const { spaceId, actorType, actorId, requestId, eventId, expectedVersion } = input;
-  const action = change ? 'update' : 'delete';
-  const activeOnly = change !== null || actorType === 'grant';
+  const action = change || reminder ? 'update' : 'delete';
+  const operation = reminder?.action ?? action;
+  const activeOnly = action === 'update' || actorType === 'grant';
   // 回执只返回给当前仍有操作权限的主体，并优先于额度与版本冲突。
   async function checkRequest() {
     const auth = await checkActor(db, { spaceId, actorType, actorId, action, requestId });
@@ -889,7 +927,13 @@ async function mutateEvent(db, input, payloadHash, change) {
 
   const preflight = await checkRequest();
   if (preflight) return preflight;
+  if (reminder?.action === 'snooze' && reminder.slotsEnabled !== true) {
+    return fail(403, 'rejected', 'push_plan_disabled', '未开放稍后提醒', { requestId });
+  }
   const before = await readAccessibleEvent(db, spaceId, actorType, actorId, eventId);
+  if (reminder?.action === 'stop' && reminder.slotsEnabled !== true && before?.push_plan_json === null) {
+    return fail(403, 'rejected', 'push_plan_disabled', '未开放旧单次提醒转换', { requestId });
+  }
   const conflict = eventConflict(before);
   // 并发同号请求可能在首次查回执与读取日程之间完成。
   if (conflict) return (await checkRequest()) ?? conflict;
@@ -904,7 +948,28 @@ async function mutateEvent(db, input, payloadHash, change) {
   /** @type {ReturnType<typeof projection>['slots']} */
   let slots = [];
   let deliveryErrorCode = 'event_deleted';
-  if (change) {
+  let snoozeAt;
+  let warning;
+  if (reminder) {
+    setClause = 'push_at = NULL, push_plan_json = ?';
+    deliveryErrorCode = 'reminder_' + reminder.action;
+    const source = !oldPlan || oldPlan.legacySingle ? { legacySingle: true } : {};
+    values = [JSON.stringify({ mode: 'stopped', ...source })];
+    if (reminder.action === 'snooze') {
+      const day = beijingDayStart(now);
+      snoozeAt = reminder.preset === 'tomorrow8' ? day + DAY_MS + 8 * 3600000
+        : (Math.ceil(now / 60000) + parseInt(String(reminder.preset), 10)) * 60000;
+      values = [JSON.stringify({ mode: 'snooze', at: snoozeAt, ...source })];
+      slots = [{ triggerAt: snoozeAt, kind: 'snooze' }];
+      // 提示只描述发起设备当前已用完的当日额度，不阻止另一台接收。
+      if (snoozeAt < day + DAY_MS) {
+        const used = await db.prepare(`SELECT COUNT(*) AS n FROM push_deliveries INDEXED BY ix_delivery_budget
+          WHERE space_id = ? AND device_id = ? AND budget_at BETWEEN ? AND ?`)
+          .bind(spaceId, actorId, day, day + DAY_MS - 1).first();
+        if (used.n >= DAILY_ROUNDS) warning = 'device_daily_limit';
+      }
+    }
+  } else if (change) {
     const { title, titleNorm, date, time, noteInput, remindersInput, statusInput } = change;
     let nextReminders;
     try {
@@ -933,7 +998,8 @@ async function mutateEvent(db, input, payloadHash, change) {
       const changed = rescheduled || reminderKey(nextReminders) !== reminderKey(parseReminders(before.reminders_json));
       // 未明确重设时，改期清除稍后和追提醒，停止则始终保留。
       const plan = explicit ?? (changed && oldPlan && oldPlan.mode !== 'stopped'
-        ? /** @type {const} */ ({ mode: 'slots', follow: 'none' }) : oldPlan);
+        ? /** @type {const} */ ({ mode: 'slots', follow: 'none', ...(oldPlan.legacySingle && { legacySingle: true }) })
+        : oldPlan);
       refresh = nextStatus === 'active' && plan?.mode !== 'stopped' && !changed && canonicalJson(plan) === canonicalJson(oldPlan);
       const next = projection({ date, time, reminders: nextReminders, status: nextStatus }, plan, now);
       // 0003 迁移前创建的记录可能从未投影，纯改文案不补投。
@@ -963,6 +1029,8 @@ async function mutateEvent(db, input, payloadHash, change) {
     eventIds: [eventId],
     versions: { [eventId]: nextRevision },
     committedAt: now,
+    ...(snoozeAt !== undefined && { snoozeAt }),
+    ...(warning && { warning }),
   };
   const beforeSnapshot = {
     event_id: before.event_id,
@@ -978,7 +1046,7 @@ async function mutateEvent(db, input, payloadHash, change) {
     refresh,
     status: before.status,
     completed_at: before.completed_at,
-    ...(!change && { deleted_at: before.deleted_at }),
+    ...(action === 'delete' && { deleted_at: before.deleted_at }),
     revision: Number(before.revision),
   };
 
@@ -990,6 +1058,7 @@ async function mutateEvent(db, input, payloadHash, change) {
          SET ${setClause}, revision = revision + 1, updated_at = ?,
              updated_by_type = ?, updated_by_id = ?, last_mutation_id = ?
          WHERE space_id = ? AND event_id = ? AND revision = ?
+           ${snoozeAt === undefined ? '' : 'AND ' + hasEventRoom('?')}
            AND deleted_at IS NULL ${activeOnly ? "AND status = 'active'" : ''}
            AND EXISTS (SELECT 1 FROM spaces WHERE space_id = ? AND status = 'active')
            AND (
@@ -1015,6 +1084,7 @@ async function mutateEvent(db, input, payloadHash, change) {
         spaceId,
         eventId,
         expectedVersion,
+        ...(snoozeAt === undefined ? [] : [snoozeAt]),
         spaceId,
         actorType,
         spaceId,
@@ -1055,7 +1125,7 @@ async function mutateEvent(db, input, payloadHash, change) {
          FROM events e
          WHERE e.space_id = ? AND e.event_id = ? AND e.last_mutation_id = ?`
       )
-      .bind(spaceId, change ? 'upsert' : 'delete', now, spaceId, eventId, mutId),
+      .bind(spaceId, action === 'update' ? 'upsert' : 'delete', now, spaceId, eventId, mutId),
     db
       .prepare(
         `INSERT INTO audit (
@@ -1071,7 +1141,7 @@ async function mutateEvent(db, input, payloadHash, change) {
         requestId,
         actorType,
         actorId,
-        'event_' + action,
+        'event_' + operation,
         JSON.stringify([eventId]),
         JSON.stringify(beforeSnapshot),
         JSON.stringify({ [eventId]: nextRevision }),
@@ -1102,7 +1172,7 @@ async function mutateEvent(db, input, payloadHash, change) {
         actorType,
         actorId,
         requestId,
-        action,
+        operation,
         payloadHash,
         actorType,
         spaceId,
@@ -1125,6 +1195,10 @@ async function mutateEvent(db, input, payloadHash, change) {
     const cur = await readAccessibleEvent(db, spaceId, actorType, actorId, eventId);
     const result = (await checkRequest()) ?? eventConflict(cur);
     if (result) return result;
+    if (snoozeAt !== undefined && !(await db.prepare(`SELECT 1 FROM events
+      WHERE space_id = ? AND event_id = ? AND ${hasEventRoom('?')}`).bind(spaceId, eventId, snoozeAt).first())) {
+      return fail(409, 'rejected', 'event_reminder_limit', '本事项提醒次数已用完', { requestId });
+    }
     throw err;
   }
 }
