@@ -17,6 +17,7 @@ import {
  * @typedef {import('./repo.mjs').D1Like} DB
  * @typedef {import('./web-push.mjs').WebPushEnv & {
  *   CLOUD_AGENDA_ENABLED?: string,
+ *   CLOUD_PUSH_TITLE_HEADLINE?: string,
  *   AGENDA_DB?: DB,
  * }} SchedulerEnv
  * @typedef {import('./web-push.mjs').PushSendResult} PushSendResult
@@ -444,7 +445,7 @@ async function processCandidate(db, env, vapid, candidate, ctx) {
     return;
   }
 
-  // 仅使用 formatPushMessage(event) 构造锁屏载荷；绝不包含 event_id / note / token / 自由 URL。
+  // 只有普通提醒读取标题开关，验证通知始终使用固定文案。
   const formatted = formatPushMessage({
     title: detail.title,
     date: detail.date,
@@ -453,7 +454,7 @@ async function processCandidate(db, env, vapid, candidate, ctx) {
     deletedAt: detail.deleted_at,
     category: detail.category,
     timezone: detail.timezone,
-  });
+  }, { headlineTitle: env.CLOUD_PUSH_TITLE_HEADLINE === 'true' });
   const tag = await derivePushTag(spaceId, eventId, triggerAt, deviceId);
   const payload = {
     type: 'cloud_agenda_reminder',

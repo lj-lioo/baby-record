@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { registerHooks } from 'node:module';
 import { DatabaseSync, backup } from 'node:sqlite';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { asCloudAgendaD1, cloudAgendaD1 } from './support/cloud-agenda-d1.mjs';
@@ -157,6 +157,36 @@ async function createSampleEvent(DB, actor, overrides = {}) {
   assert.equal(res.ok, true);
   return { eventId: res.eventIds[0], version: res.versions[res.eventIds[0]] };
 }
+
+test('阶段 5 仅显式开启醒目标题，普通提醒字段和 1 KiB 预算不变', async (t) => {
+  const toml = readFileSync(new URL('../agenda/wrangler.toml', import.meta.url), 'utf8');
+  assert.match(toml, /^CLOUD_PUSH_TITLE_HEADLINE = "false"$/m);
+  for (const flag of [undefined, 'false', 'TRUE', 'true']) {
+    const { DB, env, adminActor, bindAndConfirm } = await setupEnv(t);
+    if (flag !== undefined) env.CLOUD_PUSH_TITLE_HEADLINE = flag;
+    await bindAndConfirm(adminActor, T_BASE - 60_000);
+    const title = '📦'.repeat(20) + '取'.repeat(20);
+    await createSampleEvent(DB, adminActor, { title });
+    await createSampleEvent(DB, adminActor, { title: '验血' });
+    const sent = [];
+    const stats = await runPushScheduler(env, {
+      clock: () => T_BASE,
+      sendPush: async ({ payload }) => { sent.push(payload); return { kind: 'sent' }; },
+    });
+    assert.equal(stats.sent, 2);
+    for (const payload of sent) {
+      assert.ok(Buffer.byteLength(JSON.stringify(payload)) <= 1024);
+      assert.match(payload.tag, /^ca-[\w-]{22}$/);
+      assert.deepEqual(payload, { type: 'cloud_agenda_reminder', title: payload.title,
+        body: payload.body, tag: payload.tag, url: './' });
+    }
+    const expected = flag === 'true'
+      ? ['⏰ ' + '📦'.repeat(20) + '取'.repeat(17) + '…', '2027-01-15 15:00（北京时间）']
+      : ['家有朝朝', title + ' · 2027-01-15 15:00'];
+    assert.deepEqual(sent.map(p => [p.title, p.body]).sort(),
+      [expected, ['家有朝朝', '北京时间 15:00 日程提醒（点开查看）']].sort());
+  }
+});
 
 test('三重门控关闭态与缺失 Secret 零动作', async (t) => {
   const { db, DB, env, adminActor, bindAndConfirm } = await setupEnv(t);
@@ -945,7 +975,7 @@ test('429 Retry-After 与 1/2/4 分钟退避、最大 4 次尝试及超窗放弃
 });
 
 test('7 天轻量 GC（LIMIT 20）+ worker.scheduled() 与 sendVerification 端到端打通', async (t) => {
-  const { db, DB, env, admin, adminActor } = await setupEnv(t);
+  const { db, DB, env, admin, adminActor } = await setupEnv(t, { CLOUD_PUSH_TITLE_HEADLINE: 'true' });
 
   // 准备旧终态记录（25 条，验证单轮最多清理 20 条）与 1 条近期终态记录
   const sub = await makeSub();

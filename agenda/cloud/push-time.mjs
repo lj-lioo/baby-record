@@ -8,7 +8,6 @@ import {
   addDaysUtc,
   isValidDateStr,
   isValidTimeStr,
-  normalizeTitle,
 } from './domain.mjs';
 
 export const PUSH_RETRY_WINDOW_MS = 10 * 60 * 1000;
@@ -17,15 +16,35 @@ const MINUTE_MS = 60_000;
 const ABS_TIME_RE = /^(20\d\d-\d\d-\d\d)T([01]\d|2[0-3]):([0-5]\d)$/;
 const UNSAFE_DISPLAY_RE = /[<>\p{Cc}\p{Cf}]/gu;
 const COLLAPSE_SPACE_RE = /\s+/g;
-// 与 site/sw.js 一致。保留词间空格判断协议，避免把 Meeting 15:00 拼成 Meeting15:00。
-const URI_SCHEME_RE = /\b[a-z][a-z0-9+.-]*\s*:/i;
-const URL_LIKE_RE = /(?:\/\/|www\.|mailto:)/i;
-const BARE_DOMAIN_PATH_RE =
-  /(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,}(?::\d{1,5})?(?:\/|\?)/i;
-const TOKEN_PREFIX_RE = /(?:cdev1|cag1|brs1|agenda1)_[a-z0-9_-]*/i;
+// 与自包含的 site/sw.js 同步，危险类别来自 cloud-agenda-rules.js。
+const URI_SCHEME_RE = /[a-z][a-z0-9+.-]*\s*:/i;
 const LONG_TOKEN_RE = /[a-z0-9_+/=-]{24,}/i;
+const URL_OR_TOKEN_RE = /\/\/|www\.|(?:cdev1|cag1|brs1|agenda1|gen)_/i;
+// 国际化标签可接常规顶级域。非 ASCII 顶级域要求路径等线索，避免误判「取快递。回家」。
+const DOMAIN_RE = /[\p{L}\p{M}\p{N}-]{1,63}\.(?:[a-z]{2,}\b|xn--[a-z0-9-]+|[\p{L}\p{M}]{1,63}(?=(?::\d+)?[/?#]))/iu;
 const EXTRA_SENSITIVE_PUSH_RE =
-  /抽血|验血|血糖|化验|血常规|尿检|便检|b超|彩超|(?<![a-z])(?:ct|mri)(?![a-z])|核磁|x光|发烧|发热|咳嗽|腹泻|过敏|皮疹|湿疹|黄疸|诊断|处方|病历|挂水|输液|雾化|换药|拆线|手术|住院|复诊|随访|药膏|眼药|退烧|退热|布洛芬|对乙酰氨基酚/iu;
+  /抽血|验血|血糖|化验|血常规|尿检|便检|b超|彩超|(?<![a-z])(?:c\s*t|m\s*r\s*i)(?![a-z])|核磁|x光|发烧|发热|咳嗽|腹泻|过敏|皮疹|湿疹|黄疸|诊断|处方|病历|挂水|输液|雾化|换药|拆线|手术|住院|复诊|随访|药膏|眼药|退烧|退热|布洛芬|对乙酰氨基酚/iu;
+
+/** @param {string} value */
+function unsafePushText(value) {
+  // 重音合成可能缩短原始令牌。只在检测副本去组合标记，不改展示文本。
+  if (LONG_TOKEN_RE.test(value)) return true;
+  const normalized = value.normalize('NFKC');
+  const unmarked = value.normalize('NFKD').replace(/\p{M}+/gu, '');
+  return unsafePushVariant(normalized) || (unmarked !== normalized && unsafePushVariant(unmarked));
+}
+
+/** @param {string} value */
+function unsafePushVariant(value) {
+  const spaced = value.toLowerCase().replace(/[。．｡]/g, '.')
+    .replace(/[\p{Cc}\p{Cf}\p{Default_Ignorable_Code_Point}]/gu, ' ');
+  const compact = spaced.replace(/\s/g, '');
+  // 只保留独立时间前的空格，避免拼出 Book9:00。原有协议如 sms:9:00 仍拦截。
+  const schemeText = spaced.replace(/\s(?!(?:[01]?\d|2[0-3]):[0-5]\d\b)/g, '');
+  return !compact || /[<>\p{Cs}]/u.test(spaced) || URI_SCHEME_RE.test(spaced) || URI_SCHEME_RE.test(schemeText) ||
+    [spaced, compact].some(text => LONG_TOKEN_RE.test(text) || URL_OR_TOKEN_RE.test(text) || DOMAIN_RE.test(text) ||
+      DANGER_TITLE_RE.test(text) || EXTRA_SENSITIVE_PUSH_RE.test(text));
+}
 
 /** @type {Readonly<Record<string, { needsTime: boolean, offsetMin?: number }>>} */
 const PRESET_RULES = Object.freeze({
@@ -162,40 +181,14 @@ export function computeEventPushAt(event) {
 function sanitizePushTitle(raw) {
   if (typeof raw !== 'string' || /\p{Bidi_Control}/u.test(raw)) return '';
   const cleaned = raw.replace(COLLAPSE_SPACE_RE, ' ').replace(UNSAFE_DISPLAY_RE, '').trim();
-  if (!cleaned) return '';
-  // 换行、制表符在展示时折成空格，识别时还要检查完全去除这些分隔符的原文。
-  const strippedNfkc = raw.normalize('NFKC').replace(UNSAFE_DISPLAY_RE, '');
-  const spacedNfkc = cleaned.normalize('NFKC').replace(UNSAFE_DISPLAY_RE, '');
-  const normalized = normalizeTitle(spacedNfkc);
-  if (
-    URI_SCHEME_RE.test(strippedNfkc) ||
-    URI_SCHEME_RE.test(spacedNfkc) ||
-    URL_LIKE_RE.test(cleaned) ||
-    URL_LIKE_RE.test(spacedNfkc) ||
-    URL_LIKE_RE.test(normalized) ||
-    BARE_DOMAIN_PATH_RE.test(cleaned) ||
-    BARE_DOMAIN_PATH_RE.test(spacedNfkc) ||
-    BARE_DOMAIN_PATH_RE.test(normalized) ||
-    TOKEN_PREFIX_RE.test(cleaned) ||
-    TOKEN_PREFIX_RE.test(spacedNfkc) ||
-    TOKEN_PREFIX_RE.test(normalized) ||
-    LONG_TOKEN_RE.test(cleaned) ||
-    LONG_TOKEN_RE.test(spacedNfkc) ||
-    LONG_TOKEN_RE.test(normalized) ||
-    DANGER_TITLE_RE.test(normalized) ||
-    EXTRA_SENSITIVE_PUSH_RE.test(spacedNfkc) ||
-    EXTRA_SENSITIVE_PUSH_RE.test(normalized)
-  ) {
-    return '';
-  }
-  const chars = Array.from(cleaned);
-  return chars.length > MAX_TITLE_LENGTH ? chars.slice(0, MAX_TITLE_LENGTH).join('') : cleaned;
+  // 原串保留词边界，再检查去掉控制符的变体和实际展示串。三者都在截断前检查。
+  if (!cleaned || unsafePushText(raw.replace(/[<>]/g, ' '))) return '';
+  if (raw !== cleaned && (unsafePushText(raw.replace(UNSAFE_DISPLAY_RE, '')) || unsafePushText(cleaned))) return '';
+  return cleaned;
 }
 
 /**
- * 生成精简、直白醒目的锁屏文案（仅供 PR-3 发送器复用）。
- * 正常普通日程直接显示标题（≤60 字符，清洗控制字符）与北京时间日期/时刻；
- * 命中 URL、令牌或敏感医疗关键词时保守回退，绝不包含备注、医疗照护、令牌或 URL。
+ * 只展示普通日程标题与原约北京时间。醒目标题默认关闭。
  * @param {{
  *   title?: unknown,
  *   date?: unknown,
@@ -206,9 +199,10 @@ function sanitizePushTitle(raw) {
  *   category?: unknown,
  *   timezone?: unknown,
  * } | null | undefined} event
+ * @param {{ headlineTitle?: boolean, stageKind?: 'normal'|'advance'|'followup'|'snooze' }} [options]
  * @returns {{ title: string, body: string }}
  */
-export function formatPushMessage(event) {
+export function formatPushMessage(event, { headlineTitle = false, stageKind = 'normal' } = {}) {
   const fallback = { title: '家有朝朝', body: '你有一条日程提醒，点开查看' };
   if (!event || typeof event !== 'object') return fallback;
   if (event.category !== undefined && event.category !== 'other') return fallback;
@@ -219,14 +213,27 @@ export function formatPushMessage(event) {
 
   const hasDate = isValidDateStr(event.date);
   const hasTime = isValidTimeStr(event.time) && event.time !== '';
-  const cleanTitle = sanitizePushTitle(event.title);
-  if (!cleanTitle) {
+  const headline = headlineTitle === true;
+  const safeTitle = sanitizePushTitle(event.title);
+  const chars = Array.from(safeTitle);
+  // 首行最多 40 码点，扣掉「⏰ 」两码点，超长时再为省略号保留一码点。
+  const cleanTitle = headline && chars.length > 38
+    ? chars.slice(0, 37).join('') + '…'
+    : chars.slice(0, MAX_TITLE_LENGTH).join('');
+  // 截断也可能改变 CT / MRI 等单词边界。
+  if (!cleanTitle || (cleanTitle !== safeTitle && unsafePushText(cleanTitle))) {
     if (hasTime) {
       return { title: '家有朝朝', body: `北京时间 ${event.time} 日程提醒（点开查看）` };
     }
     return fallback;
   }
 
+  if (headline) {
+    if (!hasDate || !isValidTimeStr(event.time)) return fallback;
+    const prefix = stageKind === 'advance' ? '提前提醒 · ' : stageKind === 'followup' ? '待处理 · '
+      : stageKind === 'snooze' ? '原约 ' : '';
+    return { title: `⏰ ${cleanTitle}`, body: `${prefix}${event.date} ${event.time || '全天'}（北京时间）` };
+  }
   if (hasDate && hasTime) {
     return { title: '家有朝朝', body: `${cleanTitle} · ${event.date} ${event.time}` };
   }
