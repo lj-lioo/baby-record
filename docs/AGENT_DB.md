@@ -18,6 +18,22 @@
 - **已知缺陷**：阶段 0 的 15 项已知缺陷已全部迁入默认 `npm test`（all）的 34 个必过安全基线脚本，单独运行 `npm run test:defects` 当前报告 0 项剩余（退出 0）。后续若新增缺陷复现项，按 JSON 给出来源、当前缺陷、安全目标、复现命令和证据；修复后反转断言迁入必过回归并同步维护白名单。
 
 ## 变更日志（新在前）
+### 2027-01-01 · 阶段 4 PR-2：D1 0003 推送表、push_at 投影与设备订阅 API（默认关闭，item 33，四轮跨模型终审 PASS）
+- **三轮盲审收尾（1 P1 + 1 P2 → 全修）**：① **P1（英文词边界绕过）**：`push-time.mjs` 另在保留空白的 NFKC 文本（仅去零宽）上检测 `EXTRA_SENSITIVE_PUSH_RE` 与 URL/令牌正则，确保 `MRI scan`/`Book MRI`/`CT scan`/`Ｂｏｏｋ　ＭＲＩ` 均安全回退兜底，同时保留 `contact`、`取快递` 正常显示；② **P2（`revokeDevice` 回读竞态）**：`revokePushForDeviceStatements` 同步更新 `push_subscriptions.last_mutation_id = lastMutationId`，且 `settings`/`unsubscribe` 回读另校验预期 `state` 与 `enabled`（不符严格返回 `409`），补真实并发 `revokeDevice` 回归测试。修后 5 个推送/日程测试文件 **47/47 通过**（0.47s），`npm run check:guard` 与 `git diff --check` 通过。
+- **二轮盲审收尾（1 P1 + 3 P2 → 全修）**：① **P1（锁屏文案兜底）**：`push-time.mjs` 补齐裸域名路径链接（含全角归一化）、`mailto:`、含 `+/=` 的长 Base64 密钥串，以及 `验血`/`血糖`/`MRI` 等医疗检查词（`ct`/`mri` 加词边界防误伤 `contact`），正常日常标题（`取快递`/`整理书架`/`买菜`/`买苹果/香蕉`）保持直白醒目；② **P2-1（批次外回读竞态）**：`confirm`/`settings`/`unsubscribe` 均按 `last_mutation_id = ?mutId` 回读，若被并发覆盖找不到行则严格返回 `409`，不伪造默认 `prefRev: 0` 或 `active: true`；③ **P2-2（全链路白名单）**：拒绝 `GET push/me` 查询参数、嵌套 `subscription`/`keys` 未知字段及直接服务调用中的任何未知字段（含 `nowMs`，一律 400）；④ **P2-3（同端点 `active` 完整三元组幂等）**：仅 `endpoint + p256dh + auth` 完全一致才幂等返回 `active`（不覆写、不发挑战），密钥变更返回 `409 endpoint_keys_changed`（`该订阅密钥已变更，请先停用旧提醒后重新开启`）。修后 `node --test --test-timeout=60000` 跑 5 个推送/日程测试文件 **46/46 通过**（0.48s），`npm run check:guard` 与 `git diff --check` 通过。
+- **一轮盲审修复（Codex GPT-6.3 high BLOCK → 全修）**：
+  - **P1-1（退订 `pref_rev` 回退）**：`unsubscribeDevicePush` 改用 SQL 原子 `pref_rev = pref_rev + 1` 并回读最新 `pref_rev`/`generation`（`updateDevicePushSettings` 同改为 `pref_rev = pref_rev + 1`），防止并发递增后版本回退误关新订阅。
+  - **P1-2（锁屏文案清洗）**：`formatPushMessage` 在保留普通日程直白醒目文案（如 `取快递 · 2027-01-15 15:00`）的同时，基于 NFKC/去零宽规范化额外拦截 URL（`http(s)://`、`www.`）、令牌（`cdev1_`/`cag1_`/`brs1_`/`agenda1_` 与长凭证串）及扩充医疗关键词（`抽血`/`化验`/`血常规`/`复诊` 等，英文 `ct` 加词边界防误伤 `contact`）；命中时定时回退为 `北京时间 HH:mm 日程提醒（点开查看）`，全天回退通用兜底。
+  - **P1-3（禁体透传 `nowMs`）**：`router.mjs` 所有 `/v1/cloud-agenda/push/*` POST 入口严格白名单校验并拒绝未知字段（含 `nowMs: 42` 返回 400）；`push-subscriptions.mjs` 统一改为仅从可信 `deps.clock()`/`Date.now()` 取时，彻底消除请求体伪造时间戳。
+  - **P1-4（D1 BLOB 兼容）**：新增 `toUint8Array()` 兼容 Cloudflare D1 返回普通 `number[]`（逐项校验 `0..255` 整数），修复 `decryptSubscription` 在真实 D1 上抛 `invalid_sub_box` 的隐患。
+  - **P2-1（真实 P-256 公钥校验）**：`validateSubscriptionInput` 改为异步并调用 WebCrypto `importKey('raw', ..., { name: 'ECDH', namedCurve: 'P-256' })` 拒绝全零或非曲线点；测试改为真实生成 P-256 公钥。
+  - **P2-2（过期 `verifying` 占坑回收）**：`subscribeDevicePush` 在同批 `upsert` 前原子回收其他设备上 `state='verifying' AND challenge_until <= nowMs` 的占坑行（置 `expired` 并清密文/挑战），未过期或 `active` 仍严格返回 409。
+  - **P2-3（同端点幂等保护与返回前复查）**：已 `active` 同端点重试走独立只写限流审计路径，发送失败绝不清空既有 `active` 订阅；发送完成后复查最新 `generation`/`state`，若期间被退订/撤权则抛 `409 generation_conflict`，不再误返 `verifying`。
+  - **P2-4（命中 `ix_device_open` 稀疏索引）**：4 处设备待发投递清理 SQL 均显式补齐 `AND state IN ('pending', 'sending') AND (state = 'pending' OR dispatch_at IS NULL)`，经 `EXPLAIN QUERY PLAN` 断言命中 `ix_device_open`。
+- **范围与红线**：基于 `688452d1`（`origin/main`），工作分支 `lj-lioo/rescue-codex-routing-timeout`。仅改动独立日程后端与测试，零 `site/**`、`sync/worker/**`、`server/**` 或预存未跟踪 `package-lock.json` 改动；暂未提交/推送/建 PR，零生产迁移/Secret/Cron/部署。
+- **D1 迁移（`agenda/migrations/0003_cloud_push.sql`）**：为 `events` 增补可空 `push_at` 与稀疏索引 `ix_event_due`；新建 `push_subscriptions`（含 `endpoint_hash UNIQUE`、`sub_box BLOB`、`key_id`、`vapid_id`、`generation`、`pref_rev`、`state`、`enabled`、`enabled_at`、`challenge_hash`、`challenge_until`、`failures`、`next_allowed_at`、`last_success_at`、`last_error`、`last_mutation_id`、`updated_at` 及严格 `CHECK`；按所有者决策去掉 `quiet_start`/`quiet_end`/`mute_until`/`display`）与 `push_deliveries`（含 `ix_retry`、`ix_lease`、`ix_device_open`、`ix_gc` 四条稀疏索引）。不切换外键开关。
+- **验证与遗留（修后复跑）**：Windows Node v24.22.1（合成数据 + 内存 `node:sqlite`）。`node --test --test-timeout=60000` 跑 5 个云端日程/推送测试文件 **45/45 通过**（0.49s）；`npm run check:guard` 通过（75 个 JS/MJS、三处 `1.22.0`、70 项预缓存、0 环）；`npm run verify` **41/41 通过**（139.04s）；`npm run test:defects` 0 项剩余（0.12s）；`git diff --check` 通过。未运行 `tsc -p jsconfig.json`、workerd、远端 D1、Linux CI 或真机验证；Web Push RFC 8291/8292 发送器、Cron Trigger 留 PR-3，前端界面与 SW 留 PR-4。
+
 ### 2027-01-01 · 相册月初回归（item 29）
 - PR #41 同步 main 的 #42（efc90e98）时仅本日志冲突，保留双方记录，相册测试与 main 一致。合并后相册单测、check:guard 和 diff --check 通过，未改产品或部署，Linux CI 待确认。
 - `test/album-optimized-ui.mjs` 按样本日期判断昨天是否跨月，分月核对拼图、记录数和折叠行为，避免月初多一张历史卡片导致计数错误和选择器歧义；真实 1 月 1 日和模拟 1 月 15 日均通过，未改产品、未部署，全量回归待跑。

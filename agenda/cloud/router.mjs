@@ -4,10 +4,20 @@ import {
   issueBootstrapCode, joinDeviceWithInvite, listDevices, listGrants, parseTokenPrefix, revokeDevice, revokeGrant, updateGrantPermissions,
 } from './auth.mjs';
 import { DomainError, isValidRequestId } from './domain.mjs';
+import {
+  MAX_SUBSCRIPTION_BYTES,
+  confirmDevicePush,
+  getDevicePushStatus,
+  isCloudPushEnabled,
+  subscribeDevicePush,
+  unsubscribeDevicePush,
+  updateDevicePushSettings,
+} from './push-subscriptions.mjs';
 import { createEvents, deleteEvent, listAudit, syncChanges, undoAudit, updateEvent } from './repo.mjs';
 
 /**
- * @typedef {import('./auth.mjs').Env & {ALLOWED_ORIGINS?: string}} Env
+ * @typedef {import('./push-subscriptions.mjs').PushEnv & {ALLOWED_ORIGINS?: string}} Env
+ * @typedef {import('./push-subscriptions.mjs').PushDeps} PushDeps
  * @typedef {import('./auth.mjs').Role} Role
  * @typedef {import('./repo.mjs').D1Like} DB
  * @typedef {Record<string, any>} JsonObject
@@ -17,6 +27,7 @@ import { createEvents, deleteEvent, listAudit, syncChanges, undoAudit, updateEve
 
 const prefix = '/v1/cloud-agenda/';
 const maxBytes = 64 * 1024;
+const gatedPushPaths = new Set(['push/subscribe', 'push/confirm', 'push/settings']);
 
 /** @param {string} code @param {number} [status] */
 function error(code, status = 400) {
@@ -27,7 +38,7 @@ function error(code, status = 400) {
  * @param {unknown} err @returns {HttpResult} */
 export function cloudError(err) {
   if (err instanceof DomainError) return { status: err.httpStatus, body: {
-    code: err.code, ...(['empty_permissions', 'permissions_conflict'].includes(err.code) && { message: err.message }),
+    code: err.code, ...(['empty_permissions', 'permissions_conflict', 'endpoint_keys_changed'].includes(err.code) && { message: err.message }),
   } };
   return { status: 503, body: { code: 'service_unavailable' } };
 }
@@ -95,6 +106,10 @@ function routeFor(pathname) {
       return { methods: [path === 'devices' ? 'GET' : 'POST'], path, roles: ['admin'] };
     case 'grants':
       return { methods: ['GET', 'POST'], path, roles: ['admin'] };
+    case 'push/me':
+      return { methods: ['GET'], path, roles: ['admin', 'editor'] };
+    case 'push/subscribe': case 'push/confirm': case 'push/settings': case 'push/unsubscribe':
+      return { methods: ['POST'], path, roles: ['admin', 'editor'] };
   }
   const match = /^(devices|grants|events|audit)\/([\w-]+)\/(revoke|update|delete|undo|permissions)$/.exec(path);
   if (match) {
@@ -113,10 +128,11 @@ function routeFor(pathname) {
 /** @param {JsonObject} body @returns {HttpResult} */
 const success = body => ({ status: 200, body });
 
-/** @param {Request} req @param {Env} env @param {DB} db @returns {Promise<HttpResult>} */
-async function dispatch(req, env, db) {
+/** @param {Request} req @param {Env} env @param {DB} db @param {PushDeps} [deps] @returns {Promise<HttpResult>} */
+async function dispatch(req, env, db, deps = {}) {
   const { pathname, searchParams } = new URL(req.url);
   const { path, id = '', roles, methods } = routeFor(pathname);
+  const isPushRoute = path.startsWith('push/');
   if (!methods.includes(req.method)) throw error('method_not_allowed', 405);
   const header = req.headers.get('Authorization');
   const bearer = /^Bearer +(\S+)$/i.exec(header || '')?.[1];
@@ -126,8 +142,8 @@ async function dispatch(req, env, db) {
       (!bearer || parseTokenPrefix(bearer) !== 'unknown')) {
     throw error('unauthorized', 401);
   }
-  const optional = path === 'admin/bootstrap-code' || path.endsWith('/revoke') || path === 'audit/undo';
-  const body = req.method === 'GET' || (!req.body && optional) ? {} : await readJson(req);
+  const optional = path === 'admin/bootstrap-code' || path.endsWith('/revoke') || path === 'audit/undo' || path === 'push/unsubscribe';
+  const body = req.method === 'GET' || (!req.body && optional) ? {} : await readJson(req, isPushRoute ? MAX_SUBSCRIPTION_BYTES : maxBytes);
   // 显式投影输入，时间、有效期、身份和 URL 目标一律由服务端控制。
   switch (path) {
     case 'admin/bootstrap-code': {
@@ -144,6 +160,9 @@ async function dispatch(req, env, db) {
   if (!roles) throw error('unauthorized', 401);
   const actor = await authenticateDevice(db, bearer, { requiredRoles: roles });
   const { spaceId, actorType, actorId, deviceId, role, label } = actor;
+  if (isPushRoute && (Object.hasOwn(body, 'spaceId') || Object.hasOwn(body, 'deviceId'))) {
+    throw error('forbidden', 403);
+  }
   if (body.spaceId !== undefined && body.spaceId !== spaceId) throw error('forbidden', 403);
   const { requestId, expectedVersion, title, date, time, note, reminders } = body;
   const mutation = { spaceId, actorType, actorId, requestId };
@@ -155,6 +174,51 @@ async function dispatch(req, env, db) {
   switch (path) {
     case 'me':
       return success({ spaceId, deviceId, role, label, serverTime: Date.now() });
+    case 'push/me':
+      if ([...searchParams.keys()].length > 0) throw error('invalid_request', 400);
+      return success(await getDevicePushStatus(db, env, actor));
+    case 'push/subscribe': {
+      const hasNested = Object.hasOwn(body, 'subscription');
+      const allowedKeys = hasNested ? ['subscription'] : ['endpoint', 'keys'];
+      for (const key of Object.keys(body)) {
+        if (!allowedKeys.includes(key)) {
+          throw error('invalid_subscription', 400);
+        }
+      }
+      return success(await subscribeDevicePush(db, env, actor, {
+        subscription: hasNested ? body.subscription : { endpoint: body.endpoint, keys: body.keys },
+      }, deps));
+    }
+    case 'push/confirm': {
+      for (const key of Object.keys(body)) {
+        if (key !== 'challenge' && key !== 'generation') {
+          throw error('invalid_challenge', 400);
+        }
+      }
+      return success(await confirmDevicePush(db, env, actor, {
+        challenge: body.challenge,
+        generation: body.generation,
+      }, deps));
+    }
+    case 'push/settings': {
+      for (const key of Object.keys(body)) {
+        if (key !== 'enabled' && key !== 'prefRev') {
+          throw error('invalid_settings', 400);
+        }
+      }
+      return success(await updateDevicePushSettings(db, env, actor, {
+        enabled: body.enabled,
+        prefRev: body.prefRev,
+      }, deps));
+    }
+    case 'push/unsubscribe': {
+      for (const key of Object.keys(body)) {
+        if (key !== 'generation') {
+          throw error('invalid_request', 400);
+        }
+      }
+      return success(await unsubscribeDevicePush(db, actor, { generation: body.generation }, deps));
+    }
     case 'devices':
       return success({ devices: await listDevices(db, actor) });
     case 'devices/invite': {
@@ -201,9 +265,15 @@ async function dispatch(req, env, db) {
   }
 }
 
-/** @param {Request} req @param {Env} env @returns {Promise<Response>} */
-export async function routeCloudAgenda(req, env) {
+/** @param {Request} req @param {Env} env @param {PushDeps} [deps] @returns {Promise<Response>} */
+export async function routeCloudAgenda(req, env, deps = {}) {
   if (!isCloudAgendaEnabled(env) || !env.AGENDA_DB) return new Response(null, { status: 404 });
+  const { pathname } = new URL(req.url);
+  const subPath = pathname.startsWith(prefix) ? pathname.slice(prefix.length) : '';
+  // 关闭态在 OPTIONS 与 CORS 前拦截新增订阅/确认/设置入口，保留 push/me 与 push/unsubscribe 停用通道。
+  if (gatedPushPaths.has(subPath) && !isCloudPushEnabled(env)) {
+    return new Response(null, { status: 404, headers: { 'Cache-Control': 'no-store' } });
+  }
   const headers = new Headers({ 'Cache-Control': 'no-store', Vary: 'Origin' });
   const origin = req.headers.get('Origin');
   if (origin !== null) {
@@ -217,6 +287,6 @@ export async function routeCloudAgenda(req, env) {
     headers.set('Access-Control-Max-Age', '86400');
   }
   if (req.method === 'OPTIONS') return new Response(null, { status: 204, headers });
-  const { status, body } = await dispatch(req, env, env.AGENDA_DB).catch(cloudError);
+  const { status, body } = await dispatch(req, env, env.AGENDA_DB, deps).catch(cloudError);
   return Response.json(body, { status, headers });
 }

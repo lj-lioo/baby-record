@@ -9,10 +9,12 @@ routes = [ { pattern = "agenda.jiayouzhaozhao.cn", custom_domain = true } ]
 
 [vars]
 CLOUD_AGENDA_ENABLED = "true"
+CLOUD_PUSH_ENABLED = "false"
 ALLOWED_ORIGINS = "https://lj-lioo.github.io,http://localhost:8080,http://127.0.0.1:8080"
 
 # 管理员密钥仅存 Cloudflare Worker Secret，不能放入 [vars]。
 # wrangler secret put CLOUD_AGENDA_ADMIN_SECRET
+# 推送密钥（PUSH_SUBSCRIPTION_KEK 等）与定时触发器（Cron）留待 PR-3 另行授权配置。
 
 [[kv_namespaces]]
 binding = "OAUTH_KV"

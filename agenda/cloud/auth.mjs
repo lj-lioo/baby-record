@@ -1,6 +1,7 @@
 // @ts-check
 // 独立日程身份。路由须从可信环境传入 db、env 和时钟，管理操作只接受本次鉴权返回的设备对象。
 import { DomainError, MAX_GRANT_EVENTS, MAX_GRANT_WRITES, sha256Hex } from './domain.mjs';
+import { revokePushForDeviceStatements } from './push-subscriptions.mjs';
 
 /**
  * @typedef {import('./repo.mjs').D1Like} DB
@@ -317,7 +318,9 @@ export async function revokeDevice(db, actor, { deviceId, nowMs = Date.now() }) 
       AND (role <> 'admin' OR EXISTS (
         SELECT 1 FROM devices WHERE space_id = ? AND status = 'active' AND role = 'admin' AND device_id <> ?
       ))`).bind(nowMs, actor.deviceId, mutation, actor.spaceId, deviceId, ...auth, actor.spaceId, deviceId);
-  await auditedBatch(db, [update], {
+  await auditedBatch(db, [update, ...revokePushForDeviceStatements(db, {
+    spaceId: actor.spaceId, deviceId, lastMutationId: mutation, nowMs,
+  })], {
     spaceId: actor.spaceId, actor, action: 'device_revoke', targetId: deviceId, now: nowMs,
     condition: 'EXISTS (SELECT 1 FROM devices WHERE space_id = ? AND device_id = ? AND last_mutation_id = ?)',
     binds: [actor.spaceId, deviceId, mutation],
