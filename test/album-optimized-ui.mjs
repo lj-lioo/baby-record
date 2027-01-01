@@ -6,7 +6,7 @@ try {
   const page = await app.phone();
   const photo = await addPhoto(page);
   await page.locator('.album-cell').evaluate((el) => { window.__cell = el; window.__input = document.querySelector('#filePhotoAlbum'); });
-  const yesterday = new Date(); yesterday.setDate(yesterday.getDate() - 1);
+  const yesterday = new Date(photo.takenAt); yesterday.setDate(yesterday.getDate() - 1);
   const second = await addPhoto(page, { takenAt: yesterday.getTime() });
   assert.ok(await page.evaluate(() => window.__cell.isConnected && window.__input === document.querySelector('#filePhotoAlbum')), '上传保留已有格子和 input');
   await page.evaluate(async (photo) => {
@@ -14,20 +14,30 @@ try {
     store.applyRemote({ photosUpserts: [{ ...photo, note: '同步后的说明', updatedAt: Date.now() + 10 }] });
   }, photo);
   assert.ok(await page.evaluate(() => window.__cell.isConnected), '同步保留原节点');
-  const old = new Date(); old.setMonth(old.getMonth() - 2, 10);
+  const old = new Date(photo.takenAt); old.setMonth(old.getMonth() - 2, 10);
   await page.evaluate(async ({ photo, takenAt }) => {
     const { store } = await import('/js/store.js');
     store.applyRemote({ photosUpserts: Array.from({ length: 30 }, (_, i) => ({ ...photo, id: 'oldmonth' + i, takenAt: takenAt + i, remoteReady: false, mediumReady: false, thumbRemote: false })) });
   }, { photo, takenAt: old.getTime() });
-  assert.equal(await page.locator('.album-month').count(), 1);
+  const monthKey = (date) => `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}`;
+  const crossedMonth = monthKey(yesterday) !== monthKey(new Date(photo.takenAt));
+  const months = page.locator('.album-month');
+  assert.equal(await months.count(), crossedMonth ? 2 : 1);
   assert.equal(await page.locator('.album-month .album-cell').count(), 0, '折叠时不创建历史格子');
-  assert.equal(await page.locator('.album-collage img').count(), 4);
-  assert.match(await page.locator('.album-month summary').innerText(), /30条记录/);
-  await page.click('.album-month summary'); await page.waitForSelector('.album-month .album-cell');
-  assert.equal(await page.locator('.album-month .album-cell').count(), 30);
-  await page.click('.album-month summary');
+  if (crossedMonth) {
+    const previous = page.locator(`.album-month[data-month="${monthKey(yesterday)}"]`);
+    assert.equal(await previous.locator('.album-collage img').count(), 1);
+    assert.match(await previous.locator('.album-month-count').innerText(), /^1条记录/);
+  }
+  const oldMonth = page.locator(`.album-month[data-month="${monthKey(old)}"]`);
+  assert.equal(await oldMonth.locator('.album-collage img').count(), 4);
+  const summary = oldMonth.locator('summary');
+  assert.match(await summary.innerText(), /30条记录/);
+  await summary.click(); await oldMonth.locator('.album-cell').first().waitFor();
+  assert.equal(await oldMonth.locator('.album-cell').count(), 30);
+  await summary.click();
   // details 的 toggle 事件异步触发 updateAlbum，收起后格子应从 DOM 移除。
-  await page.locator('.album-month:not([open])').waitFor({ state: 'attached', timeout: 5000 });
+  await oldMonth.and(page.locator(':not([open])')).waitFor({ state: 'attached', timeout: 5000 });
   await page.locator('.album-month .album-cell').first().waitFor({ state: 'detached', timeout: 5000 });
   assert.equal(await page.locator('.album-month .album-cell').count(), 0);
   const family = await app.phone({ photos: [photo, second] });
