@@ -1,5 +1,5 @@
 // 提醒规则：每个事项可设置多个提醒（预设 + 自定义具体时间）。
-// 同一套规则同时用于：App 内全屏闹钟、Web 推送、.ics 日历提醒、快捷指令。
+// 同一套规则同时用于：App 内全屏闹钟、.ics 日历提醒、快捷指令。
 import { atLocal, addDays, fmtDateTime, humanDuration, cnDate, pad } from './dates.js';
 import { CATEGORIES } from './categories.js';
 import { store, uid } from './store.js';
@@ -97,26 +97,8 @@ export function allReminderInstances() {
   });
 }
 
-// 给推送服务端的待发送列表
-export function pushPayloads(baseUrl) {
-  const now = Date.now();
-  return allReminderInstances()
-    .filter((x) => x.fireAt > now - 60000 && !store.isFired(x.rid))
-    .slice(0, 300)
-    .map((x) => {
-      const ev = store.getEvent(x.eventId);
-      return {
-        id: x.rid,
-        fireAt: x.fireAt,
-        title: notifyTitle(ev), // 备用文本；服务器发送时会按当时日期重新生成「今天/明天」
-        body: notifyBody(ev, x.fireAt, x.label),
-        url: `${baseUrl}#/alarm?rid=${encodeURIComponent(x.rid)}&e=${encodeURIComponent(ev.id)}`,
-        eventId: ev.id,
-        // 服务器按事项日期+时间重新生成相对日期词（今天/明天），避免同步时与发送时日期不同
-        ev: { title: ev.title, date: ev.date, time: ev.time, note: ev.note, category: ev.category, label: x.label },
-      };
-    });
-}
+// 保留旧模块的导入接口，混合版本也不再组装明文计划。
+export function pushPayloads(baseUrl) { return []; }
 
 export function describeFire(fireAt) { return fmtDateTime(fireAt); }
 export { pad };

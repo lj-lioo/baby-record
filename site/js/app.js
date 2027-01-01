@@ -9,7 +9,6 @@ import { renderAlbum, updateAlbum } from './views/album.js';
 import { renderGrowth } from './views/growth.js';
 import { renderCare } from './views/care.js';
 import { showAlarm, closeAlarm, checkDueAlarms, alarmShowing } from './views/alarm.js';
-import { syncReminders, refreshOnLaunch } from './push.js';
 import { unlockAudio } from './sound.js';
 import { initSync, syncAvailable, takePendingPairKey } from './sync.js';
 import { isCloudAgendaEnabled, syncCloudAgenda } from './cloud-agenda-client.js';
@@ -108,9 +107,8 @@ store.subscribe((_, reason) => {
     if (store.loadError) { render(); return; }
   }
   const p = parseHash().path;
-  if (p === 'album') { updateAlbum(view); syncReminders(); return; }
+  if (p === 'album') { updateAlbum(view); return; }
   if (p === 'home' || p === 'alarm' || p === 'care' || p === 'growth' || p === 'settings') render();
-  syncReminders();
 });
 
 // iOS：首次触摸时解锁声音
@@ -131,19 +129,9 @@ scheduleMidnight();
 setInterval(() => { if (new Date().getDate() !== lastDay) { lastDay = new Date().getDate(); render(); } }, 60000);
 
 if ('serviceWorker' in navigator) {
-  navigator.serviceWorker.register('./sw.js', { updateViaCache: 'none' }).then(() => {
-    if (!store.loadError) return refreshOnLaunch();
-  }).catch((e) => console.warn('SW 注册失败', e));
-  navigator.serviceWorker.addEventListener('message', (e) => {
-    const d = e.data || {};
-    if (d.type === 'alarm' && d.rid && d.eventId && !store.isFired(d.rid) && !alarmShowing()) showAlarm({ rid: d.rid, eventId: d.eventId });
-    if (d.type === 'open-url' && d.url) {
-      const u = new URL(d.url);
-      const qs = new URLSearchParams((u.hash.split('?')[1]) || '');
-      if (u.hash.startsWith('#/alarm') && qs.get('rid') && qs.get('e')) showAlarm({ rid: qs.get('rid'), eventId: qs.get('e') });
-      else location.href = d.url;
-    }
-  });
+  // 通知点击由 SW 负责聚焦，不接受旧版 open-url 或 alarm 指令。
+  navigator.serviceWorker.register('./sw.js', { updateViaCache: 'none' })
+    .catch((e) => console.warn('SW 注册失败', e));
 }
 
 function initCloudAgenda() {

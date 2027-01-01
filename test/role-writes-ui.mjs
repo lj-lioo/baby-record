@@ -188,6 +188,7 @@ await test('四位长辈直接调用业务方法，主库、内存、通知、�
         pause: () => sync.pauseSync(),
         subscribe: () => push.enablePush(),
         unsubscribe: () => push.disablePush(),
+        retireLegacy: () => push.disableLegacySubscription({ endpoint: 'https://old.example/fixture' }),
         push: () => push.sendTestPush(),
       };
       const failed = [];

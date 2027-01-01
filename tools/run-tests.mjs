@@ -20,7 +20,7 @@ const suites = {
   ].map(name => 'test/' + name + '.test.mjs').concat('test/alarm-callback.mjs', 'test/alarm-tag-ui.mjs'),
   service: [workerTest, 'sync/photo-server/test.mjs', 'test/cloud-agenda-auth.test.mjs', 'test/cloud-agenda-api.test.mjs'],
   ui: [
-    'test/care-ui.mjs', 'test/care-schedule-ui.mjs', 'test/startup-cache-ui.mjs',
+    'test/care-ui.mjs', 'test/care-schedule-ui.mjs', 'test/startup-cache-ui.mjs', 'test/legacy-push-isolation-ui.mjs',
     'test/voice-ui.mjs', 'test/voice-hold-ui.mjs', 'test/settings-help-ui.mjs',
     'test/plain-file-ui.mjs', batchTest, 'test/roles-ui.mjs',
     'test/album-optimized-ui.mjs', 'test/download-ui.mjs', 'test/storage-safety-ui.mjs',

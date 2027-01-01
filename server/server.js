@@ -1,10 +1,14 @@
 // 宝宝记录 · 推送服务（极简）：保存订阅与提醒计划，到点发送 Web Push。
-// 运行：node server.js  （环境变量 PORT，默认 8787）
+// 仅保留历史实现。默认在访问密钥、计划、定时器和监听端口前退出。
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import webpush from 'web-push';
+if (process.env.ALLOW_LEGACY_PUSH_SERVER !== '1') {
+  console.error('旧临时推送服务已停用，拒绝启动。');
+  process.exit(1);
+}
+const { default: webpush } = await import('web-push');
 
 const DIR = path.dirname(fileURLToPath(import.meta.url));
 const DATA_FILE = path.join(DIR, 'data', 'db.json');
