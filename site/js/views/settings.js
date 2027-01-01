@@ -2,10 +2,10 @@ import { openAgents } from './agents.js';
 import { openCloudAgenda, cloudOutboxBadgeCount } from './cloud-agenda.js';
 import { isCloudAgendaEnabled } from '../cloud-agenda-client.js';
 import { pendingRevokes, refreshAgents } from '../agent-owner.js';
-// 设置：推送提醒、快捷指令名称、数据备份（导出/导入 JSON）
+// 设置：提醒、快捷指令名称、数据备份（导出/导入 JSON）
 import { store, uid } from '../store.js';
 import { esc, toast, trySave, confirmSheet, openSheet, closeSheet } from '../ui.js';
-import { pushStatus, enablePush, disablePush, sendTestPush, isIOS, isStandalone, apiBase } from '../push.js';
+import { pushStatus, isIOS, isStandalone } from '../push.js';
 import { showAlarm } from './alarm.js';
 import { openHelpSheet } from './help.js';
 import { unlockAudio } from '../sound.js';
@@ -183,19 +183,9 @@ export function renderSettings(root) {
     </section>
 
     <section class="card">
-      <h2>🔔 网页推送通知（可选·备用）</h2>
-      <p class="small muted" style="margin-top:0">到了提醒时间，iPhone 弹出普通通知「宝宝提醒：今天 10:00 打疫苗」，点开是全屏提醒页。推送服务目前为临时服务，可能中断，请以闹钟提醒为主。<br>
-      <b>需要：</b>iOS 16.4 及以上 · 先把本App<b>添加到主屏幕</b>并<b>从主屏幕图标打开</b> · 允许通知。</p>
-      <ul class="list" id="pushStatus"><li class="kv"><span>检测中…</span></li></ul>
-      <div style="display:flex;flex-direction:column;gap:10px;margin-top:12px">
-        <button class="btn secondary block" id="btnEnable">开启推送提醒</button>
-        <div class="btn-row">
-          <button class="btn secondary" id="btnTest">立即测试通知</button>
-          <button class="btn secondary" id="btnTest60">1分钟后测试</button>
-        </div>
-        <button class="btn ghost block" id="btnDisable">关闭推送</button>
-      </div>
-      <p class="note small">「1分钟后测试」：点完后回到主屏幕或锁屏，1分钟内应收到通知。若收不到，请检查 iPhone「设置 → 通知 → 宝宝记录」是否允许通知，以及专注模式是否屏蔽了通知。</p>
+      <h2>🔔 锁屏提醒</h2>
+      <p class="small muted">旧的临时提醒通道已停用，不再自动上传日程或订阅信息；本机系统闹钟和苹果提醒事项不受影响，新版锁屏提醒正在准备中。</p>
+      <p class="small" id="legacySubscription" hidden>检测到本机旧提醒订阅，新版启用前会提醒你重新开通。</p>
     </section>
 
     ${syncAvailable() ? syncCardHtml() : ''}
@@ -231,10 +221,6 @@ export function renderSettings(root) {
     <section class="card">
       <h2>🔧 其他</h2>
       <div class="kv"><span>提醒页铃声</span><label><input type="checkbox" id="soundOn" ${st.sound ? 'checked' : ''}> 开启</label></div>
-      <details><summary class="small">高级：推送服务地址</summary>
-        <div class="field" style="margin-top:8px"><input id="pushApi" class="input" placeholder="留空使用默认" value="${esc(st.pushApi)}">
-        <div class="small muted">当前使用：${esc(apiBase() || '未配置')}</div></div>
-      </details>
       <button class="btn danger block" id="btnReset" style="margin-top:12px">清空本机并断开同步</button>
       <p class="small muted" style="text-align:center" id="appVer">宝宝记录 v${esc(APP_BUILD)}${(window.BABY_CONFIG?.appVersion || APP_BUILD) !== APP_BUILD ? ` · 正在更新到 v${esc(window.BABY_CONFIG.appVersion)}，请关闭后重新打开` : ''}</p>
     </section>
@@ -245,7 +231,8 @@ export function renderSettings(root) {
   q('#agents').onclick=()=>openAgents();
   q('#cloudAgendaEntry')?.addEventListener('click', () => openCloudAgenda());
   if (pendingAgentRevokes && syncStatus().enabled) refreshAgents()?.catch(() => {});
-  refreshStatus(q('#pushStatus'));
+  const subscriptionHint = q('#legacySubscription');
+  pushStatus().then(({ subscribed }) => { subscriptionHint.hidden = !subscribed; });
 
   const fr = q('#familyRole');
   if (fr) fr.onchange = () => {
@@ -264,23 +251,6 @@ export function renderSettings(root) {
     };
   });
 
-  q('#btnEnable').onclick = async () => {
-    if (!requireDangerousSettings()) return;
-    unlockAudio();
-    const btn = q('#btnEnable');
-    btn.disabled = true;
-    try { await enablePush(); toast('推送提醒已开启 🎉'); } catch (e) { toast(e.message, 4500); }
-    btn.disabled = false;
-    refreshStatus(q('#pushStatus'));
-  };
-  q('#btnTest').onclick = async () => {
-    if (!requireDangerousSettings()) return;
-    try { await sendTestPush(0); toast('已发送测试通知，请留意通知栏'); } catch (e) { toast('发送失败：' + e.message, 4000); }
-  };
-  q('#btnTest60').onclick = async () => {
-    if (!requireDangerousSettings()) return;
-    try { await sendTestPush(60); toast('1分钟后会收到测试通知，现在可以回到主屏幕或锁屏'); } catch (e) { toast('设置失败：' + e.message, 4000); }
-  };
   q('#btnBabyProfile').onclick = () => openBabyProfile({ onSaved: () => renderSettings(root) });
   q('#btnVax').onclick = () => openVaxPlan();
   q('#btnChk').onclick = () => openCheckupPlan();
@@ -300,11 +270,6 @@ export function renderSettings(root) {
     if (now.getDate() !== new Date().getDate()) demo.time = '23:30';
     showAlarm({ rid: `demo-${uid()}`, eventId: 'demo', ev: demo, fireAt: Date.now(), label: '提前2小时提醒' });
   };
-  q('#btnDisable').onclick = async () => {
-    if (!requireDangerousSettings()) return;
-    try { await disablePush(); toast('已关闭推送'); refreshStatus(q('#pushStatus')); }
-    catch (e) { toast(e.roleDenied ? e.message : '未能关闭推送，请重试'); }
-  };
   root.querySelectorAll('[data-settings-help]').forEach((link) => {
     link.onclick = (event) => {
       event.preventDefault();
@@ -316,10 +281,6 @@ export function renderSettings(root) {
     else e.target.value = store.state.settings.shortcutName;
   };
   q('#soundOn').onchange = changeSound;
-  q('#pushApi').onchange = (e) => {
-    if (!saveSettings({ pushApi: e.target.value.trim() })) { e.target.value = store.state.settings.pushApi; return; }
-    toast('已保存'); refreshStatus(q('#pushStatus'));
-  };
 
   if (syncAvailable()) bindSyncCard(root);
 
@@ -564,19 +525,6 @@ window.addEventListener('cloud-agenda-changed', () => {
   if (el) el.textContent = cloudAgendaEntryText();
 });
 window.addEventListener('sync-status', (e) => { const el = document.getElementById('syncState'); if (el) el.innerHTML = syncStateHtml(e.detail); });
-
-async function refreshStatus(el) {
-  if (!el) return;
-  const s = await pushStatus();
-  const row = (k, v, good) => `<li class="kv"><span>${k}</span><span class="${good ? 'ok' : 'bad'}">${v}</span></li>`;
-  el.innerHTML = [
-    isIOS() ? row('已从主屏幕打开', s.standalone ? '是' : '否（请先添加到主屏幕）', s.standalone) : row('主屏幕/独立模式', s.standalone ? '是' : '否', s.standalone),
-    row('系统支持推送', s.supported ? '支持' : '不支持', s.supported),
-    row('通知权限', { granted: '已允许', denied: '已拒绝（去系统设置开启）', default: '未询问' }[s.permission] || '不支持', s.permission === 'granted'),
-    row('推送订阅', s.subscribed ? '已开启' : '未开启', s.subscribed),
-    row('推送服务', s.server ? '在线' : '连接不上', !!s.server),
-  ].join('');
-}
 
 async function exportBackup() {
   try {

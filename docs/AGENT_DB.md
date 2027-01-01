@@ -15,9 +15,16 @@
 - **测试入口**：推荐 Node 24（含 `node:sqlite`）。根目录无锁文件，用 `npm install --no-package-lock --ignore-scripts --no-audit --no-fund`，缺浏览器时运行 `npx playwright install chromium`。用 `npm test` 串行跑安全基线，或分跑 `npm run test:unit`、`npm run test:service`、`npm run test:ui`。脚本清单、排除原因和失败文件见 [运行器](../tools/run-tests.mjs) 输出。Worker 协议与批量同步用运行器提供的临时服务，勿直接连现有服务。发布后分开确认 Actions、页面版本和真机。
 
 - **静态护栏与发布**：`npm run check:guard` 只读检查 JS/MJS 语法、三处版本、SW 预缓存路径（含大小写）、修订号空占位行及 `site/js/` 零静态循环依赖（亦可单跑 `npm run check:deps`）。`npm run verify` 先跑护栏，再跑 `npm test`。面向 main 的 PR、main 推送和手动 CI 在 verify 后单跑缺陷套件。main 的 `site/**` 推送或手动重发 main 时，发布工作流独立重跑 verify，成功才允许写入 gh-pages。清单中的图标也须随源码提交，缺失会在发布任务的图标生成步骤前被拦截。
-- **已知缺陷**：阶段 0 的 15 项已知缺陷已全部迁入默认 `npm test`（all）的 34 个必过安全基线脚本，单独运行 `npm run test:defects` 当前报告 0 项剩余（退出 0）。后续若新增缺陷复现项，按 JSON 给出来源、当前缺陷、安全目标、复现命令和证据；修复后反转断言迁入必过回归并同步维护白名单。
+- **已知缺陷**：阶段 0 的 15 项已知缺陷已全部迁入默认 `npm test`（all）的必过安全基线脚本，单独运行 `npm run test:defects` 当前报告 0 项剩余（退出 0）。后续若新增缺陷复现项，按 JSON 给出来源、当前缺陷、安全目标、复现命令和证据；修复后反转断言迁入必过回归并同步维护白名单。
 
 ## 变更日志（新在前）
+### 2027-01-01 · 阶段 4 PR-1（item 32，P0-11 旧临时推送隔离，v1.22.0）
+- 客户端隔离完成，以本版为阶段 4 回退基线，回退不得恢复旧上传。`site/config.js` 移除默认地址，`site/js/{push,app,reminders,store}.js` 与 `site/js/views/{alarm,settings,help}.js` 保留旧存储兼容，停用覆盖地址、探活、登记、试发、明文计划组装及自动同步。设置只读检测本应用订阅，不申请权限或自动退订。迁移辅助函数无界面入口，需确认并复核订阅。系统闹钟、稍后提醒、苹果提醒事项快捷指令保留，未改 `site/js/views/actions.js`。
+- `site/sw.js` 每次 push 立即显示固定文案，不广播闹钟。点击只聚焦作用域内的应用主页窗口或打开固定首页，`app.js` 忽略旧消息。仅对已接管页面访问原临时隧道的六条推送路径返回 410。`server/server.js` 默认在读数据、定时和监听前拒绝启动，仅显式 `ALLOW_LEGACY_PUSH_SERVER=1` 可启动。未接管的旧页面、旧页面自填的其他地址及已上传的数据不在拦截范围内，旧进程、隧道和历史计划未触碰，处置需另行授权。
+- `tools/run-tests.mjs` 新增 `test/legacy-push-isolation-ui.mjs`，覆盖合成订阅、角色切换、日程改动、闹钟与稍后提醒、零旧流量、恶意消息、通知、路径边界、升级旧标签及服务器默认拒启。`test/{role-writes,schedule-safety,storage-safety}-ui.mjs` 核对权限、零明文计划及旧值只保留不编辑。历史 `test/e2e.mjs` 去掉真实试发和读服务端数据，仅检查停用状态，仍因固定外部环境排除，未执行。
+- 升级测试注意：临时站静态资源设为 `no-store` 时 Chromium 预缓存停在前三项，改用现有启动测试的重新验证策略。控制器变更时清理可能尚未完成，等到新 SW 激活再断言。另以内存方式复用 `test/startup-cache-ui.mjs`，替换初始静态文件和隔离配置，从 efc90e98（1.21.0）与 688452d1（1.22.0）升级均通过离线启动、单次重载、清旧缓存与新设置页检查。
+- Windows 合成验证：专项 5/5，guard 通过（73 个脚本、70 个预缓存资源、零静态循环），verify 40/40（144.46 秒），defects 0 项，diff --check 通过。未提交或发布，独立盲审、Linux CI、线上和 iPhone 实测待验。版本不变，合入 main 将触发 Pages 验证并写入 REVISION，发布须先经主人核准。无 D1 迁移或 Worker 部署。
+
 ### 2027-01-01 · 相册月初回归（item 29）
 - PR #41 同步 main 的 #42（efc90e98）时仅本日志冲突，保留双方记录，相册测试与 main 一致。合并后相册单测、check:guard 和 diff --check 通过，未改产品或部署，Linux CI 待确认。
 - `test/album-optimized-ui.mjs` 按样本日期判断昨天是否跨月，分月核对拼图、记录数和折叠行为，避免月初多一张历史卡片导致计数错误和选择器歧义；真实 1 月 1 日和模拟 1 月 15 日均通过，未改产品、未部署，全量回归待跑。

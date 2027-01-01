@@ -30,7 +30,7 @@ function defaults() {
       babyBirthTime: '', // 出生时刻 HH:mm，可留空
       babySex: '', // 同龄生长参考所用的性别，可留空
       shortcutName: '宝宝闹钟',
-      pushApi: '',       // 为空时使用 config.js 中的默认推送服务地址
+      pushApi: '',       // 仅兼容旧备份，已停用，不能用作请求地址
       videoMaxMB: 200,   // v1.10.0 单个视频大小上限（本机设置）
       videoCacheMB: 500, // v1.10.0 本机视频缓存上限
       photoApi: '',      // v1.8.0 极空间照片服务地址（本机设置，不同步；如 http://192.168.1.8:8789）
