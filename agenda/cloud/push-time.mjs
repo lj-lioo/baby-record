@@ -4,16 +4,13 @@
 import {
   DANGER_TITLE_RE,
   MAX_TITLE_LENGTH,
-  SHANGHAI_OFFSET_MS,
-  addDaysUtc,
+  resolveReminder,
   isValidDateStr,
   isValidTimeStr,
 } from './domain.mjs';
 
 export const PUSH_RETRY_WINDOW_MS = 10 * 60 * 1000;
 
-const MINUTE_MS = 60_000;
-const ABS_TIME_RE = /^(20\d\d-\d\d-\d\d)T([01]\d|2[0-3]):([0-5]\d)$/;
 const UNSAFE_DISPLAY_RE = /[<>\p{Cc}\p{Cf}]/gu;
 const COLLAPSE_SPACE_RE = /\s+/g;
 // 与自包含的 site/sw.js 同步，危险类别来自 cloud-agenda-rules.js。
@@ -44,68 +41,6 @@ function unsafePushVariant(value) {
   return !compact || /[<>\p{Cs}]/u.test(spaced) || URI_SCHEME_RE.test(spaced) || URI_SCHEME_RE.test(schemeText) ||
     [spaced, compact].some(text => LONG_TOKEN_RE.test(text) || URL_OR_TOKEN_RE.test(text) || DOMAIN_RE.test(text) ||
       DANGER_TITLE_RE.test(text) || EXTRA_SENSITIVE_PUSH_RE.test(text));
-}
-
-/** @type {Readonly<Record<string, { needsTime: boolean, offsetMin?: number }>>} */
-const PRESET_RULES = Object.freeze({
-  eve20: { needsTime: false },
-  morning8: { needsTime: false },
-  d1: { needsTime: true, offsetMin: 1440 },
-  h2: { needsTime: true, offsetMin: 120 },
-  h1: { needsTime: true, offsetMin: 60 },
-  m30: { needsTime: true, offsetMin: 30 },
-  m0: { needsTime: true, offsetMin: 0 },
-});
-
-/**
- * 将北京时间日期与时刻转换为 UTC 毫秒。
- * 调用前必须已通过 isValidDateStr / isValidTimeStr（且 timeStr 非空）校验。
- * @param {string} dateStr
- * @param {string} timeStr
- * @returns {number}
- */
-function shanghaiToUtcMs(dateStr, timeStr) {
-  const [y, m, d] = dateStr.split('-').map(Number);
-  const [hh, mm] = timeStr.split(':').map(Number);
-  return Date.UTC(y, m - 1, d, hh, mm) - SHANGHAI_OFFSET_MS;
-}
-
-/**
- * 解析单条提醒规则在给定北京时间日程下的 UTC 触发毫秒；非法或未知值保守返回 null。
- * @param {string} dateStr
- * @param {string} timeStr
- * @param {unknown} reminder
- * @returns {{ fireAt: number, preset: string | null } | null}
- */
-function resolveReminder(dateStr, timeStr, reminder) {
-  if (!reminder || typeof reminder !== 'object' || Array.isArray(reminder)) return null;
-  const item = /** @type {Record<string, unknown>} */ (reminder);
-  if (item.kind === 'abs') {
-    if (typeof item.at !== 'string') return null;
-    const match = ABS_TIME_RE.exec(item.at);
-    if (!match) return null;
-    const [, absDate, hh, mm] = match;
-    if (!isValidDateStr(absDate)) return null;
-    return { fireAt: shanghaiToUtcMs(absDate, `${hh}:${mm}`), preset: null };
-  }
-  if (item.kind === 'preset') {
-    if (typeof item.preset !== 'string' || !Object.hasOwn(PRESET_RULES, item.preset)) return null;
-    const rule = PRESET_RULES[item.preset];
-    if (item.preset === 'eve20') {
-      const prevDate = addDaysUtc(dateStr, -1);
-      return { fireAt: shanghaiToUtcMs(prevDate, '20:00'), preset: 'eve20' };
-    }
-    if (item.preset === 'morning8') {
-      return { fireAt: shanghaiToUtcMs(dateStr, '08:00'), preset: 'morning8' };
-    }
-    if (rule.needsTime && !timeStr) return null;
-    if (typeof rule.offsetMin !== 'number') return null;
-    return {
-      fireAt: shanghaiToUtcMs(dateStr, timeStr) - rule.offsetMin * MINUTE_MS,
-      preset: item.preset,
-    };
-  }
-  return null;
 }
 
 /**
@@ -157,6 +92,8 @@ export function computeEventPushAt(event) {
 
   for (const item of reminders) {
     const resolved = resolveReminder(event.date, event.time, item);
+    // 0003 不认识 m15，旧记录不能因一次编辑静默增加提醒。
+    if (resolved?.preset === 'm15') continue;
     if (!resolved || !Number.isSafeInteger(resolved.fireAt)) continue;
     if (resolved.preset === 'm0' && m0FireAt === null) {
       m0FireAt = resolved.fireAt;

@@ -17,7 +17,7 @@ import { createEvents, deleteEvent, listAudit, syncChanges, undoAudit, updateEve
 import { isCloudPushSendEnabled } from './web-push.mjs';
 
 /**
- * @typedef {import('./push-subscriptions.mjs').PushEnv & {ALLOWED_ORIGINS?: string}} Env
+ * @typedef {import('./push-subscriptions.mjs').PushEnv & {ALLOWED_ORIGINS?: string, CLOUD_PUSH_SLOTS_ENABLED?: string}} Env
  * @typedef {import('./push-subscriptions.mjs').PushDeps} PushDeps
  * @typedef {import('./auth.mjs').Role} Role
  * @typedef {import('./repo.mjs').D1Like} DB
@@ -166,6 +166,7 @@ async function dispatch(req, env, db, deps = {}) {
   }
   if (body.spaceId !== undefined && body.spaceId !== spaceId) throw error('forbidden', 403);
   const { requestId, expectedVersion, title, date, time, note, reminders } = body;
+  const planConfig = { pushPlan: body.pushPlan, slotsEnabled: env.CLOUD_PUSH_SLOTS_ENABLED === 'true' };
   const mutation = { spaceId, actorType, actorId, requestId };
   if (path === 'events' || path === 'events/update') {
     if (body.category !== undefined && body.category !== 'other') throw error('forbidden_category');
@@ -248,11 +249,11 @@ async function dispatch(req, env, db, deps = {}) {
       });
     case 'events':
       return publicResult(await createEvents(db, {
-        ...mutation, title, date, time, note, reminders, repeat: body.repeat, count: body.count,
+        ...mutation, ...planConfig, title, date, time, note, reminders, repeat: body.repeat, count: body.count,
       }));
     case 'events/update':
       return publicResult(await updateEvent(db, {
-        ...mutation, eventId: id, expectedVersion, title, date, time, note, reminders, status: body.status,
+        ...mutation, ...planConfig, eventId: id, expectedVersion, title, date, time, note, reminders, status: body.status,
       }));
     case 'events/delete':
       return publicResult(await deleteEvent(db, { ...mutation, eventId: id, expectedVersion }));

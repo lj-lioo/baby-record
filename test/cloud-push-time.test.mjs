@@ -1,3 +1,4 @@
+import { projectPushSlots } from '../agenda/cloud/domain.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { PUSH_RETRY_WINDOW_MS, computeEventPushAt, formatPushMessage } from '../agenda/cloud/push-time.mjs';
@@ -374,4 +375,36 @@ test('formatPushMessage: 直白醒目标题 + 北京时间，控制字符清洗�
   ]) {
     assert.deepEqual(formatPushMessage(bad), { title: '家有朝朝', body: '你有一条日程提醒，点开查看' });
   }
+});
+
+test('有限槽按北京分钟合并，m15 仅新模式，原约追两次，全天不跨到次日', () => {
+  const preset = preset => ({ kind: 'preset', preset });
+  const abs = at => ({ kind: 'abs', at });
+  const anchor = Date.parse('2027-01-01T16:05Z');
+  const event = { date: '2027-01-02', time: '00:05', reminders: [preset('m15')] };
+  const plan = { mode: 'slots', follow: 'none' };
+  const project = (reminders, follow = 'none', time = event.time, now = 0) =>
+    projectPushSlots({ ...event, time, reminders }, { ...plan, follow }, now);
+  assert.equal(computeEventPushAt(event), null);
+  const rules = [preset('d1'), preset('m15'), abs('2027-01-02T00:05'), preset('m0')];
+  assert.deepEqual(project(rules, 'follow10_30'), [-1440, -15, 0, 10, 30].map((m, i) =>
+    ({ triggerAt: anchor + m * 60000, kind: ['base', 'base', 'onTime', 'follow', 'follow'][i] })));
+  assert.deepEqual(project(rules, 'follow10', event.time, anchor), [{ triggerAt: anchor + 600000, kind: 'follow' }]);
+  assert.deepEqual(project([], 'none'), []);
+  assert.deepEqual(project([preset('morning8'), abs('2027-01-02T23:59')], 'none', '').map(s => s.triggerAt),
+    [Date.parse('2027-01-02T00:00Z'), Date.parse('2027-01-02T15:59Z')]);
+  assert.equal(project([preset('m0'), abs('2027-01-01T23:55')]).length, 2);
+  for (const args of [
+    [[preset('m0'), abs('2027-01-01T23:56')]], [[preset('morning8')]], [[preset('m15')], 'follow10'],
+    [[preset('morning8')], 'follow10', ''], [[preset('m0')], 'none', ''], [[preset('unknown')]],
+    [[abs('2027-01-02T00:06')]], [[abs('2027-01-03T00:00')], 'none', ''], [[abs('2026-02-29T12:00')]],
+    [[abs('2027-01-01T00:00:00')]], [[...rules, preset('h1')]], [[preset('m0')], 'unlimited'],
+    [[{ ...preset('m0'), at: '2027-01-02T00:05' }]],
+  ]) assert.throws(() => project(...args), { name: 'DomainError' });
+  const original = structuredClone(event);
+  assert.deepEqual(projectPushSlots(event, { mode: 'stopped' }, 0), []);
+  const snooze = { mode: 'snooze', at: anchor + 3600000 };
+  assert.deepEqual(projectPushSlots(event, snooze, anchor), [{ triggerAt: snooze.at, kind: 'snooze' }]);
+  assert.deepEqual(projectPushSlots(event, snooze, snooze.at), []);
+  assert.deepEqual(event, original);
 });

@@ -4,7 +4,7 @@
 //   babyrecord.cloudAgenda.auth
 //   babyrecord.cloudAgenda.cache.<spaceId>
 //   babyrecord.cloudAgenda.outbox.<spaceId>
-import { isValidDateStr, isValidTimeStr } from './cloud-agenda-rules.js';
+import { isValidDateStr, isValidTimeStr, publicPushPlan } from './cloud-agenda-rules.js';
 import { store } from './store.js';
 
 export const CLOUD_KEY_PREFIX = 'babyrecord.cloudAgenda.';
@@ -34,6 +34,7 @@ export const CLOUD_AUTH_KEY = CLOUD_KEY_PREFIX + 'auth';
  * @property {string} [category]
  * @property {string} [note]
  * @property {any[]} [reminders]
+ * @property {import('./cloud-agenda-rules.js').PushPlan|null} [pushPlan]
  * @property {'active' | 'done' | 'cancelled'} status
  * @property {number | null} [completedAt]
  * @property {string} [sourceType]
@@ -211,7 +212,14 @@ function validateCloudEvent(ev) {
   if (!VALID_EVENT_STATUSES.has(String(ev.status))) return null;
   if (!Number.isSafeInteger(ev.revision) || ev.revision < 1) return null;
   return {
-    ...ev,
+    timezone: ev.timezone,
+    sourceType: ev.sourceType,
+    sourceId: ev.sourceId,
+    sourceLabel: ev.sourceLabel,
+    createdAt: ev.createdAt,
+    updatedByType: ev.updatedByType,
+    updatedById: ev.updatedById,
+    pushPlan: publicPushPlan(ev.pushPlan),
     id: ev.id,
     title: ev.title,
     date: ev.date,
