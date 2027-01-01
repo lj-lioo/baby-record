@@ -1,0 +1,795 @@
+// @ts-check
+// 云端普通日程分钟级 Web Push Cron 调度器（默认严格关闭，双阶段原子领取 + 出网前二次检查 + 宁漏不重）。
+
+import { DEFAULT_VAPID_ID, decryptSubscription } from './push-subscriptions.mjs';
+import { PUSH_RETRY_WINDOW_MS, formatPushMessage } from './push-time.mjs';
+import {
+  MAX_TTL_SECONDS,
+  computeRetryAtMs,
+  encodeBase64Url,
+  hasWebPushSecrets,
+  loadVapidConfigFromEnv,
+  isCloudPushSendEnabled,
+  prepareWebPush,
+} from './web-push.mjs';
+
+/**
+ * @typedef {import('./repo.mjs').D1Like} DB
+ * @typedef {import('./web-push.mjs').WebPushEnv & {
+ *   CLOUD_AGENDA_ENABLED?: string,
+ *   AGENDA_DB?: DB,
+ * }} SchedulerEnv
+ * @typedef {import('./web-push.mjs').PushSendResult} PushSendResult
+ * @typedef {import('./web-push.mjs').ImportedVapidConfig} ImportedVapidConfig
+ * @typedef {import('./web-push.mjs').VapidCacheEntry} VapidCacheEntry
+ * @typedef {{
+ *   spaceId: string,
+ *   eventId: string,
+ *   triggerAt: number,
+ *   deviceId: string,
+ *   claimId: string,
+ *   attempt: number,
+ * }} DispatchHookContext
+ * @typedef {{
+ *   clock?: () => number,
+ *   randomFn?: () => number,
+ *   maxPerTick?: number,
+ *   concurrency?: number,
+ *   leaseMs?: number,
+ *   scanLimit?: number,
+ *   maxScanPages?: number,
+ *   recoverLimit?: number,
+ *   gcLimit?: number,
+ *   fetchImpl?: typeof fetch,
+ *   vapidCache?: Map<string, VapidCacheEntry>,
+ *   sendPush?: (input: import('./web-push.mjs').SendWebPushInput) => Promise<PushSendResult>,
+ *   beforeDispatch?: (ctx: DispatchHookContext) => Promise<void> | void,
+ * }} SchedulerOptions
+ * @typedef {{
+ *   skipped: boolean,
+ *   reason?: 'disabled' | 'not_configured',
+ *   enqueued: number,
+ *   refreshed: number,
+ *   recovered: number,
+ *   unknownMarked: number,
+ *   claimed: number,
+ *   dispatched: number,
+ *   sent: number,
+ *   retried: number,
+ *   failed: number,
+ *   gone: number,
+ *   aborted: number,
+ *   expired: number,
+ *   gcDeleted: number,
+ * }} SchedulerResult
+ */
+
+export const DEFAULT_MAX_PER_TICK = 2;
+export const DEFAULT_CONCURRENCY = 2;
+export const DEFAULT_LEASE_MS = 90 * 1000;
+export const MAX_SEND_ATTEMPTS = 4;
+export const GC_RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
+export const DEFAULT_GC_LIMIT = 20;
+export const DEFAULT_SCAN_LIMIT = 20;
+export const DEFAULT_MAX_SCAN_PAGES = 5;
+export const DEFAULT_RECOVER_LIMIT = 20;
+
+const MAX_PER_TICK_HARD_CAP = 2;
+const textEncoder = new TextEncoder();
+
+// 查询与领取复用设备资格条件。两次 SQL 之间可能发生撤权。
+const eligibleDevice = `EXISTS (
+  SELECT 1 FROM devices d JOIN spaces s ON s.space_id = d.space_id
+  JOIN push_subscriptions ps ON ps.space_id = d.space_id AND ps.device_id = d.device_id
+  WHERE d.space_id = push_deliveries.space_id AND d.device_id = push_deliveries.device_id
+    AND s.status = 'active' AND d.status = 'active' AND d.role IN ('admin','editor')
+    AND ps.state = 'active' AND ps.enabled = 1 AND ps.enabled_at <= push_deliveries.trigger_at
+    AND ps.generation = push_deliveries.generation AND ps.vapid_id = ?
+)`;
+
+/** @param {SchedulerEnv} env */
+function currentVapidId(env) {
+  return env.PUSH_VAPID_ID?.trim() || DEFAULT_VAPID_ID;
+}
+
+/** @returns {string} */
+function randomClaimId() {
+  const bytes = crypto.getRandomValues(new Uint8Array(12));
+  return 'clm_' + encodeBase64Url(bytes);
+}
+
+/**
+ * 由投递键派生不透明短 tag（不含 event_id、备注、令牌或 URL）。
+ * @param {string} spaceId
+ * @param {string} eventId
+ * @param {number} triggerAt
+ * @param {string} deviceId
+ * @returns {Promise<string>}
+ */
+async function derivePushTag(spaceId, eventId, triggerAt, deviceId) {
+  const digest = await crypto.subtle.digest(
+    'SHA-256',
+    textEncoder.encode(`tag|${spaceId}|${eventId}|${triggerAt}|${deviceId}`)
+  );
+  return 'ca-' + encodeBase64Url(new Uint8Array(digest, 0, 16));
+}
+
+/** @param {{meta?: {changes?: number}, changes?: number} | null | undefined} res */
+function changesOf(res) {
+  return Number(res?.meta?.changes ?? res?.changes ?? 0);
+}
+
+/** @param {number} value @param {number} min @param {number} max */
+function clampInt(value, min, max) {
+  if (!Number.isFinite(value)) return min;
+  return Math.max(min, Math.min(max, Math.floor(value)));
+}
+
+/**
+ * 创建空统计对象。
+ * @returns {SchedulerResult}
+ */
+function emptyResult() {
+  return {
+    skipped: false,
+    enqueued: 0,
+    refreshed: 0,
+    recovered: 0,
+    unknownMarked: 0,
+    claimed: 0,
+    dispatched: 0,
+    sent: 0,
+    retried: 0,
+    failed: 0,
+    gone: 0,
+    aborted: 0,
+    expired: 0,
+    gcDeleted: 0,
+  };
+}
+
+/**
+ * ① 入队阶段（命中 ix_event_due）：键集翻页扫描 [now - 10min, now] 窗口内的有效事件。
+ * 每页只为当前 VAPID、至少剩一整秒且尚未入队的投递键分配名额。
+ * @param {DB} db
+ * @param {number} nowMs
+ * @param {() => number} clock
+ * @param {string} vapidId
+ * @param {number} scanLimit
+ * @param {number} maxScanPages
+ */
+async function enqueueDueDeliveries(db, nowMs, clock, vapidId, scanLimit, maxScanPages) {
+  let enqueued = 0;
+  let cursor = [nowMs - PUSH_RETRY_WINDOW_MS, '', '', ''];
+  const insert = db.prepare(
+    `INSERT INTO push_deliveries (
+       space_id, event_id, trigger_at, device_id, event_revision, generation,
+       state, attempts, next_at, updated_at
+     )
+     SELECT e.space_id, e.event_id, e.push_at, ps.device_id, e.revision, ps.generation,
+            'pending', 0, e.push_at, ?
+     FROM events e INDEXED BY ix_event_due
+     JOIN spaces s ON s.space_id = e.space_id AND s.status = 'active'
+     JOIN push_subscriptions ps ON ps.space_id = e.space_id
+     JOIN devices d ON d.space_id = e.space_id AND d.device_id = ps.device_id
+     WHERE e.status = 'active' AND e.deleted_at IS NULL AND e.push_at BETWEEN ? AND ?
+       AND (e.push_at, e.space_id, e.event_id, ps.device_id) > (?, ?, ?, ?)
+       AND ps.state = 'active' AND ps.enabled = 1 AND ps.enabled_at <= e.push_at AND ps.vapid_id = ?
+       AND d.status = 'active' AND d.role IN ('admin','editor')
+       AND NOT EXISTS (
+         SELECT 1 FROM push_deliveries p WHERE p.space_id = e.space_id AND p.event_id = e.event_id
+           AND p.trigger_at = e.push_at AND p.device_id = ps.device_id
+       )
+     ORDER BY e.push_at, e.space_id, e.event_id, ps.device_id LIMIT ?
+     ON CONFLICT(space_id, event_id, trigger_at, device_id) DO NOTHING
+     RETURNING trigger_at, space_id, event_id, device_id`
+  );
+  for (let page = 0; page < maxScanPages; page++) {
+    // 固定本轮上界，每页按实际时钟推进下界。BETWEEN 保留恰好能发 TTL=1 的任务。
+    const earliest = clock() - PUSH_RETRY_WINDOW_MS + 1000;
+    const { results } = await insert.bind(nowMs, earliest, nowMs, ...cursor, vapidId, scanLimit).all();
+    enqueued += results.length;
+    if (results.length < scanLimit) break;
+    // SQLite 不保证 RETURNING 顺序。投递键使用毫秒整数和 ASCII 标识。
+    for (const row of results) {
+      const key = [row.trigger_at, row.space_id, row.event_id, row.device_id];
+      const i = key.findIndex((v, j) => v !== cursor[j]);
+      if (i >= 0 && key[i] > cursor[i]) cursor = key;
+    }
+  }
+  return enqueued;
+}
+
+/**
+ * ② 单语句按失租索引限量回收。只有未标记出网且窗口仍有效的任务可重新领取。
+ * @param {DB} db
+ * @param {number} windowStart
+ * @param {number} nowMs
+ * @param {number} recoverLimit
+ */
+async function recoverExpiredLeases(db, windowStart, nowMs, recoverLimit) {
+  const { results } = await db.prepare(
+    `UPDATE push_deliveries
+     SET state = CASE WHEN dispatch_at IS NULL AND trigger_at >= ? THEN 'pending' ELSE 'failed' END,
+         error_code = CASE WHEN dispatch_at IS NOT NULL THEN 'dispatch_unknown'
+                           WHEN trigger_at < ? THEN 'window_expired' ELSE NULL END,
+         claim_id = NULL, lease_until = NULL, updated_at = ?
+     WHERE rowid IN (
+       SELECT rowid FROM push_deliveries WHERE state = 'sending' AND lease_until <= ?
+       ORDER BY lease_until LIMIT ?
+     )
+     RETURNING state, error_code`
+  ).bind(windowStart, windowStart, nowMs, nowMs, recoverLimit).all();
+  return {
+    recovered: results.filter(r => r.state === 'pending').length,
+    unknownMarked: results.filter(r => r.error_code === 'dispatch_unknown').length,
+    expired: results.filter(r => r.error_code === 'window_expired').length,
+  };
+}
+
+/**
+ * ⑤ 轻量维护清理（命中 ix_gc）：每轮最多小批量删除超过 7 天的终态投递记录。
+ * @param {DB} db
+ * @param {number} nowMs
+ * @param {number} gcLimit
+ * @returns {Promise<number>}
+ */
+async function gcOldDeliveries(db, nowMs, gcLimit) {
+  if (gcLimit <= 0) return 0;
+  const cutoff = nowMs - GC_RETENTION_MS;
+  const res = await db
+    .prepare(
+      `DELETE FROM push_deliveries
+       WHERE rowid IN (
+         SELECT rowid FROM push_deliveries
+         WHERE state IN ('sent', 'failed', 'skipped') AND updated_at < ?
+         ORDER BY updated_at
+         LIMIT ?
+       )`
+    )
+    .bind(cutoff, gcLimit)
+    .run();
+  return changesOf(res);
+}
+
+/**
+ * 中止尚未出网的已领租约（标 skipped 并清租约）。
+ * @param {DB} db
+ * @param {string} spaceId
+ * @param {string} eventId
+ * @param {number} triggerAt
+ * @param {string} deviceId
+ * @param {string} claimId
+ * @param {string} generation
+ * @param {string} errorCode
+ * @param {number} nowMs
+ */
+async function abortBeforeDispatch(db, spaceId, eventId, triggerAt, deviceId, claimId, generation, errorCode, nowMs) {
+  const res = await db
+    .prepare(
+      `UPDATE push_deliveries
+       SET state = 'skipped', error_code = ?, claim_id = NULL, lease_until = NULL, updated_at = ?
+       WHERE space_id = ? AND event_id = ? AND trigger_at = ? AND device_id = ?
+         AND state = 'sending' AND claim_id = ? AND generation = ? AND dispatch_at IS NULL`
+    )
+    .bind(errorCode, nowMs, spaceId, eventId, triggerAt, deviceId, claimId, generation)
+    .run();
+  return changesOf(res) === 1;
+}
+
+/**
+ * 处理单条候选投递：阶段 1 原子领取 -> 解密构造文案 -> 阶段 2 出网前二次检查 -> 发送 -> 回写结果。
+ * @param {DB} db
+ * @param {SchedulerEnv} env
+ * @param {ImportedVapidConfig} vapid
+ * @param {any} candidate
+ * @param {{
+ *   clock: () => number,
+ *   randomFn: () => number,
+ *   leaseMs: number,
+ *   fetchImpl?: typeof fetch,
+ *   vapidCache?: Map<string, VapidCacheEntry>,
+ *   sendPush?: (input: import('./web-push.mjs').SendWebPushInput) => Promise<PushSendResult>,
+ *   beforeDispatch?: (ctx: DispatchHookContext) => Promise<void> | void,
+ *   stats: SchedulerResult,
+ * }} ctx
+ * @returns {Promise<void>}
+ */
+async function processCandidate(db, env, vapid, candidate, ctx) {
+  const { clock, randomFn, leaseMs, fetchImpl, vapidCache, sendPush, beforeDispatch, stats } = ctx;
+  const nowMs = clock();
+  const windowStart = nowMs - PUSH_RETRY_WINDOW_MS;
+
+  const spaceId = String(candidate.space_id);
+  const eventId = String(candidate.event_id);
+  const triggerAt = Number(candidate.trigger_at);
+  const deviceId = String(candidate.device_id);
+  const expectedRevision = Number(candidate.event_revision);
+  const expectedGeneration = String(candidate.generation);
+  const priorAttempts = Number(candidate.attempts || 0);
+
+  if (triggerAt > nowMs) return;
+  if (triggerAt < windowStart + 1000 || priorAttempts >= MAX_SEND_ATTEMPTS) {
+    const expRes = await db
+      .prepare(
+        `UPDATE push_deliveries
+         SET state = 'failed', error_code = 'window_expired',
+             claim_id = NULL, lease_until = NULL, updated_at = ?
+         WHERE space_id = ? AND event_id = ? AND trigger_at = ? AND device_id = ?
+           AND state = 'pending' AND event_revision = ? AND generation = ?`
+      )
+      .bind(nowMs, spaceId, eventId, triggerAt, deviceId, expectedRevision, expectedGeneration)
+      .run();
+    if (changesOf(expRes) === 1) stats.expired += 1;
+    return;
+  }
+
+  // 第一步：原子领取（必须改动恰好 1 行）
+  const claimId = randomClaimId();
+  const leaseUntil = nowMs + leaseMs;
+  const claimRes = await db
+    .prepare(
+      `UPDATE push_deliveries
+       SET state = 'sending', claim_id = ?, lease_until = ?, updated_at = ?,
+           event_revision = COALESCE((
+             SELECT e.revision FROM events e
+             WHERE e.space_id = push_deliveries.space_id AND e.event_id = push_deliveries.event_id
+               AND e.push_at = push_deliveries.trigger_at AND e.status = 'active' AND e.deleted_at IS NULL
+               AND e.revision > push_deliveries.event_revision
+           ), event_revision)
+       WHERE space_id = ? AND event_id = ? AND trigger_at = ? AND device_id = ?
+         AND state = 'pending' AND dispatch_at IS NULL AND attempts = ?
+         AND next_at <= ? AND event_revision = ? AND generation = ?
+         AND ${eligibleDevice}`
+    )
+    .bind(
+      claimId,
+      leaseUntil,
+      nowMs,
+      spaceId,
+      eventId,
+      triggerAt,
+      deviceId,
+      priorAttempts,
+      nowMs,
+      expectedRevision,
+      expectedGeneration,
+      currentVapidId(env)
+    )
+    .run();
+  if (changesOf(claimRes) !== 1) {
+    return;
+  }
+  stats.claimed += 1;
+
+  // 读取事件与订阅密文
+  const detail = await db
+    .prepare(
+      `SELECT e.title, e.date, e.time, e.status, e.deleted_at, e.category, e.timezone,
+              e.revision AS event_revision, e.push_at,
+              ps.sub_box, ps.key_id, ps.generation, ps.state AS sub_state,
+              ps.enabled, ps.enabled_at, ps.pref_rev, ps.vapid_id,
+              p.event_revision AS claimed_revision,
+              s.status AS space_status,
+              d.status AS device_status, d.role AS device_role
+       FROM events e
+       JOIN push_subscriptions ps ON ps.space_id = e.space_id AND ps.device_id = ?
+       JOIN spaces s ON s.space_id = e.space_id
+       JOIN devices d ON d.space_id = e.space_id AND d.device_id = ps.device_id
+       JOIN push_deliveries p ON p.space_id = e.space_id AND p.event_id = e.event_id
+         AND p.device_id = ps.device_id AND p.trigger_at = ? AND p.claim_id = ?
+       WHERE e.space_id = ? AND e.event_id = ?`
+    )
+    .bind(deviceId, triggerAt, claimId, spaceId, eventId)
+    .first();
+
+  if (
+    !detail ||
+    detail.status !== 'active' ||
+    detail.deleted_at !== null ||
+    detail.event_revision !== detail.claimed_revision ||
+    detail.vapid_id !== currentVapidId(env) ||
+    Number(detail.push_at) !== triggerAt ||
+    detail.space_status !== 'active' ||
+    detail.device_status !== 'active' ||
+    (detail.device_role !== 'admin' && detail.device_role !== 'editor') ||
+    detail.sub_state !== 'active' ||
+    detail.enabled !== 1 ||
+    detail.generation !== expectedGeneration ||
+    detail.enabled_at === null ||
+    Number(detail.enabled_at) > triggerAt
+  ) {
+    await abortBeforeDispatch(
+      db,
+      spaceId,
+      eventId,
+      triggerAt,
+      deviceId,
+      claimId,
+      expectedGeneration,
+      'pre_dispatch_aborted',
+      clock()
+    );
+    stats.aborted += 1;
+    return;
+  }
+
+  if (detail.claimed_revision !== expectedRevision) stats.refreshed += 1;
+
+  /** @type {import('./web-push.mjs').WebPushSubscription} */
+  let subscription;
+  try {
+    subscription = await decryptSubscription(
+      /** @type {string} */ (env.PUSH_SUBSCRIPTION_KEK),
+      {
+        spaceId,
+        deviceId,
+        generation: expectedGeneration,
+        keyId: String(detail.key_id),
+      },
+      detail.sub_box
+    );
+  } catch {
+    const failRes = await db
+      .prepare(
+        `UPDATE push_deliveries
+         SET state = 'failed', error_code = 'decrypt_failed',
+             claim_id = NULL, lease_until = NULL, updated_at = ?
+         WHERE space_id = ? AND event_id = ? AND trigger_at = ? AND device_id = ?
+           AND state = 'sending' AND claim_id = ? AND generation = ? AND dispatch_at IS NULL`
+      )
+      .bind(clock(), spaceId, eventId, triggerAt, deviceId, claimId, expectedGeneration)
+      .run();
+    if (changesOf(failRes) === 1) stats.failed += 1;
+    return;
+  }
+
+  // 仅使用 formatPushMessage(event) 构造锁屏载荷；绝不包含 event_id / note / token / 自由 URL。
+  const formatted = formatPushMessage({
+    title: detail.title,
+    date: detail.date,
+    time: detail.time,
+    status: detail.status,
+    deletedAt: detail.deleted_at,
+    category: detail.category,
+    timezone: detail.timezone,
+  });
+  const tag = await derivePushTag(spaceId, eventId, triggerAt, deviceId);
+  const payload = {
+    type: 'cloud_agenda_reminder',
+    title: formatted.title,
+    body: formatted.body,
+    tag,
+    url: './',
+  };
+
+  const input = {
+    subscription, payload, vapid, fetchImpl, vapidCache, nowMs: clock(),
+    topicSeed: JSON.stringify([spaceId, eventId, triggerAt, deviceId]),
+  };
+  /** @type {(ttlSeconds: number) => Promise<PushSendResult>} */
+  let send;
+  try {
+    send = sendPush
+      ? (ttlSeconds) => sendPush({ ...input, ttlSeconds })
+      : await prepareWebPush(input);
+  } catch {
+    await abortBeforeDispatch(db, spaceId, eventId, triggerAt, deviceId, claimId,
+      expectedGeneration, 'prepare_failed', clock());
+    stats.aborted += 1;
+    return;
+  }
+
+  if (typeof beforeDispatch === 'function') {
+    await beforeDispatch({
+      spaceId,
+      eventId,
+      triggerAt,
+      deviceId,
+      claimId,
+      attempt: priorAttempts + 1,
+    });
+  }
+
+  // 第二步（紧邻 fetch 前）：原子标记 dispatch_at 与 attempts+1，并联合复查全部授权与版本条件。
+  const preSendNow = clock();
+  // 扫描窗口含左端点，但剩余不足整秒时不能构造符合窗口限制的正 TTL。
+  const deadline = triggerAt + PUSH_RETRY_WINDOW_MS;
+  const preSendWindowStart = preSendNow - PUSH_RETRY_WINDOW_MS + 1000;
+  const markRes = await db
+    .prepare(
+      `UPDATE push_deliveries
+       SET dispatch_at = ?, attempts = attempts + 1, updated_at = ?
+       WHERE space_id = ? AND event_id = ? AND trigger_at = ? AND device_id = ?
+         AND state = 'sending'
+         AND claim_id = ?
+         AND lease_until > ?
+         AND dispatch_at IS NULL
+         AND trigger_at BETWEEN ? AND ?
+         AND generation = ? AND event_revision = ? AND attempts = ?
+         AND EXISTS (
+           SELECT 1 FROM events e
+           WHERE e.space_id = push_deliveries.space_id
+             AND e.event_id = push_deliveries.event_id
+             AND e.status = 'active'
+             AND e.deleted_at IS NULL
+             AND e.revision = push_deliveries.event_revision
+             AND e.push_at = push_deliveries.trigger_at
+         )
+         AND EXISTS (
+           SELECT 1 FROM spaces s
+           WHERE s.space_id = push_deliveries.space_id
+             AND s.status = 'active'
+         )
+         AND EXISTS (
+           SELECT 1 FROM devices d
+           WHERE d.space_id = push_deliveries.space_id
+             AND d.device_id = push_deliveries.device_id
+             AND d.status = 'active'
+             AND d.role IN ('admin', 'editor')
+         )
+         AND EXISTS (
+           SELECT 1 FROM push_subscriptions ps
+           WHERE ps.space_id = push_deliveries.space_id
+             AND ps.device_id = push_deliveries.device_id
+             AND ps.state = 'active'
+             AND ps.enabled = 1
+             AND ps.generation = push_deliveries.generation AND ps.pref_rev = ? AND ps.vapid_id = ?
+             AND ps.enabled_at IS NOT NULL
+             AND ps.enabled_at <= push_deliveries.trigger_at
+         )`
+    )
+    .bind(
+      preSendNow,
+      preSendNow,
+      spaceId,
+      eventId,
+      triggerAt,
+      deviceId,
+      claimId,
+      preSendNow,
+      preSendWindowStart, preSendNow, expectedGeneration, detail.claimed_revision,
+      priorAttempts, detail.pref_rev, currentVapidId(env)
+    )
+    .run();
+
+  if (changesOf(markRes) !== 1) {
+    await abortBeforeDispatch(
+      db,
+      spaceId,
+      eventId,
+      triggerAt,
+      deviceId,
+      claimId,
+      expectedGeneration,
+      'pre_dispatch_aborted',
+      preSendNow
+    );
+    stats.aborted += 1;
+    return;
+  }
+
+  // D1 可能早已提交，但回执晚于租约到期或越过最短 TTL。禁止慢调用继续出网，
+  // 仅收尾本次仍持有的标记，不能覆盖另一轮已经写入的 dispatch_unknown。
+  const dispatchNow = clock();
+  const ttlSeconds = Math.min(MAX_TTL_SECONDS, Math.floor((deadline - dispatchNow) / 1000));
+  if (dispatchNow >= leaseUntil || ttlSeconds < 1) {
+    const error = dispatchNow >= leaseUntil ? 'lease_expired' : 'window_expired';
+    const stopped = await db.prepare(
+      `UPDATE push_deliveries SET state = 'failed', error_code = ?, updated_at = ?,
+         claim_id = NULL, lease_until = NULL
+       WHERE space_id = ? AND event_id = ? AND trigger_at = ? AND device_id = ?
+         AND state = 'sending' AND claim_id = ? AND generation = ? AND dispatch_at = ?`
+    ).bind(error, dispatchNow, spaceId, eventId, triggerAt, deviceId,
+      claimId, expectedGeneration, preSendNow).run();
+    if (changesOf(stopped) === 1) {
+      stats.failed += 1;
+      if (error === 'window_expired') stats.expired += 1;
+    }
+    return;
+  }
+  stats.dispatched += 1;
+  const attemptCount = priorAttempts + 1;
+  /** @type {PushSendResult} */
+  let sendResult;
+  try {
+    sendResult = await send(ttlSeconds);
+  } catch {
+    sendResult = { kind: 'unknown', errorCode: 'send_exception' };
+  }
+
+  const endNowMs = clock();
+
+  // ④ 同一个 D1 batch 先凭仍持有的 claim 更新对应代次的订阅，再提交投递终态。
+  // 迟到的旧 claim 不得影响统计或停用新代，任一语句失败整批回滚。
+  const key = [spaceId, eventId, triggerAt, deviceId, claimId, expectedGeneration];
+  const owned = `space_id = ? AND event_id = ? AND trigger_at = ? AND device_id = ?
+                 AND state = 'sending' AND claim_id = ? AND generation = ? AND dispatch_at IS NOT NULL`;
+  const subGuard = `space_id = ? AND device_id = ? AND generation = ? AND state = 'active'
+                    AND EXISTS (SELECT 1 FROM push_deliveries WHERE ${owned})`;
+  const subArgs = [spaceId, deviceId, expectedGeneration, ...key];
+  const { kind } = sendResult;
+  const nextAt = kind === 'retry' && attemptCount < MAX_SEND_ATTEMPTS
+    ? computeRetryAtMs(attemptCount, sendResult.retryAfter, endNowMs, randomFn)
+    : null;
+  const expired = nextAt !== null && nextAt > deadline - 1000;
+  const retry = nextAt !== null && !expired;
+  const errorCode = kind === 'sent' ? null : kind === 'gone' ? 'endpoint_gone'
+    : expired ? 'window_expired' : sendResult.errorCode || kind;
+  const batch = [];
+  if (kind === 'sent') {
+    batch.push(db.prepare(
+      `UPDATE push_subscriptions
+       SET last_success_at = MAX(COALESCE(last_success_at, 0), ?), failures = 0,
+           last_error = NULL, updated_at = ? WHERE ${subGuard}`
+    ).bind(endNowMs, endNowMs, ...subArgs));
+  } else if (kind === 'gone') {
+    const mutId = crypto.randomUUID();
+    batch.push(db.prepare(
+      `UPDATE push_subscriptions
+       SET state = 'expired', enabled = 0, enabled_at = NULL, endpoint_hash = NULL, sub_box = NULL,
+           key_id = NULL, vapid_id = NULL, challenge_hash = NULL, challenge_until = NULL,
+           next_allowed_at = NULL, last_error = 'endpoint_gone', pref_rev = pref_rev + 1,
+           last_mutation_id = ?, updated_at = ? WHERE ${subGuard}`
+    ).bind(mutId, endNowMs, ...subArgs));
+    batch.push(db.prepare(
+      `UPDATE push_deliveries INDEXED BY ix_device_open
+       SET state = 'skipped', error_code = 'endpoint_gone',
+           claim_id = NULL, lease_until = NULL, updated_at = ?
+       WHERE space_id = ? AND device_id = ? AND state IN ('pending','sending')
+         AND dispatch_at IS NULL AND generation = ?
+         AND EXISTS (
+           SELECT 1 FROM push_subscriptions WHERE space_id = ? AND device_id = ?
+             AND generation = ? AND state = 'expired' AND last_mutation_id = ?
+         )`
+    ).bind(endNowMs, spaceId, deviceId, expectedGeneration, spaceId, deviceId, expectedGeneration, mutId));
+  } else {
+    batch.push(db.prepare(
+      `UPDATE push_subscriptions SET failures = failures + 1, last_error = ?, updated_at = ?
+       WHERE ${subGuard}`
+    ).bind(errorCode, endNowMs, ...subArgs));
+  }
+  // 已出网时发生停用或换代，保留原投递结果，但不为失效订阅重排。
+  if (retry) {
+    batch.push(db.prepare(
+      `UPDATE push_deliveries
+       SET state = 'pending', next_at = ?, claim_id = NULL, lease_until = NULL,
+           dispatch_at = NULL, error_code = ?, updated_at = ?
+       WHERE ${owned} AND EXISTS (
+         SELECT 1 FROM push_subscriptions ps JOIN events e ON e.space_id = ps.space_id
+         WHERE ps.space_id = push_deliveries.space_id AND ps.device_id = push_deliveries.device_id
+           AND ps.generation = push_deliveries.generation AND ps.state = 'active' AND ps.enabled = 1
+           AND ps.pref_rev = ? AND e.event_id = push_deliveries.event_id
+           AND e.status = 'active' AND e.deleted_at IS NULL AND e.push_at = push_deliveries.trigger_at
+       )`
+    ).bind(nextAt, errorCode, endNowMs, ...key, detail.pref_rev));
+    batch.push(db.prepare(
+      `UPDATE push_deliveries SET state = 'skipped', claim_id = NULL, lease_until = NULL,
+         error_code = 'retry_invalidated', updated_at = ? WHERE ${owned}`
+    ).bind(endNowMs, ...key));
+  } else {
+    batch.push(db.prepare(
+      `UPDATE push_deliveries SET state = ?, sent_at = ?, claim_id = NULL, lease_until = NULL,
+         error_code = ?, updated_at = ? WHERE ${owned}`
+    ).bind(kind === 'sent' ? 'sent' : 'failed', kind === 'sent' ? endNowMs : null,
+      errorCode, endNowMs, ...key));
+  }
+  const results = await db.batch(batch);
+  if (retry && changesOf(results.at(-1)) === 1) stats.aborted += 1;
+  if (changesOf(results.at(retry ? -2 : -1)) === 1) {
+    if (kind === 'sent') stats.sent += 1;
+    else if (retry) stats.retried += 1;
+    else stats.failed += 1;
+    if (kind === 'gone') stats.gone += 1;
+    if (expired) stats.expired += 1;
+  }
+}
+
+/**
+ * 执行一轮分钟级云端日程推送调度。
+ * @param {SchedulerEnv | null | undefined} env
+ * @param {SchedulerOptions} [options]
+ * @returns {Promise<SchedulerResult | {skipped: true, reason: 'disabled' | 'not_configured'}>}
+ */
+export async function runPushScheduler(env, options = {}) {
+  if (!isCloudPushSendEnabled(env)) return { skipped: true, reason: 'disabled' };
+  if (!env?.AGENDA_DB || !hasWebPushSecrets(env)) {
+    return { skipped: true, reason: 'not_configured' };
+  }
+
+  /** @type {ImportedVapidConfig} */
+  let vapid;
+  try {
+    vapid = await loadVapidConfigFromEnv(env);
+  } catch {
+    return { skipped: true, reason: 'not_configured' };
+  }
+
+  const db = env.AGENDA_DB;
+  const clock = options.clock ?? Date.now;
+  const randomFn = options.randomFn ?? Math.random;
+  const nowMs = clock();
+  const windowStart = nowMs - PUSH_RETRY_WINDOW_MS;
+  const maxPerTick = clampInt(options.maxPerTick ?? DEFAULT_MAX_PER_TICK, 1, MAX_PER_TICK_HARD_CAP);
+  const concurrency = clampInt(options.concurrency ?? DEFAULT_CONCURRENCY, 1, Math.min(maxPerTick, DEFAULT_CONCURRENCY));
+  const leaseMs = Math.max(1000, Math.floor(options.leaseMs ?? DEFAULT_LEASE_MS));
+  const scanLimit = clampInt(options.scanLimit ?? DEFAULT_SCAN_LIMIT, 1, 100);
+  const maxScanPages = clampInt(options.maxScanPages ?? DEFAULT_MAX_SCAN_PAGES, 1, 20);
+  const recoverLimit = clampInt(options.recoverLimit ?? DEFAULT_RECOVER_LIMIT, 1, 100);
+  const gcLimit = clampInt(options.gcLimit ?? DEFAULT_GC_LIMIT, 0, DEFAULT_GC_LIMIT);
+  const { vapidCache, sendPush } = options;
+
+  const stats = emptyResult();
+
+  // ① 入队
+  const vapidId = currentVapidId(env);
+  stats.enqueued = await enqueueDueDeliveries(db, nowMs, clock, vapidId, scanLimit, maxScanPages);
+
+  // ② 失租恢复
+  const recoverRes = await recoverExpiredLeases(db, windowStart, nowMs, recoverLimit);
+  stats.recovered = recoverRes.recovered;
+  stats.unknownMarked = recoverRes.unknownMarked;
+  stats.expired += recoverRes.expired;
+
+  // ③ 查询可领取队列（命中 ix_retry）
+  // 过期和旧 VAPID 任务单独限量收尾，包含尚在退避中的重试。
+  const cleanupNow = clock();
+  const earliest = cleanupNow - PUSH_RETRY_WINDOW_MS + 1000;
+  const { results: stale } = await db.prepare(
+    `UPDATE push_deliveries SET state = 'failed', updated_at = ?,
+       error_code = CASE WHEN trigger_at < ? THEN 'window_expired' ELSE 'vapid_mismatch' END
+     WHERE rowid IN (
+       SELECT p.rowid FROM push_deliveries p
+       WHERE p.state = 'pending' AND p.trigger_at <= ?
+         AND (p.trigger_at < ? OR EXISTS (
+           SELECT 1 FROM push_subscriptions ps
+           WHERE ps.space_id = p.space_id AND ps.device_id = p.device_id
+             AND ps.generation = p.generation AND ps.vapid_id <> ?
+         ))
+       ORDER BY p.next_at LIMIT ?
+     ) RETURNING error_code`
+  ).bind(cleanupNow, earliest, cleanupNow, earliest, vapidId, recoverLimit).all();
+  stats.expired += stale.filter(row => row.error_code === 'window_expired').length;
+  stats.failed += stale.length;
+  // 清理可能有积压，必须在 LIMIT 前独立核对剩余整秒和当前签名密钥。
+  const selectNow = clock();
+  const selectStart = selectNow - PUSH_RETRY_WINDOW_MS;
+  const { results: candidates = [] } = await db
+    .prepare(
+      `SELECT space_id, event_id, trigger_at, device_id, event_revision, generation, attempts
+       FROM push_deliveries
+       WHERE state = 'pending' AND next_at BETWEEN ? AND ? AND trigger_at BETWEEN ? AND ?
+         AND ${eligibleDevice}
+       ORDER BY next_at
+       LIMIT ?`
+    )
+    .bind(selectStart, selectNow, selectStart + 1000, selectNow, vapidId, maxPerTick)
+    .all();
+
+  if (candidates.length > 0) {
+    let nextIdx = 0;
+    const workerCount = Math.min(concurrency, candidates.length);
+    const workerLoop = async () => {
+      for (;;) {
+        const idx = nextIdx++;
+        if (idx >= candidates.length) return;
+        await processCandidate(db, env, vapid, candidates[idx], {
+          clock,
+          randomFn,
+          leaseMs,
+          fetchImpl: options.fetchImpl,
+          vapidCache,
+          sendPush,
+          beforeDispatch: options.beforeDispatch,
+          stats,
+        });
+      }
+    };
+    await Promise.all(Array.from({ length: workerCount }, () => workerLoop()));
+  }
+
+  // ⑤ 轻量 GC（命中 ix_gc）
+  stats.gcDeleted = await gcOldDeliveries(db, clock(), gcLimit);
+
+  return stats;
+}

@@ -16,11 +16,11 @@ const batchTest = 'test/sync-batch-ui.mjs';
 const suites = {
   unit: [
     'agenda', 'album-storage', 'bath', 'care-voice', 'care', 'checkups',
-    'cloud-agenda-repo', 'cloud-push-time', 'growth', 'natural-day', 'paidvax', 'photos', 'vaccines', 'windows',
+    'cloud-agenda-repo', 'cloud-push-time', 'web-push-crypto', 'growth', 'natural-day', 'paidvax', 'photos', 'vaccines', 'windows',
   ].map(name => 'test/' + name + '.test.mjs').concat('test/alarm-callback.mjs', 'test/alarm-tag-ui.mjs'),
   service: [
     workerTest, 'sync/photo-server/test.mjs', 'test/cloud-agenda-auth.test.mjs',
-    'test/cloud-agenda-api.test.mjs', 'test/cloud-push-subscriptions.test.mjs',
+    'test/cloud-agenda-api.test.mjs', 'test/cloud-push-subscriptions.test.mjs', 'test/cloud-push-scheduler.test.mjs',
   ],
   ui: [
     'test/care-ui.mjs', 'test/care-schedule-ui.mjs', 'test/startup-cache-ui.mjs', 'test/legacy-push-isolation-ui.mjs',

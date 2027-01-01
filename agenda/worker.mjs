@@ -2,7 +2,9 @@ import { OAuthProvider } from '@cloudflare/workers-oauth-provider';
 import { api, base } from './api.mjs';
 import { callAgenda } from '../site/js/agent-channel.js';
 import { authenticateGrant, isCloudAgendaEnabled } from './cloud/auth.mjs';
+import { runPushScheduler } from './cloud/push-scheduler.mjs';
 import { routeCloudAgenda } from './cloud/router.mjs';
+import { createVerificationSender } from './cloud/web-push.mjs';
 const escape=s=>String(s).replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';');
 const denied=(reason='授权会话无效或已过期，请从客户端重新连接。')=>new Response(reason,{status:403,headers:{'Content-Type':'text/plain; charset=utf-8','Cache-Control':'no-store'}});
 const auth={async fetch(req,env){
@@ -46,19 +48,28 @@ const auth={async fetch(req,env){
   ok.headers.set('Location',redirectTo);
   return new Response(null,{status:303,headers:ok.headers});
 }};
-export default {async fetch(req,env,ctx){
-  const u=new URL(req.url);
-  try {
-    if(u.pathname.startsWith('/v1/cloud-agenda/'))
-      return isCloudAgendaEnabled(env)?routeCloudAgenda(req,env):new Response(null,{status:404});
-    if(/^\/v1\/agenda\/(list|create|update|status|delete)$/.test(u.pathname))
-      return api(req,/^Bearer (.+)$/.exec(req.headers.get('Authorization'))?.[1],env);
-    const provider=new OAuthProvider({
-      apiRoute:'/mcp',apiHandler:{fetch:(req,env,ctx)=>api(req,ctx.props?.secret,env)},defaultHandler:auth,
-      authorizeEndpoint:'/authorize',tokenEndpoint:'/token',clientRegistrationEndpoint:'/register',
-      allowPlainPKCE:false,scopesSupported:['agenda','offline_access'],
-      resourceMetadata:{resource:u.origin+'/mcp',authorization_servers:[u.origin]}
-    });
-    return await provider.fetch(req,env,ctx);
-  }catch{return denied();}
-}};
+export default {
+  async fetch(req,env,ctx){
+    const u=new URL(req.url);
+    try {
+      if(u.pathname.startsWith('/v1/cloud-agenda/')){
+        if(!isCloudAgendaEnabled(env)) return new Response(null,{status:404});
+        const deps=u.pathname==='/v1/cloud-agenda/push/subscribe' && req.method==='POST'
+          ? {sendVerification:createVerificationSender(env)} : undefined;
+        return routeCloudAgenda(req,env,deps);
+      }
+      if(/^\/v1\/agenda\/(list|create|update|status|delete)$/.test(u.pathname))
+        return api(req,/^Bearer (.+)$/.exec(req.headers.get('Authorization'))?.[1],env);
+      const provider=new OAuthProvider({
+        apiRoute:'/mcp',apiHandler:{fetch:(req,env,ctx)=>api(req,ctx.props?.secret,env)},defaultHandler:auth,
+        authorizeEndpoint:'/authorize',tokenEndpoint:'/token',clientRegistrationEndpoint:'/register',
+        allowPlainPKCE:false,scopesSupported:['agenda','offline_access'],
+        resourceMetadata:{resource:u.origin+'/mcp',authorization_servers:[u.origin]}
+      });
+      return await provider.fetch(req,env,ctx);
+    }catch{return denied();}
+  },
+  async scheduled(_event,env,ctx){
+    ctx.waitUntil(runPushScheduler(env));
+  },
+};
