@@ -6,6 +6,7 @@ import { extname } from 'node:path';
 import { test } from 'node:test';
 import { chromium } from 'playwright';
 import { formatPushMessage } from '../agenda/cloud/push-time.mjs';
+import { DANGER_TITLE_RE } from '../agenda/cloud/domain.mjs';
 
 const authKey = 'babyrecord.cloudAgenda.auth';
 const pushKey = 'babyrecord.cloudAgenda.push';
@@ -19,7 +20,7 @@ const timeout = 45000;
 const start = '开启锁屏提醒';
 
 async function phone(t, { role = 'editor', legacy = false, capability = true, flag = true,
-  permission = 'default', standalone = true, old = false } = {}) {
+  permission = 'default', standalone = true, old = false, previousSW = false } = {}) {
   const requests = [], errors = [], effects = [];
   const state = { pushEnabled: true, state: 'disabled', enabled: false, prefRev: 0, generation: null, vapidPublicKey: key };
   const env = { capability, old, conflict: false, reject: false };
@@ -69,6 +70,9 @@ async function phone(t, { role = 'editor', legacy = false, capability = true, fl
       let data = env.old && process.env.CHECK_OLD_PUSH === '1'
         ? execFileSync('git', ['show', 'a5a3927d:site/' + file], { timeout: 5000 })
         : await readFile(new URL('../site/' + file, import.meta.url));
+      if (previousSW && file === 'sw.js') {
+        data = execFileSync('git', ['show', '674cecba03a19c6a4c2391c732af293935cbd156:site/sw.js'], { timeout: 5000 });
+      }
       if (file === 'config.js') data = 'window.BABY_CONFIG=' + JSON.stringify({
         appVersion: env.old ? '1.22.0' : '1.23.0', cloudAgendaEnabled: true, cloudAgendaApi: new URL(base).origin, cloudPushEnabled: flag,
       });
@@ -480,14 +484,73 @@ test('P2-3 普通通知混入验证字段、URL、令牌或控制字符一律回
     const { shown } = await deliver(sw, { ...normal, ...extra }, false);
     assert.deepEqual([shown.title, shown.body, shown.data, shown.tag], ['家有朝朝', '你有一条提醒，点开查看', undefined, undefined]);
   }
-  const long = await deliver(sw, { ...normal, title: '长'.repeat(100), body: '文'.repeat(200) }, false);
-  assert.equal(long.shown.title.length, 40);
-  assert.equal(long.shown.body.length, 100);
+  const limit = await deliver(sw, { ...normal, title: '📦'.repeat(40), body: '📦'.repeat(100) }, false);
+  assert.equal(limit.shown.title, '📦'.repeat(40));
+  assert.equal(limit.shown.body, '📦'.repeat(100));
+  assert.equal(limit.shown.tag, normal.tag);
+  for (const extra of [{ title: '长'.repeat(41) }, { body: '文'.repeat(101) }, { title: false }, { body: {} },
+    { title: '取\u0000件' }, { body: '取\u200b件' }, { body: '取\u2028件' }, { tag: null }, { tag: [normal.tag] },
+    { tag: 'ca-short' }, { tag: normal.tag + 'a' }, { tag: normal.tag.slice(0, -1) + '/' }]) {
+    const { shown } = await deliver(sw, { ...normal, ...extra }, false);
+    assert.deepEqual([shown.title, shown.body], ['家有朝朝', '你有一条提醒，点开查看']);
+    assert.ok(!Object.hasOwn(shown, 'tag') && !Object.hasOwn(shown, 'data'));
+  }
   const fixed = await deliver(sw, { ...verify, title: '外来标题', body: '外来正文' }, false);
   assert.deepEqual([fixed.shown.title, fixed.shown.body], ['确认开启锁屏提醒', '点此完成开启']);
   const invalid = await deliver(sw, { ...verify, generation: undefined }, false);
   assert.equal(invalid.shown.data, undefined);
   assert.equal(invalid.shown.body, '你有一条提醒，点开查看');
+});
+
+test('阶段 5 双端一致性矩阵，直接输入、旧版正文和醒目标题逐一核对', { timeout }, async t => {
+  const { sw } = await phone(t);
+  assert.equal(await sw.evaluate(() => DANGER_TITLE_RE.toString()), DANGER_TITLE_RE.toString());
+  const safe = ['取快递', '预约：下午取包裹', 'contact', '联系contact取件', '2027-01-01 17:21',
+    '9:00', 'Book 9:00', 'Meet 8:30', '取快递。回家', 'Cafe\u0301 9:00', 'Café',
+    'Meeting 15:00', '买苹果/香蕉', '📦整理书架'];
+  const unsafe = ['验血', '血 糖', '抽血', '化验', '做CT检查', 'ＣＴ scan', 'Book MRI', 'Ｍ Ｒ Ｉ',
+    'A'.repeat(24) + '\u0301', '验\u0301血', '验\u0301 血', 'MRI\u0301', 'Book MRÍ', 'g\u0301 en_x',
+    'a。co/1', 'a．co/1', 'a｡co/1', '例子.cn/x', '例子.中国/取件', 'cafe\u0301.fr/x', 'café.fr/x',
+    'sms:9:00', 'http:9:00', 'sms:5550100', 'facetime:5550100', 'http://a',
+    '预约Ｂ超', '维生素Ｋ１', '疫 苗', '洗澡', '门诊', 'gen_x', 'ＧＥＮ＿１', 'g e n _x',
+    'cdev1_x', 'cag1_x', 'brs1_x', 'agenda1_x', 'abcdefghijklmnopqrstuvwx', 'abcd+efgh/ijklmnopqrstu=',
+    'example.org', 'example.org/pickup?code=1234', 'ｅｘａｍｐｌｅ．ｏｒｇ', 'example . org/path',
+    'http:go', 'https:go', 'mailto:a', 'sms:1', 'tel:1', 'geo:0,0', 'facetime:1', 'javascript:go',
+    'data:text', 'custom+app.v2-test:open', 's m s:1', '_tel:1', '验\u200b血', '验\ufe0f血', 'g\u034fen_x',
+    '取\u061c件', '取\u202e件', '取\u2069件'];
+  for (const title of [...safe, ...unsafe]) {
+    const allowed = safe.includes(title);
+    // 直接向 SW 投递，避免仅验证发送端已经回退的文案。
+    for (const field of ['title', 'body']) {
+      const { shown } = await deliver(sw, { ...normal, [field]: title }, false);
+      assert.equal(shown.tag, allowed ? normal.tag : undefined, title);
+      if (allowed) assert.equal(shown[field], title);
+      else assert.deepEqual([shown.title, shown.body], ['家有朝朝', '你有一条提醒，点开查看'], title);
+    }
+    for (const headlineTitle of [false, true]) {
+      const message = formatPushMessage({ title, date: '2027-01-01', time: '17:21' }, { headlineTitle });
+      const expected = !allowed ? ['家有朝朝', '北京时间 17:21 日程提醒（点开查看）']
+        : headlineTitle ? ['⏰ ' + title, '2027-01-01 17:21（北京时间）'] : ['家有朝朝', title + ' · 2027-01-01 17:21'];
+      assert.deepEqual([message.title, message.body], expected, title);
+      const { shown } = await deliver(sw, { ...normal, ...message }, false);
+      assert.deepEqual([shown.title, shown.body, shown.tag], [...expected, normal.tag], title);
+    }
+  }
+});
+
+test('阶段 5 新旧载荷兼容，完整历史可复验 v1.23.0 原版 SW', { timeout }, async t => {
+  const { sw } = await phone(t);
+  const old = await deliver(sw, normal, false);
+  assert.deepEqual([old.shown.title, old.shown.body, old.shown.tag], [normal.title, normal.body, normal.tag]);
+  // 浅克隆使用新版 SW 校验兼容字段，另可按升级用例的开关加载真实旧版。
+  const receiver = process.env.CHECK_OLD_PUSH === '1' ? (await phone(t, { previousSW: true })).sw : sw;
+  for (const time of ['17:21', '']) {
+    for (const title of ['取快递', '📦'.repeat(45), '验血']) {
+      const message = formatPushMessage({ title, date: '2027-01-01', time }, { headlineTitle: true });
+      const { shown } = await deliver(receiver, { ...normal, ...message }, false);
+      assert.deepEqual([shown.title, shown.body, shown.tag], [message.title, message.body, normal.tag]);
+    }
+  }
 });
 
 test('v1.22.0 → v1.23.0 更新后离线重启仅用新版缓存', { timeout }, async t => {

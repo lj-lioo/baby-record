@@ -82,17 +82,42 @@ const isChallenge = value => typeof value === 'string' && /^[\w-]{43}$/.test(val
 const isGeneration = value => typeof value === 'string' && /^gen_[\w-]{22}$/.test(value);
 const reminderFields = new Set(['type', 'title', 'body', 'tag', 'url']);
 const verifyFields = new Set(['type', 'title', 'body', 'confirmToken', 'generation']);
-// 与发送端 push-time.mjs 一致，识别协议时保留时间前的空格。
-const URI_SCHEME_RE = /\b[a-z][a-z0-9+.-]*\s*:/i;
-function validText(value) {
-  if (typeof value !== 'string' || !value.trim() || value.length > 1024) return false;
+// SW 自包含。危险类别与 cloud-agenda-rules.js 同步，其他规则与 push-time.mjs 同步。
+const DANGER_TITLE_RE =
+  /药|疫苗|接种|打针|预防针|体检|儿保|医疗|医院|门诊|就医|就诊|急诊|挂号|看医生|复查|维生素|维他命|益生菌|鱼肝油|钙片|补钙|补铁|补锌|洗澡|沐浴|擦脸|洗脸|服用|口服|注射|滴剂|滴眼|维[dk]|ad|d3|k[1一]/u;
+const URI_SCHEME_RE = /[a-z][a-z0-9+.-]*\s*:/i;
+const LONG_TOKEN_RE = /[a-z0-9_+/=-]{24,}/i;
+const URL_OR_TOKEN_RE = /\/\/|www\.|(?:cdev1|cag1|brs1|agenda1|gen)_/i;
+// 国际化标签可接常规顶级域。非 ASCII 顶级域要求路径等线索，避免误判「取快递。回家」。
+const DOMAIN_RE = /[\p{L}\p{M}\p{N}-]{1,63}\.(?:[a-z]{2,}\b|xn--[a-z0-9-]+|[\p{L}\p{M}]{1,63}(?=(?::\d+)?[/?#]))/iu;
+const EXTRA_SENSITIVE_PUSH_RE =
+  /抽血|验血|血糖|化验|血常规|尿检|便检|b超|彩超|(?<![a-z])(?:c\s*t|m\s*r\s*i)(?![a-z])|核磁|x光|发烧|发热|咳嗽|腹泻|过敏|皮疹|湿疹|黄疸|诊断|处方|病历|挂水|输液|雾化|换药|拆线|手术|住院|复诊|随访|药膏|眼药|退烧|退热|布洛芬|对乙酰氨基酚/iu;
+
+/** @param {string} value */
+function unsafePushText(value) {
+  // 重音合成可能缩短原始令牌。只在检测副本去组合标记，不改展示文本。
+  if (LONG_TOKEN_RE.test(value)) return true;
   const normalized = value.normalize('NFKC');
-  const cleaned = normalized.replace(/[\p{Cc}\p{Cf}]/gu, '');
-  // 发送端已清洗。仍带控制或格式字符（含所有双向控制符）的载荷直接兜底。
-  if (cleaned !== normalized || /[<>\u2028\u2029]/.test(cleaned) || URI_SCHEME_RE.test(cleaned)) return false;
-  const compact = cleaned.replace(/\s/g, '');
-  return !/(?:\/\/|www\.|(?:https?|mailto|javascript|data|tel|file):|[a-z0-9-]+\.[a-z]{2,}\b)/i.test(compact) &&
-    !/(?:cdev1|cag1|brs1|agenda1|gen)_|[a-z0-9_+/=-]{24,}/i.test(compact);
+  const unmarked = value.normalize('NFKD').replace(/\p{M}+/gu, '');
+  return unsafePushVariant(normalized) || (unmarked !== normalized && unsafePushVariant(unmarked));
+}
+
+/** @param {string} value */
+function unsafePushVariant(value) {
+  const spaced = value.toLowerCase().replace(/[。．｡]/g, '.')
+    .replace(/[\p{Cc}\p{Cf}\p{Default_Ignorable_Code_Point}]/gu, ' ');
+  const compact = spaced.replace(/\s/g, '');
+  // 只保留独立时间前的空格，避免拼出 Book9:00。原有协议如 sms:9:00 仍拦截。
+  const schemeText = spaced.replace(/\s(?!(?:[01]?\d|2[0-3]):[0-5]\d\b)/g, '');
+  return !compact || /[<>\p{Cs}]/u.test(spaced) || URI_SCHEME_RE.test(spaced) || URI_SCHEME_RE.test(schemeText) ||
+    [spaced, compact].some(text => LONG_TOKEN_RE.test(text) || URL_OR_TOKEN_RE.test(text) || DOMAIN_RE.test(text) ||
+      DANGER_TITLE_RE.test(text) || EXTRA_SENSITIVE_PUSH_RE.test(text));
+}
+
+function validText(value, limit) {
+  // 发送端已清洗，残余控制或格式字符（含所有双向控制符）、超长字段直接兜底。
+  return typeof value === 'string' && value.length <= limit * 2 && value.trim() !== '' &&
+    [...value].length <= limit && !/[\p{Cc}\p{Cf}\u2028\u2029]/u.test(value) && !unsafePushText(value);
 }
 
 // 与发送器的两种格式对齐。显示不依赖网络、存储或页面是否打开。
@@ -105,12 +130,12 @@ self.addEventListener('push', (e) => {
   };
   try {
     const p = e.data?.json();
-    if (validText(p?.title) && validText(p.body)) {
+    if (validText(p?.title, 40) && validText(p.body, 100)) {
       if (p.type === 'cloud_agenda_reminder' && Object.keys(p).every(k => reminderFields.has(k))
           && typeof p.tag === 'string' && /^ca-[\w-]{22}$/.test(p.tag)
           && (p.url === undefined || p.url === './')) {
-        title = [...p.title.trim()].slice(0, 40).join('');
-        options.body = [...p.body.trim()].slice(0, 100).join('');
+        title = p.title.trim();
+        options.body = p.body.trim();
         options.tag = p.tag;
       } else if (p.type === 'cloud_agenda_push_verify' && Object.keys(p).every(k => verifyFields.has(k))
           && isChallenge(p.confirmToken) && isGeneration(p.generation)) {

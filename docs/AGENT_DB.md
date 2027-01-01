@@ -18,6 +18,17 @@
 - **已知缺陷**：阶段 0 的 15 项已知缺陷已全部迁入默认 `npm test`（all）的必过安全基线脚本，单独运行 `npm run test:defects` 当前报告 0 项剩余（退出 0）。后续若新增缺陷复现项，按 JSON 给出来源、当前缺陷、安全目标、复现命令和证据；修复后反转断言迁入必过回归并同步维护白名单。
 
 ## 变更日志（新在前）
+### 2027-01-01 · 阶段 5 PR-1（锁屏醒目标题默认关闭，双端过滤对齐）
+- **首轮盲审 BLOCK 后修复两项 P1、一项 P2，待二轮独立复审。** `agenda/cloud/push-time.mjs` 和 `site/sw.js` 先查原串长令牌，防止重音合成缩短连续字符。NFKC 和 NFKD 去组合标记两个检测副本都检查保留空白与去分隔符形式，点号统一后识别国际化标签，非 ASCII 顶级域需路径、查询或片段线索，保留「取快递。回家」和合法重音原文。协议检测保留一位或两位小时之前的空白，放行 Book 9:00、Meet 8:30，仍拦截 sms:9:00 和 http:9:00。已有日程规则会将 Book 1:00 去空格后命中 K1，创建时即拒绝，本次不放宽医疗规则。
+- `test/cloud-push-time.test.mjs` 和 `test/cloud-push-ui.mjs` 补两档及 Chromium SW 直投标题、正文回归。按「阶段」筛选修前 3 项失败（4.22 秒），修后 5/5（5.15 秒），各限 90 秒。另用 Node VM 对比两档及 SW，Meet 各时刻与 sms/http 协议 6120 组、国际化域名路径等 400 组、组合标记 448 组均通过。仅本地合成数据，未提交或上线。
+- 盲审修复后限时复跑（耗时／上限，秒）。下列四组推送单测 58/58（1.15／90），推送 UI 15/15（98.00／180），旧提醒隔离 5/5（13.49／90），护栏通过（5.92／90），缺陷套件剩余 0 项（0.81／90），`git diff --check` 通过（0.06／30）。首次 `npm run verify` 44/45（340.76／600），主屏幕指引用例第三次加载本地设置页时 `page.goto` 超过 7 秒，未进入该次推送断言。未改代码或超时，按「主屏幕指引」单跑通过（8.89／90）。同一工作树第二次 `npm run verify` 45/45 通过（222.11／600），含主屏幕指引、双端矩阵和升级离线重开。
+- 基于 `674cecba`（v1.23.0）。`agenda/wrangler.toml` 新增 `CLOUD_PUSH_TITLE_HEADLINE = "false"`，`agenda/cloud/push-scheduler.mjs` 仅在值为字符串 `true` 时开启普通提醒首行。未改其他开关、Cron、数据库、触发时刻及验证通知。`agenda/cloud/push-time.mjs` 默认保留「家有朝朝」和「事项 · 日期 时间」，开启后首行「⏰ 事项」连省略号最多 40 码点，正文为原约日期、时刻或全天及「（北京时间）」。提前提醒、待处理、原约标签仅供纯函数传参，未增加调度。
+- 旧发送端漏过裸域名和短 `gen_`，旧 SW 单独放行「验血」。发送端与自包含的 `site/sw.js` 按 NFKC 保留词边界并检查去空白、零宽的变体，拦截协议、域名、长串、令牌、危险类别及医疗词。保留时间前空格，避免把 Meeting 15:00 拼成协议。发送端先查完整标题，再截断并复查词边界。双向控制符整条回退，其他控制符发送前清洗。定时回退只保留安全北京时间。SW 遇到残余控制符、非法 tag、异常类型或标题超 40、正文超 100 码点，固定兜底且不传 tag。验证与点击路径保持隔离。无需改缓存名及版本，护栏要求唯一空 REVISION，Pages 发布流程以 site 树哈希填充。
+- Windows Node 24 本地合成验证，耗时／上限均为秒。推送时间、调度、订阅和 Web Push 四组 `node --test` 57/57（1.18／90）。扩展 `test/cloud-push-time.test.mjs`、`test/cloud-push-scheduler.test.mjs` 和 `test/web-push-crypto.test.mjs`，核对开关、截断前后、1 KiB 上限和两种开关下解密后的固定验证载荷。`node test/cloud-push-ui.mjs` 15/15（56.04／180），沿用现有白名单，真实 Chromium SW 对同一批样例分别检查原始字段与两种格式。`node test/legacy-push-isolation-ui.mjs` 5/5（5.09／90）。另用 Node VM 遍历 235 个 Cc/Cf 字符，含 12 个双向控制符，均通过。
+- 旧树复查用 `CHECK_OLD_PUSH=1`，Windows 外层命令将组合模式里的竖线当管道，拆成两次 `node --test --test-name-pattern=...` 跑 `test/cloud-push-ui.mjs`。新旧载荷兼容 1/1（5.49／90，真实 674cecba SW 收新载荷）、v1.22.0 升级及离线重开 1/1（8.38／90）。另临时加载 674cecba 发送器向新 SW 投递 10 组合成文案，旧版漏过的域名和短令牌均被兜底。
+- `npm run check:guard` 通过（4.94／90，78 文件、71 项预缓存、版本一致、零静态环）。`npm run verify` 45/45 个脚本通过（242.79／600，含护栏），`npm run test:defects` 剩余 0 项（1.36／90），`git diff --check` 通过（0.08／30）。
+- 仅工作树，待独立盲审。未提交、推送、部署或改线上配置，未跑 Actions、Apple 实际投递或真机锁屏验收。
+
 ### 2027-01-01 · v1.23.0 锁屏提醒生产开关（基于 PR #46）
 - `agenda/wrangler.toml` 开启登记与发送，固定匹配的公开 VAPID 公钥、`vapid-1` 与 `kek-1`，每分钟调度。仅向 Worker 写入三项推送 Secret，保留管理员 Secret，未迁移数据库。上线前只查日程库结构，确认推送两表和 `events.push_at` 已存在。备份复核时发现 Windows 权限枚举缺少 ReadWrite，改为组合 Read、Write 和 Synchronize，确认无继承且仅当前用户获准后才写入。
 - `site/config.js` 打开入口，仍须同步返回能力、用户主动开通及设备确认。保留 1.23.0，Pages 发布时以 site 树哈希更新 SW 缓存。`test/cloud-push-subscriptions.test.mjs` 同步实配断言并检查三项 Secret 不得写入配置，关闭态行为用例保留。

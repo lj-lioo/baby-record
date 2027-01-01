@@ -206,6 +206,61 @@ test('push-time: 空列表、非活跃、软删、非法/未知提醒与 reminde
   );
 });
 
+test('阶段 5 默认沿用旧格式，仅显式开启时首行显示事项，阶段标签只取固定值', () => {
+  const event = { title: '取快递', date: '2027-01-01', time: '17:21' };
+  const legacy = { title: '家有朝朝', body: '取快递 · 2027-01-01 17:21' };
+  assert.deepEqual(formatPushMessage(event), legacy);
+  assert.deepEqual(formatPushMessage(event, { headlineTitle: false, stageKind: 'advance' }), legacy);
+  assert.deepEqual(formatPushMessage(event, { headlineTitle: 'true' }), legacy);
+  for (const [stageKind, prefix] of [[undefined, ''], ['normal', ''], ['advance', '提前提醒 · '],
+    ['followup', '待处理 · '], ['snooze', '原约 '], ['gen_private', '']]) {
+    for (const time of [event.time, '']) {
+      assert.deepEqual(formatPushMessage({ ...event, time }, { headlineTitle: true, stageKind }), {
+        title: '⏰ 取快递', body: prefix + '2027-01-01 ' + (time || '全天') + '（北京时间）',
+      });
+    }
+  }
+  for (const title of ['预约：下午取包裹', 'contact', 'Meeting 15:00', '2027-01-01 17:21', '📦中'.repeat(19)]) {
+    assert.equal(formatPushMessage({ ...event, title }, { headlineTitle: true }).title, '⏰ ' + title);
+  }
+  const long = formatPushMessage({ ...event, title: '📦中'.repeat(20) }, { headlineTitle: true });
+  assert.equal(long.title, '⏰ ' + '📦中'.repeat(18) + '📦…');
+  assert.equal([...long.title].length, 40);
+  assert.equal(formatPushMessage({ ...event, title: '取\u0000快\u200b递' }, { headlineTitle: true }).title, '⏰ 取快递');
+  for (const invalid of [{ date: '2027-02-29' }, { time: '24:59' }, { category: 'care' }]) {
+    assert.deepEqual(formatPushMessage({ ...event, ...invalid }, { headlineTitle: true }),
+      { title: '家有朝朝', body: '你有一条日程提醒，点开查看' });
+  }
+});
+
+test('阶段 5 两种版式均保留一位小时、中文句号和合法重音原文', () => {
+  for (const title of ['9:00', 'Book 9:00', 'Meet 8:30', '取快递。回家', 'Cafe\u0301 9:00', 'Café']) {
+    const event = { title, date: '2027-01-01', time: '17:21' };
+    assert.deepEqual(formatPushMessage(event, { headlineTitle: false }),
+      { title: '家有朝朝', body: title + ' · 2027-01-01 17:21' });
+    assert.deepEqual(formatPushMessage(event, { headlineTitle: true }),
+      { title: '⏰ ' + title, body: '2027-01-01 17:21（北京时间）' });
+  }
+});
+
+test('阶段 5 两种版式均先检查完整原串，截断范围外的危险内容也回退', () => {
+  const unsafe = ['gen_x', 'ｇｅｎ＿ｘ', 'example.org', 'example.org/pickup?code=1234', '验血',
+    'A'.repeat(24) + '\u0301', '验\u0301血', '验\u0301 血', 'MRI\u0301', 'Book MRÍ', 'g\u0301 en_x',
+    'a。co/1', 'a．co/1', 'a｡co/1', '例子.cn/x', '例子.中国/取件', 'cafe\u0301.fr/x', 'café.fr/x',
+    'sms:9:00', 'http:9:00', 'sms:5550100', 'geo:0,0', 'facetime:5550100', 'http://a', 'mailto:a',
+    '血 糖', '抽血', '化验', 'Ｂｏｏｋ　ＭＲＩ', 'Book\u200bMRI', 'ＣＴ检查', 'sms:123', 's m s:123',
+    'custom+app.v2:open', 'javascript:go', '取\u2068件', '密钥 abcd+efgh/ijklmnopqrstu='];
+  for (const headlineTitle of [false, true]) {
+    for (const title of [null, 123, '  ', '\u200b', ...unsafe, ...unsafe.map(s => '取'.repeat(65) + s)]) {
+      for (const time of ['17:21', '']) {
+        assert.deepEqual(formatPushMessage({ title, date: '2027-01-01', time }, { headlineTitle, stageKind: 'advance' }),
+          { title: '家有朝朝', body: time ? '北京时间 17:21 日程提醒（点开查看）' : '你有一条日程提醒，点开查看' },
+          JSON.stringify({ title, headlineTitle, time }));
+      }
+    }
+  }
+});
+
 test('P2-3 锁屏标题拒绝 URI、双向控制与不可见分隔令牌，保留中文冒号和时间', () => {
   const unsafe = [
     'sms:5550100', 'geo:0,0', 'facetime:5550100', 'ｓｍｓ：5550100', 'custom+app.v2-test:open',

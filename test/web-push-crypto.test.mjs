@@ -514,10 +514,15 @@ test('Retry-After 只接受非负秒数和严格 HTTP 日期，超大秒数饱�
   }
 });
 
-test('createVerificationSender 门控与无日程内容确认载荷', async () => {
+test('createVerificationSender 门控与无日程内容确认载荷', () => checkVerification({}));
+test('醒目标题开启后，解密确认载荷仍只有原固定文案、挑战与代次', () =>
+  checkVerification({ CLOUD_PUSH_TITLE_HEADLINE: 'true' }));
+
+async function checkVerification(options) {
   const vapidKeys = await makeVapidJwkPair();
   const { uaKeyPair, auth, subscription } = await makeReceiverSub();
   const baseEnv = {
+    ...options,
     CLOUD_AGENDA_ENABLED: 'true',
     CLOUD_PUSH_ENABLED: 'true',
     CLOUD_PUSH_SEND: 'true',
@@ -558,4 +563,4 @@ test('createVerificationSender 门控与无日程内容确认载荷', async () =
     confirmToken: 'chal_one_time_secret',
     generation: 'gen_1',
   });
-});
+}
