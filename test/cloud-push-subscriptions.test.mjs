@@ -163,10 +163,10 @@ test('0001 → 0002 → 0003 迁移、精简列校验、CHECK 约束与 5 条稀
   assert.match(plan("SELECT event_id FROM push_deliveries WHERE state IN ('sent','failed','skipped') AND updated_at < 100"), /ix_gc/);
 
   const toml = readFileSync(new URL('../agenda/wrangler.toml', import.meta.url), 'utf8');
-  assert.match(toml, /^CLOUD_PUSH_ENABLED\s*=\s*"false"/m);
-  assert.doesNotMatch(toml, /^\[triggers\]/m);
-  assert.doesNotMatch(toml, /^crons\s*=/m);
-  assert.doesNotMatch(toml, /^PUSH_SUBSCRIPTION_KEK\s*=/m);
+  assert.match(toml, /^CLOUD_PUSH_ENABLED\s*=\s*"true"/m);
+  assert.match(toml, /^CLOUD_PUSH_SEND\s*=\s*"true"/m);
+  assert.match(toml, /^\[triggers\]\s+crons\s*=\s*\["\* \* \* \* \*"\]/m);
+  assert.doesNotMatch(toml, /^\s*(?:PUSH_SUBSCRIPTION_KEK|PUSH_VAPID_PRIVATE_JWK|PUSH_VAPID_SUBJECT)\s*=/m);
 });
 
 test('P1-4 & P2-1：KEK AES-256-GCM、D1 BLOB number[] 兼容、AAD 篡改拒绝与真实 P-256 公钥校验', async () => {

@@ -9,18 +9,22 @@ routes = [ { pattern = "agenda.jiayouzhaozhao.cn", custom_domain = true } ]
 
 [vars]
 CLOUD_AGENDA_ENABLED = "true"
-CLOUD_PUSH_ENABLED = "false"
-CLOUD_PUSH_SEND = "false"
+CLOUD_PUSH_ENABLED = "true"
+CLOUD_PUSH_SEND = "true"
+PUSH_VAPID_PUBLIC_KEY = "BJoahfQ0ojeyW2LVlV36MyKXY8x9aY53_fPTPMpuLyq-1IDlTyrOMbcT4bU0gB_E0uJEtOoDAkVad4in4FHQH28"
+PUSH_VAPID_ID = "vapid-1"
+PUSH_KEY_ID = "kek-1"
 ALLOWED_ORIGINS = "https://lj-lioo.github.io,http://localhost:8080,http://127.0.0.1:8080"
 
 # 管理员密钥仅存 Cloudflare Worker Secret，不能放入 [vars]。
 # wrangler secret put CLOUD_AGENDA_ADMIN_SECRET
-# 未来获批启用推送定时发送时，再配置以下 Secrets 并取消下方 [triggers] 注释：
+# 推送私钥、订阅加密密钥与联系地址仅存 Worker Secrets。
 # wrangler secret put PUSH_SUBSCRIPTION_KEK
 # wrangler secret put PUSH_VAPID_PRIVATE_JWK
 # wrangler secret put PUSH_VAPID_SUBJECT
-# [triggers]
-# crons = ["* * * * *"]
+
+[triggers]
+crons = ["* * * * *"]
 
 [[kv_namespaces]]
 binding = "OAUTH_KV"
