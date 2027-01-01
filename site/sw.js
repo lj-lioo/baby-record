@@ -54,6 +54,14 @@ function b64urlDecodeUtf8(s) {
 
 self.addEventListener('fetch', (e) => {
   const url = new URL(e.request.url);
+  // 仅拦截仍受本 SW 控制的过期页面访问原公开临时隧道。不能按 /api/sync 等通用路径跨站拦截。
+  if (url.origin === 'https://dod-reno-routers-button.trycloudflare.com' &&
+      /^\/api\/(health|vapid-public-key|subscribe|unsubscribe|sync|test)$/.test(url.pathname)) {
+    e.respondWith(new Response(JSON.stringify({ ok: false, error: 'legacy_push_disabled' }), {
+      status: 410, headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' },
+    }));
+    return;
+  }
   if (url.origin !== location.origin || e.request.method !== 'GET') return;
   // /ics/xxx.ics?d=<base64url>：返回 text/calendar，iOS Safari 会弹出“添加到日历”
   if (url.pathname.includes('/ics/') && url.pathname.endsWith('.ics') && url.searchParams.get('d')) {
@@ -70,42 +78,32 @@ self.addEventListener('fetch', (e) => {
   e.respondWith(caches.match(cacheKey, { cacheName: CACHE }).then((hit) => hit || fetch(e.request)));
 });
 
-// ===== Web Push =====
+// 新版未开通，连旧通知也只显示固定文案。立即展示，不解析载荷或触发本机闹钟。
 self.addEventListener('push', (e) => {
-  let d = {};
-  try { d = e.data ? e.data.json() : {}; } catch (err) { d = { title: '宝宝提醒', body: e.data ? e.data.text() : '' }; }
-  const title = d.title || '宝宝提醒';
-  const opts = {
-    body: d.body || '',
-    tag: d.id || undefined,
-    renotify: true,
-    requireInteraction: true,
+  e.waitUntil(self.registration.showNotification('家有朝朝', {
+    body: '你有一条提醒，点开查看',
     icon: './icons/icon-192.png',
     badge: './icons/badge-72.png',
-    data: { url: d.url || './', rid: d.id, eventId: d.eventId },
-    timestamp: d.fireAt || Date.now(),
-  };
-  e.waitUntil((async () => {
-    await self.registration.showNotification(title, opts);
-    // App 正在前台时，同时弹出全屏提醒页
-    const list = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
-    for (const c of list) c.postMessage({ type: 'alarm', rid: d.id, eventId: d.eventId });
-  })());
+  }));
 });
 
 self.addEventListener('notificationclick', (e) => {
   e.notification.close();
-  const data = e.notification.data || {};
-  const target = new URL(data.url || './', self.registration.scope).href;
   e.waitUntil((async () => {
+    const home = new URL('./', scope).href;
+    const index = new URL('index.html', scope).href;
     const list = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
     for (const c of list) {
-      if (c.url.startsWith(self.registration.scope)) {
-        try { await c.focus(); } catch (err) { /* ignore */ }
-        c.postMessage({ type: 'open-url', url: target });
+      // 同源其他应用、回执页均不接收通知。传递的消息不包含任何导航目标。
+      const page = new URL(c.url);
+      page.search = page.hash = '';
+      if (page.href !== home && page.href !== index) continue;
+      try {
+        await c.focus();
+        c.postMessage({ type: 'notification-focus' });
         return;
-      }
+      } catch { /* 窗口可能已关闭，继续查找 */ }
     }
-    await self.clients.openWindow(target);
+    await self.clients.openWindow(home);
   })());
 });

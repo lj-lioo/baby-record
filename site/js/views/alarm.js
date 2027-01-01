@@ -6,7 +6,6 @@ import { allReminderInstances, eventWhenText, whyText, eventStart } from '../rem
 import { pad, fmtDateTime } from '../dates.js';
 import { esc, toast, trySave } from '../ui.js';
 import { startAlarmSound, stopAlarmSound, unlockAudio } from '../sound.js';
-import { syncReminders } from '../push.js';
 
 let current = null, clockTimer = null;
 // 「知道了」写入失败也允许止铃，避免本页轮询立即重开；重载后仍以持久化结果为准。
@@ -80,7 +79,6 @@ export function showAlarm({ rid, eventId, fireAt, label, ev: evOverride }) {
     }
     const snooze = { id: `snz-${uid()}`, eventId, fireAt: Date.now() + 10 * 60000, label: '稍后提醒（10分钟）' };
     if (!trySave(() => store.markFired(rid, snooze))) return;
-    syncReminders(true);
     closeAlarm();
     toast('好的，10分钟后再提醒你 ⏰');
   };

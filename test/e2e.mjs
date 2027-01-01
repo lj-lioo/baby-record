@@ -1,4 +1,4 @@
-// 端到端测试：iPhone 尺寸；增删改查、提醒卡片、导出导入、ICS、推送（真实 FCM 推送经 Google Chrome）
+// 端到端测试：iPhone 尺寸；增删改查、提醒卡片、导出导入、ICS、旧提醒通道停用
 import { chromium } from 'playwright';
 import fs from 'fs';
 const BASE = process.env.BASE || 'http://localhost:8080/';
@@ -12,7 +12,6 @@ const ctx = await chromium.launchPersistentContext('/tmp/pw-profile', { executab
   userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.5 Mobile/15E148 Safari/604.1',
   acceptDownloads: true,
 });
-await ctx.grantPermissions(['notifications'], { origin: new URL(BASE).origin });
 const page = ctx.pages()[0] || await ctx.newPage();
 const errors = [];
 page.on('pageerror', (e) => errors.push(e.message));
@@ -156,74 +155,9 @@ await page.locator('#sheet [data-a=yes]').click(); await page.waitForTimeout(300
 const afterImport = await page.evaluate(() => JSON.parse(localStorage.getItem('babyrecord.v1')).events.length);
 ok('清空后导入恢复数据', afterReset === 0 && afterImport === 2, `reset=${afterReset} import=${afterImport}`);
 
-// 7) 推送（真实推送服务）
-let pushOk = false;
-await page.click('#btnEnable');
-await page.waitForTimeout(6000);
-const status = await page.locator('#pushStatus').innerText();
-console.log(status.replace(/\n/g, ' | '));
-const subscribed = await page.evaluate(async () => !!(await (await navigator.serviceWorker.ready).pushManager.getSubscription()));
-ok('推送订阅成功（pushManager.subscribe + 服务端登记）', subscribed, status.replace(/\n/g, ' | '));
-if (subscribed) {
-  const endpoint = await page.evaluate(async () => (await (await navigator.serviceWorker.ready).pushManager.getSubscription()).endpoint);
-  console.log('endpoint host', new URL(endpoint).host);
-  const res = await page.evaluate(async () => { const { sendTestPush } = await import('./js/push.js'); try { return await sendTestPush(0); } catch (e) { return { err: e.message }; } });
-  console.log('test push result', JSON.stringify(res));
-  await page.waitForTimeout(5000);
-  const notes = await page.evaluate(async () => (await (await navigator.serviceWorker.ready).getNotifications()).map((n) => ({ title: n.title, body: n.body })));
-  console.log('notifications', JSON.stringify(notes));
-  pushOk = notes.some((n) => n.title.startsWith('宝宝提醒：'));
-  ok('立即测试推送：服务端发送并在 SW 中显示通知', res.ok && pushOk, notes[0]?.title || '');
-
-  // 定时提醒：1 分钟后
-  const t = new Date(Date.now() + 70 * 1000);
-  const hm = `${String(t.getHours()).padStart(2, '0')}:${String(t.getMinutes()).padStart(2, '0')}`;
-  await page.goto(BASE); await page.waitForTimeout(500);
-  await addItem({ title: '喂维生素D', cat: 'other', date: ymd(t), customAbs: `${ymd(t)}T${hm}`, note: '一滴就够' });
-  await page.evaluate(async () => { const { syncReminders } = await import('./js/push.js'); await syncReminders(true); });
-  await page.waitForTimeout(800);
-  const db1 = JSON.parse(fs.readFileSync('/workspace/baby-app/server/data/db.json', 'utf8'));
-  const pend = Object.values(db1.devices).flatMap((d) => d.reminders).filter((r) => !r.sentAt);
-  ok('提醒计划已同步到推送服务', pend.some((r) => r.ev && r.ev.title === '喂维生素D'), `pending=${pend.length}`);
-  await page.evaluate(async () => { for (const n of await (await navigator.serviceWorker.ready).getNotifications()) n.close(); });
-  const fireAt = new Date(`${ymd(t)}T${hm}:00+08:00`).getTime();
-  const waitMs = Math.max(0, fireAt - Date.now()) + 25000;
-  console.log('waiting', Math.round(waitMs / 1000), 's for scheduled push…');
-  await page.waitForSelector('#alarm:not([hidden])', { timeout: waitMs + 20000 });
-  let notes2 = [];
-  for (let i = 0; i < 40 && !notes2.length; i++) {
-    await page.waitForTimeout(1000);
-    notes2 = await page.evaluate(async () => (await (await navigator.serviceWorker.ready).getNotifications()).map((n) => ({ title: n.title, body: n.body })));
-  }
-  console.log('notifications2', JSON.stringify(notes2));
-  ok('定时推送到点送达，通知标题说明事项', notes2.some((n) => n.title.includes('喂维生素D')), notes2[0] ? `${notes2[0].title} / ${notes2[0].body.replace(/\n/g, ' ⏎ ')}` : '');
-  const alarmText = await page.locator('#alarm').innerText();
-  ok('App 打开时到点弹出全屏提醒页（含原因/时间/备注）', alarmText.includes('喂维生素D') && alarmText.includes('为什么现在提醒你') && alarmText.includes('一滴就够'), alarmText.replace(/\n/g, ' | '));
-  await page.screenshot({ path: SHOTS + '04-alarm-fullscreen.png' });
-  // 稍后提醒
-  await page.click('#aSnooze'); await page.waitForTimeout(2500);
-  const db2 = JSON.parse(fs.readFileSync('/workspace/baby-app/server/data/db.json', 'utf8'));
-  const myId = await page.evaluate(() => localStorage.getItem('babyrecord.device'));
-  const snz = (db2.devices[myId]?.reminders || []).find((r) => r.id.startsWith('snz-') && !r.sentAt);
-  ok('稍后提醒(10分钟)已重新安排推送', snz && Math.abs(snz.fireAt - Date.now() - 10 * 60000) < 30000, snz ? new Date(snz.fireAt).toLocaleTimeString('zh-CN', { timeZone: 'Asia/Shanghai' }) : '');
-  ok('全屏提醒页已关闭', await page.locator('#alarm').isHidden());
-  // 通知点击 -> 打开提醒页
-  const clickRes = await page.evaluate(async () => {
-    const reg = await navigator.serviceWorker.ready;
-    return new Promise((resolve) => {
-      navigator.serviceWorker.addEventListener('message', (e) => { if (e.data.type === 'open-url') setTimeout(() => resolve(e.data.url), 300); });
-      reg.active.postMessage({ type: 'noop' });
-      resolve('skip');
-    });
-  });
-  // 模拟通知点击的深链：#/alarm?rid=..&e=..
-  const ev = await page.evaluate(async () => { const { store } = await import('./js/store.js'); return store.events().find((e) => e.title === '打乙肝疫苗第2针'); });
-  await page.goto(BASE + `#/alarm?rid=${encodeURIComponent(ev.id + ':x:1')}&e=${ev.id}`);
-  await page.waitForSelector('#alarm:not([hidden])', { timeout: 5000 });
-  const t2 = await page.locator('#alarm').innerText();
-  ok('通知深链 #/alarm 打开全屏提醒页', t2.includes('打乙肝疫苗第2针'));
-  await page.click('#aOk');
-}
+// 7) 旧通道不再试发，也不读取服务端计划。详测见 legacy-push-isolation-ui.mjs。
+ok('临时提醒通道已停用', (await page.locator('#view').innerText()).includes('旧的临时提醒通道已停用') &&
+  await page.locator('#pushApi,#btnEnable,#btnTest,#btnTest60,#btnDisable').count() === 0);
 ok('无 JS 报错', errors.length === 0, errors.join(' || '));
 fs.writeFileSync('/workspace/baby-app/test/results.json', JSON.stringify(results, null, 2));
 await ctx.close();

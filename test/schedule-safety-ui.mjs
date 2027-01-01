@@ -355,7 +355,7 @@ await scenario('P1-09 A3 每天刷新仍保留原约，已过期提醒不重新�
     alarm.checkDueAlarms();
     return [reminders.allReminderInstances().map(r => r.fireAt), reminders.pushPayloads('/').length, alarm.alarmShowing()];
   });
-  assert.deepEqual(await probe(), [[now], 1, true]);
+  assert.deepEqual(await probe(), [[now], 0, true]);
   await page.click('#aOk');
   assert.deepEqual(await probe(), [[now], 0, false]);
   for (const days of [1, 2, 31, 366]) {

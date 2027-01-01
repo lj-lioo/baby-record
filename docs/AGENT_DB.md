@@ -15,7 +15,7 @@
 - **测试入口**：推荐 Node 24（含 `node:sqlite`）。根目录无锁文件，用 `npm install --no-package-lock --ignore-scripts --no-audit --no-fund`，缺浏览器时运行 `npx playwright install chromium`。用 `npm test` 串行跑安全基线，或分跑 `npm run test:unit`、`npm run test:service`、`npm run test:ui`。脚本清单、排除原因和失败文件见 [运行器](../tools/run-tests.mjs) 输出。Worker 协议与批量同步用运行器提供的临时服务，勿直接连现有服务。发布后分开确认 Actions、页面版本和真机。
 
 - **静态护栏与发布**：`npm run check:guard` 只读检查 JS/MJS 语法、三处版本、SW 预缓存路径（含大小写）、修订号空占位行及 `site/js/` 零静态循环依赖（亦可单跑 `npm run check:deps`）。`npm run verify` 先跑护栏，再跑 `npm test`。面向 main 的 PR、main 推送和手动 CI 在 verify 后单跑缺陷套件。main 的 `site/**` 推送或手动重发 main 时，发布工作流独立重跑 verify，成功才允许写入 gh-pages。清单中的图标也须随源码提交，缺失会在发布任务的图标生成步骤前被拦截。
-- **已知缺陷**：阶段 0 的 15 项已知缺陷已全部迁入默认 `npm test`（all）的 34 个必过安全基线脚本，单独运行 `npm run test:defects` 当前报告 0 项剩余（退出 0）。后续若新增缺陷复现项，按 JSON 给出来源、当前缺陷、安全目标、复现命令和证据；修复后反转断言迁入必过回归并同步维护白名单。
+- **已知缺陷**：阶段 0 的 15 项已知缺陷已全部迁入默认 `npm test`（all）的必过安全基线脚本，单独运行 `npm run test:defects` 当前报告 0 项剩余（退出 0）。后续若新增缺陷复现项，按 JSON 给出来源、当前缺陷、安全目标、复现命令和证据；修复后反转断言迁入必过回归并同步维护白名单。
 
 ## 变更日志（新在前）
 ### 2027-01-01 · 阶段 4 PR-2：D1 0003 推送表、push_at 投影与设备订阅 API（默认关闭，item 33，四轮跨模型终审 PASS）
@@ -30,9 +30,16 @@
   - **P2-2（过期 `verifying` 占坑回收）**：`subscribeDevicePush` 在同批 `upsert` 前原子回收其他设备上 `state='verifying' AND challenge_until <= nowMs` 的占坑行（置 `expired` 并清密文/挑战），未过期或 `active` 仍严格返回 409。
   - **P2-3（同端点幂等保护与返回前复查）**：已 `active` 同端点重试走独立只写限流审计路径，发送失败绝不清空既有 `active` 订阅；发送完成后复查最新 `generation`/`state`，若期间被退订/撤权则抛 `409 generation_conflict`，不再误返 `verifying`。
   - **P2-4（命中 `ix_device_open` 稀疏索引）**：4 处设备待发投递清理 SQL 均显式补齐 `AND state IN ('pending', 'sending') AND (state = 'pending' OR dispatch_at IS NULL)`，经 `EXPLAIN QUERY PLAN` 断言命中 `ix_device_open`。
-- **范围与红线**：基于 `688452d1`（`origin/main`），工作分支 `lj-lioo/rescue-codex-routing-timeout`。仅改动独立日程后端与测试，零 `site/**`、`sync/worker/**`、`server/**` 或预存未跟踪 `package-lock.json` 改动；暂未提交/推送/建 PR，零生产迁移/Secret/Cron/部署。
+- **范围与红线**：基于 `688452d1`（`origin/main`），工作分支 `feat/stage4-pr2-push-schema-api`（已合入 `origin/main @ 2bc3fe6` 含 PR #43）。仅改动独立日程后端与测试，零 `site/**`、`sync/worker/**`、`server/**` 或预存未跟踪 `package-lock.json` 改动；零生产迁移/Secret/Cron/部署。
 - **D1 迁移（`agenda/migrations/0003_cloud_push.sql`）**：为 `events` 增补可空 `push_at` 与稀疏索引 `ix_event_due`；新建 `push_subscriptions`（含 `endpoint_hash UNIQUE`、`sub_box BLOB`、`key_id`、`vapid_id`、`generation`、`pref_rev`、`state`、`enabled`、`enabled_at`、`challenge_hash`、`challenge_until`、`failures`、`next_allowed_at`、`last_success_at`、`last_error`、`last_mutation_id`、`updated_at` 及严格 `CHECK`；按所有者决策去掉 `quiet_start`/`quiet_end`/`mute_until`/`display`）与 `push_deliveries`（含 `ix_retry`、`ix_lease`、`ix_device_open`、`ix_gc` 四条稀疏索引）。不切换外键开关。
-- **验证与遗留（修后复跑）**：Windows Node v24.22.1（合成数据 + 内存 `node:sqlite`）。`node --test --test-timeout=60000` 跑 5 个云端日程/推送测试文件 **45/45 通过**（0.49s）；`npm run check:guard` 通过（75 个 JS/MJS、三处 `1.22.0`、70 项预缓存、0 环）；`npm run verify` **41/41 通过**（139.04s）；`npm run test:defects` 0 项剩余（0.12s）；`git diff --check` 通过。未运行 `tsc -p jsconfig.json`、workerd、远端 D1、Linux CI 或真机验证；Web Push RFC 8291/8292 发送器、Cron Trigger 留 PR-3，前端界面与 SW 留 PR-4。
+- **验证与遗留（修后复跑）**：Windows Node v24.22.1（合成数据 + 内存 `node:sqlite`）。`node --test --test-timeout=60000` 跑 5 个云端日程/推送测试文件 **47/47 通过**（推送 14/14、日程 33/33）；`npm run check:guard` 通过（三处 `1.22.0`、70 项预缓存、0 环）；`git diff --check` 通过。一轮修后曾全量复跑 `npm run verify` **41/41 通过**（139.04s）、`npm run test:defects` 0 项剩余。未运行 `tsc -p jsconfig.json`、workerd、远端 D1、Linux CI 或真机验证；Web Push RFC 8291/8292 发送器、Cron Trigger 留 PR-3，前端界面与 SW 留 PR-4。
+
+### 2027-01-01 · 阶段 4 PR-1（item 32，P0-11 旧临时推送隔离，v1.22.0）
+- 客户端隔离完成，以本版为阶段 4 回退基线，回退不得恢复旧上传。`site/config.js` 移除默认地址，`site/js/{push,app,reminders,store}.js` 与 `site/js/views/{alarm,settings,help}.js` 保留旧存储兼容，停用覆盖地址、探活、登记、试发、明文计划组装及自动同步。设置只读检测本应用订阅，不申请权限或自动退订。迁移辅助函数无界面入口，需确认并复核订阅。系统闹钟、稍后提醒、苹果提醒事项快捷指令保留，未改 `site/js/views/actions.js`。
+- `site/sw.js` 每次 push 立即显示固定文案，不广播闹钟。点击只聚焦作用域内的应用主页窗口或打开固定首页，`app.js` 忽略旧消息。仅对已接管页面访问原临时隧道的六条推送路径返回 410。`server/server.js` 默认在读数据、定时和监听前拒绝启动，仅显式 `ALLOW_LEGACY_PUSH_SERVER=1` 可启动。未接管的旧页面、旧页面自填的其他地址及已上传的数据不在拦截范围内，旧进程、隧道和历史计划未触碰，处置需另行授权。
+- `tools/run-tests.mjs` 新增 `test/legacy-push-isolation-ui.mjs`，覆盖合成订阅、角色切换、日程改动、闹钟与稍后提醒、零旧流量、恶意消息、通知、路径边界、升级旧标签及服务器默认拒启。`test/{role-writes,schedule-safety,storage-safety}-ui.mjs` 核对权限、零明文计划及旧值只保留不编辑。历史 `test/e2e.mjs` 去掉真实试发和读服务端数据，仅检查停用状态，仍因固定外部环境排除，未执行。
+- 升级测试注意：临时站静态资源设为 `no-store` 时 Chromium 预缓存停在前三项，改用现有启动测试的重新验证策略。控制器变更时清理可能尚未完成，等到新 SW 激活再断言。另以内存方式复用 `test/startup-cache-ui.mjs`，替换初始静态文件和隔离配置，从 efc90e98（1.21.0）与 688452d1（1.22.0）升级均通过离线启动、单次重载、清旧缓存与新设置页检查。
+- Windows 合成验证：专项 5/5，guard 通过（73 个脚本、70 个预缓存资源、零静态循环），verify 40/40（144.46 秒），defects 0 项，diff --check 通过。未提交或发布，独立盲审、Linux CI、线上和 iPhone 实测待验。版本不变，合入 main 将触发 Pages 验证并写入 REVISION，发布须先经主人核准。无 D1 迁移或 Worker 部署。
 
 ### 2027-01-01 · 相册月初回归（item 29）
 - PR #41 同步 main 的 #42（efc90e98）时仅本日志冲突，保留双方记录，相册测试与 main 一致。合并后相册单测、check:guard 和 diff --check 通过，未改产品或部署，Linux CI 待确认。
