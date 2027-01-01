@@ -15,10 +15,11 @@ export const PUSH_RETRY_WINDOW_MS = 10 * 60 * 1000;
 
 const MINUTE_MS = 60_000;
 const ABS_TIME_RE = /^(20\d\d-\d\d-\d\d)T([01]\d|2[0-3]):([0-5]\d)$/;
-const UNSAFE_DISPLAY_RE = /[<>\x00-\x08\x0b\x0c\x0e-\x1f\x7f\u202A-\u202E\u2066-\u2069]/g;
+const UNSAFE_DISPLAY_RE = /[<>\p{Cc}\p{Cf}]/gu;
 const COLLAPSE_SPACE_RE = /\s+/g;
-const STRIP_ZW_ONLY_RE = /[\u200B-\u200F\u202A-\u202E\u2060\uFEFF]+/g;
-const URL_LIKE_RE = /(?:[a-z][a-z0-9+.-]*:\/\/|www\.|mailto:)/i;
+// 与 site/sw.js 一致。保留词间空格判断协议，避免把 Meeting 15:00 拼成 Meeting15:00。
+const URI_SCHEME_RE = /\b[a-z][a-z0-9+.-]*\s*:/i;
+const URL_LIKE_RE = /(?:\/\/|www\.|mailto:)/i;
 const BARE_DOMAIN_PATH_RE =
   /(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,}(?::\d{1,5})?(?:\/|\?)/i;
 const TOKEN_PREFIX_RE = /(?:cdev1|cag1|brs1|agenda1)_[a-z0-9_-]*/i;
@@ -154,17 +155,21 @@ export function computeEventPushAt(event) {
 }
 
 /**
- * 清理锁屏标题文本：剔除控制字符/双向控制符/尖括号，折叠空白，拦截 URL/令牌/敏感医疗词，按 Unicode 码点截断至 ≤60 字符。
+ * 双向控制符整条回退，其他控制符、格式符和尖括号不展示。截断前检查 URI、令牌及敏感医疗词。
  * @param {unknown} raw
  * @returns {string}
  */
 function sanitizePushTitle(raw) {
-  if (typeof raw !== 'string') return '';
-  const cleaned = raw.replace(UNSAFE_DISPLAY_RE, '').replace(COLLAPSE_SPACE_RE, ' ').trim();
+  if (typeof raw !== 'string' || /\p{Bidi_Control}/u.test(raw)) return '';
+  const cleaned = raw.replace(COLLAPSE_SPACE_RE, ' ').replace(UNSAFE_DISPLAY_RE, '').trim();
   if (!cleaned) return '';
-  const normalized = normalizeTitle(cleaned);
-  const spacedNfkc = cleaned.normalize('NFKC').replace(STRIP_ZW_ONLY_RE, '');
+  // 换行、制表符在展示时折成空格，识别时还要检查完全去除这些分隔符的原文。
+  const strippedNfkc = raw.normalize('NFKC').replace(UNSAFE_DISPLAY_RE, '');
+  const spacedNfkc = cleaned.normalize('NFKC').replace(UNSAFE_DISPLAY_RE, '');
+  const normalized = normalizeTitle(spacedNfkc);
   if (
+    URI_SCHEME_RE.test(strippedNfkc) ||
+    URI_SCHEME_RE.test(spacedNfkc) ||
     URL_LIKE_RE.test(cleaned) ||
     URL_LIKE_RE.test(spacedNfkc) ||
     URL_LIKE_RE.test(normalized) ||

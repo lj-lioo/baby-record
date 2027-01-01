@@ -33,7 +33,7 @@ const TOMORROW = '2026-12-31';
 
 const enabledConfigJs = `window.BABY_CONFIG = {
   pushApi: '',
-  appVersion: '1.22.0',
+  appVersion: '1.23.0',
   syncApi: '',
   photoApi: '',
   cloudAgendaEnabled: true,
@@ -204,7 +204,7 @@ test('黄金闭环（C01 + C02）：手机 A 离线后 AI 直写 -> 手机 B 同
   // 1) 手机 A（Context A）引导绑定管理员 + 签发 Gemini 授权 + 生成手机 B 邀请码
   const phoneA = await openContext(browser, backend, { routePath: '/#/settings' });
   await phoneA.page.click('#cloudAgendaEntry');
-  assert.equal(await phoneA.page.innerText('#appVer'), '宝宝记录 v1.22.0');
+  assert.equal(await phoneA.page.innerText('#appVer'), '宝宝记录 v1.23.0');
   assert.equal(await phoneA.page.getAttribute('#ca-boot-label', 'placeholder'), '例如：我的手机');
   assert.equal(await phoneA.page.getAttribute('#ca-join-label', 'placeholder'), '例如：家人的手机');
   await checkFamilyPanel(phoneA.page);

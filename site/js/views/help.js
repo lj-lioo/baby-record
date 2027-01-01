@@ -104,7 +104,7 @@ function renderHelp(root) {
 
     <section class="card" id="h-push">
       <h2>🔔 锁屏提醒</h2>
-      <p>旧的临时提醒通道已停用，新版锁屏提醒正在准备中。重要事项请继续使用「设为闹钟提醒」。</p>
+      <p>旧的临时提醒通道已停用。爸妈可在「云端普通日程」查看本机锁屏提醒状态。重要事项请继续使用「设为闹钟提醒」。</p>
     </section>
 
     <section class="card" id="h-cal">

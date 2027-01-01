@@ -206,6 +206,23 @@ test('push-time: 空列表、非活跃、软删、非法/未知提醒与 reminde
   );
 });
 
+test('P2-3 锁屏标题拒绝 URI、双向控制与不可见分隔令牌，保留中文冒号和时间', () => {
+  const unsafe = [
+    'sms:5550100', 'geo:0,0', 'facetime:5550100', 'ｓｍｓ：5550100', 'custom+app.v2-test:open',
+    '取\u061c件', '取\u202e件', '取\u2066件', '取\u200f件', 'cde\u061cv1_synthetic',
+    'cde\u00adv1_synthetic', 's\u0080ms:5550100', 'ｇｅ\u{e0001}ｏ：0,0', 'app\t2:open',
+    'abcdefghijkl\u061cmnopqrstuvwx', 'abcdefghijkl\u2063mnopqrstuvwx',
+  ];
+  for (const time of ['', '09:30']) {
+    const safe = time ? '北京时间 09:30 日程提醒（点开查看）' : '你有一条日程提醒，点开查看';
+    assert.deepEqual(unsafe.map(title => formatPushMessage({ title, date: '2027-01-01', time }).body),
+      unsafe.map(() => safe));
+  }
+  for (const title of ['取快递', '提醒：取快递', '15:00', '09:30', '2027-01-01 15:00', 'Meeting 15:00']) {
+    assert.equal(formatPushMessage({ title, date: '2027-01-01', time: '15:00' }).body, title + ' · 2027-01-01 15:00');
+  }
+});
+
 test('formatPushMessage: 直白醒目标题 + 北京时间，控制字符清洗、截断保护与零敏感泄漏', () => {
   assert.deepEqual(
     formatPushMessage({ title: '取快递', date: '2027-01-15', time: '15:00', note: '门卫处密码1234', url: 'https://evil.example' }),
@@ -216,14 +233,14 @@ test('formatPushMessage: 直白醒目标题 + 北京时间，控制字符清洗�
     { title: '家有朝朝', body: '交水电费 · 2027-01-15 全天' }
   );
 
-  // 控制字符、尖括号、双向控制符清洗
+  // 普通控制字符、格式符和尖括号清洗。双向控制符单独验证整条回退。
   const sanitized = formatPushMessage({
-    title: '买\x00牛奶\n<script>\u202E去超市',
+    title: '买\x00牛奶\n<script>\u00AD去超市',
     date: '2027-01-15',
     time: '18:00',
   });
   assert.equal(sanitized.body, '买牛奶 script去超市 · 2027-01-15 18:00');
-  assert.doesNotMatch(sanitized.body, /[<>\x00-\x1f\u202E]/);
+  assert.doesNotMatch(sanitized.body, /[<>\p{Cc}\p{Cf}]/u);
 
   // 超 60 码点安全截断（含 emoji，不拆分代理对）
   const longTitle = '📦'.repeat(65);

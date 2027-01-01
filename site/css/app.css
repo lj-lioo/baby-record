@@ -662,3 +662,8 @@ body { font-variant-numeric: tabular-nums; }
   .agy-gr-minis { gap: 6px; }
   .agy-gr-minis > div { padding-inline: 8px; }
 }
+#ca-push { margin: 10px 0; }
+#ca-push strong { color: var(--primary); text-align: right; }
+#ca-push p { line-height: 1.55; margin: 8px 0; }
+#ca-push .btn { margin-top: 8px; min-height: 44px; white-space: normal; }
+#ca-push [role=switch][aria-checked=false] { background: var(--line); color: inherit; }

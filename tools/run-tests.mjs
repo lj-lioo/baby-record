@@ -29,7 +29,7 @@ const suites = {
     'test/album-optimized-ui.mjs', 'test/download-ui.mjs', 'test/storage-safety-ui.mjs',
     'test/import-family-tabs-ui.mjs', 'test/role-writes-ui.mjs', 'test/schedule-safety-ui.mjs',
     'test/sync-safety-ui.mjs', 'test/capacity-perf-ui.mjs', 'test/agent-safety-ui.mjs',
-    'test/cloud-agenda-client-ui.mjs', 'test/cloud-agenda-e2e-ui.mjs',
+    'test/cloud-agenda-client-ui.mjs', 'test/cloud-agenda-e2e-ui.mjs', 'test/cloud-push-ui.mjs',
   ],
 };
 // 已知缺陷始终独立于 all。阶段 0 已知缺陷已全部迁入必过回归套件。

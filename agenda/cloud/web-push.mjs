@@ -715,6 +715,7 @@ export function createVerificationSender(env, options = {}) {
         title: '家有朝朝',
         body: '点此确认开启日程提醒',
         confirmToken: challenge,
+        generation,
       },
       env: env ?? undefined,
       topicSeed: `verify|${generation}`,

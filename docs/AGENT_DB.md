@@ -3,7 +3,7 @@
 只记录可安全公开的工程上下文。使用方法：先读「当前状态」「踩坑」，只从日志找与本次修改相关的记录。
 
 ## 当前状态
-- 代码基线：`v1.22.0`（待发布）。静态 iPhone PWA，默认本机存储，可选 Cloudflare Worker/D1 密文同步。独立云端普通日程入口已开启，绑定后可选存入云端。部署从 `main` 通过 GitHub Actions 发 `site/` 到 GitHub Pages。架构参见 [README](../README.md)，最新代码和部署记录优先。
+- 代码基线为 `v1.23.0`（待发布）。静态 iPhone PWA，默认本机存储，可选 Cloudflare Worker/D1 密文同步。独立云端普通日程入口已开启，绑定后可选存入云端。手机锁屏提醒默认关闭。部署从 `main` 通过 GitHub Actions 发 `site/` 到 GitHub Pages。架构参见 [README](../README.md)，最新代码和部署记录优先。
 - 记录以本地自然日归组，不重写旧事件时间；跨午夜睡眠按各日分摊。
 - 今日擦脸是独立的每日四次未定时计数，可撤销；维生素 K1 按日程展示，不是常驻卡。
 - 洗澡到期后保留至勾选，实际勾选日加三天再次出现；不是预排固定日历系列。
@@ -18,6 +18,27 @@
 - **已知缺陷**：阶段 0 的 15 项已知缺陷已全部迁入默认 `npm test`（all）的必过安全基线脚本，单独运行 `npm run test:defects` 当前报告 0 项剩余（退出 0）。后续若新增缺陷复现项，按 JSON 给出来源、当前缺陷、安全目标、复现命令和证据；修复后反转断言迁入必过回归并同步维护白名单。
 
 ## 变更日志（新在前）
+### 2027-01-01 · 阶段 4 PR-4（item 35，手机锁屏提醒，默认关闭）
+- **二轮只读复核已通过 P1-1 至 P1-3、P2-1 和 P2-2，补强余下 P2-3，待三轮终审。** `agenda/cloud/push-time.mjs` 和 `site/sw.js` 以 NFKC 规范化并排除 Unicode Cc/Cf，识别不限于网址的 URI 协议。发送端先检查双向控制符，命中则不用原标题，定时仅保留北京时间。SW 收到仍含控制或格式字符、异常协议或令牌的原始载荷，使用固定标题和正文，不保留 tag。识别协议时保留词间空格，避免将英文和时间拼成协议名。普通中文冒号、日期、时间仍按原文显示。未提交、推送、发布或调整线上配置，未做 Apple 真机验收。
+- `test/cloud-push-time.test.mjs` 将原先删除 U+202E 后保留标题的预期改为整条回退，另测普通控制符清洗。`test/cloud-push-ui.mjs` 在真实注册的 Chromium SW 分别验证直接输入及格式化后的锁屏正文，覆盖 sms、geo、facetime、自定义协议、U+061C、分隔令牌和正常标题。两项 P2-3 用例修前均失败，修后 2/2（限 90 秒）。额外在 Node VM 对发送器及 SW 遍历 235 个 Cc/Cf 字符，其中 12 个双向控制符，717 组合成检查通过（限 30 秒）。
+- Windows Node 24 复跑 `node test/cloud-push-ui.mjs` 13/13（限 180 秒），`node --test test/cloud-push-time.test.mjs test/cloud-push-subscriptions.test.mjs` 15/15（限 90 秒），`npm run check:guard` 通过（限 120 秒，三处 v1.23.0、71 项预缓存、零静态环）。
+- 二轮补强后 `npm run verify` 45/45 个脚本通过（限 600 秒，耗时 193.87 秒），`git diff --check` 通过（限 20 秒）。按下方真实旧树命令复验 v1.22.0 → v1.23.0 缓存替换与离线重开 1/1（限 90 秒）。
+- 首轮盲审修复后 `npm run verify` 45/45 个脚本通过（限 600 秒，脚本耗时 195.88 秒），`git diff --check` 通过（限 20 秒）。
+- **首轮独立只读盲审 BLOCK，首轮处理 3 项 P1 和 3 项 P2。** 以下修改仍基于 `a5a3927d`，未提交、推送或部署，未变更生产数据与开关，未做真机验收。
+- P1-1 在 `site/js/views/cloud-agenda.js` 合并创建与加入的写入流程，同页即时锁定两个按钮，支持 Web Locks 的浏览器跨页互斥。请求前及写入前核对当前面板、接口地址、未绑定状态与无推送残留。`site/js/store.js` 另查本机家庭范围和同步身份，避免只看内存或仅比较随同步变化的游标。关闭面板后迟到的成功结果会丢弃，服务已消费的一次性码不会自动恢复。
+- P1-2 在 `agenda/cloud/web-push.mjs` 的验证载荷加入本次随机代次。`site/sw.js` 只在通知数据和同源消息中转交挑战与代次，均不进入网址。`site/js/cloud-push.js` 核对通知代次、本机待确认记录和端点摘要，错配不发确认请求。旧发送器缺少代次的验证通知会回退，开放前应同步更新日程 Worker 与客户端。P2-3 为两类通知分别限定允许字段，普通提醒混入挑战、代次、未知字段或含控制符、链接及长凭据时固定兜底，合法文案按码点限长，验证提示固定。
+- P1-3 发送验证失败返回 502 时，云端可能保留已关闭代次，本机却没有代次。查明已停用、过期或撤销后允许手动解除本机匹配订阅并重新开通。P2-1 旧面板操作结束后只通知当前设备的提醒卡片重新核对，不重绘授权草稿。P2-2 断网兼本机读取异常时明确提示两端状态未知，保留重试标记和停用按钮，不继续清除绑定。
+- 在 `test/cloud-push-ui.mjs` 用 `node --test --test-name-pattern='P[12]-' test/cloud-push-ui.mjs`（限 120 秒）验证新增六项，修前 6 项均失败，修后 6/6 通过。`test/web-push-crypto.test.mjs` 新增解密后的代次断言，修前单跑失败（限 60 秒）。Windows Node 24 修后 `node test/cloud-push-ui.mjs` 13/13（180 秒），`node --test test/web-push-crypto.test.mjs test/cloud-push-scheduler.test.mjs` 38/38（90 秒）。下列旧推送隔离、日程端到端、日程 API/认证/仓储、真实旧树升级、护栏及缺陷套件均按原超时复跑，结果与首轮相同。
+- 首轮本地 `npm run verify` 45/45 个脚本通过（限 600 秒，脚本耗时 175.48 秒），`git diff --check` 通过（限 20 秒）。真实旧树升级复验命令为在 PowerShell 设置 `$env:CHECK_OLD_PUSH='1'` 后运行 `node --test --test-name-pattern=v1.22.0 test/cloud-push-ui.mjs`，限 90 秒。默认白名单使用版本替换模拟旧缓存，以兼容浅克隆。
+- 基于 PR #45 的 `a5a3927d`。Wrangler 只读核对 `family-agenda` 当前全量版本，D1 `AGENDA_DB`、KV `OAUTH_KV`、`ALLOWED_ORIGINS`、管理员 Secret 名称均在，日程开、登记与发送关。未读密钥值或家庭记录。未改生产库、Secret、Worker 部署或 Cron，未发布 Pages，未跑 Actions、Apple 实际投递或真机。
+- `agenda/cloud/router.mjs` 在原同步响应增加 `capabilities.cloudPush`，登记和发送同时开启才为真。`site/js/cloud-agenda-client.js` 仅在当前设备会话识别能力。`site/config.js` 的 `cloudPushEnabled` 也须显式开启。未开通时无自动推送请求、弹窗或推送存储写入。已有登记仍保留用户主动停用路径。
+- `site/js/cloud-push.js`、`app.js`、`views/cloud-agenda.js`、`views/settings.js`、`views/help.js`、`site/css/app.css` 为绑定的爸妈提供本机状态、权限指引、开通和总开关。只在明确确认后停用旧订阅，随后再点击开启。保留系统闹钟及苹果提醒事项。只持久化设备、空间、端点摘要、代次和待办状态，挑战随通知点击在内存交给现有接口的 `challenge` 字段。核对本机、权限和期限，偏好冲突刷新后重选。
+- `site/js/store.js`、`sync.js` 和设置入口覆盖断开、换家庭、重置和仅恢复本机。有推送标识才异步清理，先按代次停云端再核对本机摘要退订，家庭写入前复查设备和同步状态。离线停用明确提示云端未确认，保留可重试标识。若继续断开或清空，本机凭据将被移除，须请管理员撤销。代次冲突不直接退掉本机订阅。
+- `site/sw.js` 按 PR-3 格式立即展示精简普通日程和确认通知，其他载荷固定兜底。只聚焦本应用或打开固定首页，不发闹钟指令。冷开通过消息回执等待页面接收，挑战不入网址。PR-1 两项 P2 已补齐，窗口地址解析受保护、聚焦成功后消息失败也不再开窗，设置页兜住 `pushStatus` 异常。三处版本升至 `1.23.0`，新增模块列入预缓存。
+- `tools/run-tests.mjs` 纳入 `test/cloud-push-ui.mjs`，`test/cloud-agenda-api.test.mjs` 补能力组合，`test/cloud-agenda-e2e-ui.mjs` 对齐版本。移动 Chromium 实际注册 SW，模拟推送、系统展示、聚焦与开窗，使用本机合成接口。测试静态文件使用与启动缓存套件相同的重验证策略，避免全站 no-store 导致安装卡住。升级中打开面板防止自动重载抢先销毁测试上下文。序列化在页面同步记录，避免跨进程日志乱序造成误报。
+- Windows Node 24 合成验证通过，括号内为超时上限。`node test/cloud-push-ui.mjs` 7/7（150 秒），`node test/legacy-push-isolation-ui.mjs` 5/5（90 秒），`node --test test/cloud-agenda-e2e-ui.mjs` 13/13（120 秒），`node --test test/cloud-agenda-api.test.mjs test/cloud-agenda-auth.test.mjs test/cloud-agenda-repo.test.mjs` 34/34（90 秒）。设置 `CHECK_OLD_PUSH=1` 单跑升级用例 1/1（90 秒），用 Git 旧树和隔离配置从 v1.22.0 更新到 v1.23.0，确认旧缓存移除、新模块命中、离线重开成功。`npm run check:guard` 通过（120 秒，78 个文件，71 项预缓存，零静态环），`npm run test:defects` 剩余 0 项（120 秒）。
+- 上线另行授权。核实 0003 迁移与绑定，配置 KEK、VAPID 私钥、联系地址及匹配的公钥和标识，部署含能力字段的日程 Worker，开启登记与发送并激活分钟触发器。独立审查通过后按授权合并发布 Pages，当前客户端开关仍为 false，开放时需单独批准启用并发布。两台 iPhone 分别从主屏幕开通，锁屏验证准点、全天、改期取消、单机暂停、撤销和离线退订，分别记录服务接收和实际显示时间。
+
 ### 2027-01-01 · 阶段 4 PR-3（item 34，Web Push 与分钟调度，默认关闭）
 - 二轮修复后 Windows Node 24 复跑通过。两组 `node --test` 分别为发送与调度 38/38、时间与订阅 14/14（各限 60 秒），`npm run check:guard` 通过（限 120 秒），`npm run verify` 44/44 个脚本通过（限 600 秒，耗时 149.71 秒），`git diff --check` 通过（限 20 秒）。
 - **二轮复核后补齐入队过滤，第三轮独立只读终审 PASS，无遗留 P0、P1 或 P2。** 仅在领取时过滤仍会让前排 100 条无效任务占满入队页。`agenda/cloud/push-scheduler.mjs` 在每页 INSERT SELECT 的 LIMIT 前匹配当前 VAPID ID 并按实时时钟计算最早可发时刻，保留恰好 1 秒的 TTL。本轮上界固定，不提前发。无效项不新建投递，已有积压仍独立限量收尾。`test/cloud-push-scheduler.test.mjs` 新增 100 条跨空间旧密钥、100 条仅剩 500 毫秒、单条单页混合积压、分页期间跨过最后一整秒四项回归。前三项在修改前均复现漏发。另用本地 workerd 和两个临时 D1 库分别复验 101 条合成事件，模拟 HTTP 首轮均只入队、领取、发送 1 条，TTL 分别为 30 和 60 秒，次轮均无重发（60 秒超时）。

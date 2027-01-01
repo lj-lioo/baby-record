@@ -12,6 +12,7 @@ import {
   flushCloudOutbox,
 } from '../cloud-agenda-client.js';
 import {
+  CLOUD_AUTH_KEY,
   clearCloudAuth,
   getCloudAuth,
   getCloudCache,
@@ -21,6 +22,7 @@ import {
   updateOutboxItem,
 } from '../cloud-agenda-store.js';
 import { canEditEvents, isAdmin } from '../roles.js';
+import { beforeCloudDisconnect, hasLocalPush, pushPanel, PushStopError } from '../cloud-push.js';
 import { store } from '../store.js';
 import { closeSheet, confirmSheet, esc, openSheet, toast } from '../ui.js';
 
@@ -62,6 +64,7 @@ const DEFAULT_PERMISSIONS = { read: true, create: true, update: true, delete: fa
 const EMPTY_PERMISSIONS = '至少选择一项权限；如需停用该智能体，请点击撤销';
 const PERMISSIONS_CONFLICT = '该智能体权限已被其他设备修改，已刷新，请确认后再保存';
 let panelGeneration = 0;
+let binding = false;
 
 /** @param {Record<string, boolean>} permissions */
 function permissionText(permissions) {
@@ -110,8 +113,8 @@ function apiBase() {
   return String(cfg.cloudAgendaApi).trim().replace(/\/+$/, '');
 }
 
-/** @param {string} path @param {Record<string, any>} body */
-async function postPublicCloud(path, body) {
+/** @param {string} path @param {Record<string, any>} body @param {AbortSignal} signal */
+async function postPublicCloud(path, body, signal) {
   const base = apiBase();
   if (!base) throw new Error('云端普通日程功能未开启');
   const res = await fetch(`${base}/v1/cloud-agenda/${path}`, {
@@ -119,6 +122,7 @@ async function postPublicCloud(path, body) {
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(body),
     cache: 'no-store',
+    signal,
   });
   let data = null;
   try { data = await res.json(); } catch { data = null; }
@@ -310,15 +314,57 @@ function renderUnboundSheet() {
     <button type="button" class="btn ghost block" id="ca-close">关闭</button>
   `, (s) => {
     s.dataset.kind = 'cloud-agenda';
-    panelGeneration++;
+    const generation = ++panelGeneration;
     const q = (sel) => /** @type {any} */ (s.querySelector(sel));
+    const boot = q('#ca-boot-submit');
+    const join = q('#ca-join-submit');
+    const current = () => generation === panelGeneration && boot.isConnected && !s.hidden;
     const showErr = (msg) => {
+      if (!current()) return;
       const el = q('#ca-bind-err');
       if (el) { el.textContent = msg; el.hidden = false; }
     };
     q('#ca-close').onclick = closeSheet;
 
-    q('#ca-boot-submit').onclick = async () => {
+    /** @param {string} path @param {Record<string,string>} body @param {string} label */
+    async function bind(path, body, label) {
+      if (!current()) return;
+      if (binding) return showErr('正在绑定，请稍后再试');
+      binding = boot.disabled = join.disabled = true;
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 30000);
+      try {
+        const sameFamily = store.familyGuard();
+        const base = apiBase();
+        const canBind = () => current() && sameFamily() && base && apiBase() === base &&
+          !getCloudAuth() && localStorage.getItem(CLOUD_AUTH_KEY) === null && !hasLocalPush();
+        const run = async () => {
+          if (!canBind()) return showErr('绑定状态已变化，请重新打开');
+          const res = await postPublicCloud(path, body, controller.signal);
+          if (!canBind()) return showErr('绑定状态已变化，请重新打开');
+          if (!res.ok || !res.data?.token) return showErr(cloudErrorText(res.data?.code, res.status));
+          const { spaceId, deviceId, role, token } = res.data;
+          setCloudAuth({ spaceId, deviceId, role, label, token });
+          resetCloudAgendaClientState();
+          await syncCloudAgenda({ force: true }).catch(() => {});
+          if (!current() || !sameFamily() || getCloudAuth()?.token !== token) return;
+          toast(path === 'bootstrap' ? '已绑定为首台管理员设备' : '已加入家庭空间');
+          openCloudAgenda();
+        };
+        // 同页立即互斥，跨页不排队消费另一个一次性码。旧浏览器仍在落盘前同步复查。
+        if (navigator.locks) {
+          await navigator.locks.request('babyrecord.cloudAgenda.bind', { ifAvailable: true },
+            lock => lock ? run() : showErr('另一页正在绑定，请稍后再试'));
+        } else await run();
+      } catch {
+        showErr('绑定未完成，请核对家庭和网络后重试');
+      } finally {
+        clearTimeout(timer);
+        binding = boot.disabled = join.disabled = false;
+      }
+    }
+
+    boot.onclick = async () => {
       const bootstrapCode = q('#ca-boot-code').value.trim();
       const spaceName = q('#ca-space-name').value.trim();
       const deviceLabel = q('#ca-boot-label').value.trim();
@@ -326,65 +372,80 @@ function renderUnboundSheet() {
         showErr('请填写引导码、空间名称和本机设备名称');
         return;
       }
-      const btn = q('#ca-boot-submit');
-      btn.disabled = true;
-      try {
-        const res = await postPublicCloud('bootstrap', { bootstrapCode, spaceName, deviceLabel });
-        if (!res.ok || !res.data?.token) {
-          showErr(cloudErrorText(res.data?.code, res.status));
-          btn.disabled = false;
-          return;
-        }
-        setCloudAuth({
-          spaceId: res.data.spaceId,
-          deviceId: res.data.deviceId,
-          role: res.data.role,
-          label: deviceLabel,
-          token: res.data.token,
-        });
-        resetCloudAgendaClientState();
-        await syncCloudAgenda({ force: true }).catch(() => {});
-        toast('已绑定为首台管理员设备');
-        openCloudAgenda();
-      } catch {
-        showErr('网络请求失败，请稍后重试');
-        btn.disabled = false;
-      }
+      return bind('bootstrap', { bootstrapCode, spaceName, deviceLabel }, deviceLabel);
     };
 
-    q('#ca-join-submit').onclick = async () => {
+    join.onclick = async () => {
       const inviteCode = q('#ca-join-code').value.trim();
       const label = q('#ca-join-label').value.trim();
       if (!inviteCode || !label) {
         showErr('请填写设备邀请码和本机设备名称');
         return;
       }
-      const btn = q('#ca-join-submit');
-      btn.disabled = true;
-      try {
-        const res = await postPublicCloud('devices/join', { inviteCode, label });
-        if (!res.ok || !res.data?.token) {
-          showErr(cloudErrorText(res.data?.code, res.status));
-          btn.disabled = false;
-          return;
-        }
-        setCloudAuth({
-          spaceId: res.data.spaceId,
-          deviceId: res.data.deviceId,
-          role: res.data.role,
-          label,
-          token: res.data.token,
-        });
-        resetCloudAgendaClientState();
-        await syncCloudAgenda({ force: true }).catch(() => {});
-        toast('已加入家庭空间');
-        openCloudAgenda();
-      } catch {
-        showErr('网络请求失败，请稍后重试');
-        btn.disabled = false;
-      }
+      return bind('devices/join', { inviteCode, label }, label);
     };
   }, () => { panelGeneration++; });
+}
+
+/** @param {HTMLElement} card @param {CloudAgendaAuth} auth */
+function mountPush(card, auth) {
+  let revision = 0;
+  let timer = 0;
+  let busy = false;
+  const refresh = async () => {
+    if (busy || !card.isConnected) return;
+    const current = ++revision;
+    clearTimeout(timer);
+    try {
+      const state = await pushPanel(auth);
+      if (!card.isConnected || revision !== current) return;
+      const last = state.last && new Date(state.last).toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai' });
+      card.innerHTML = `<div class="kv"><b>锁屏提醒</b><strong aria-live="polite">${esc(state.status)}</strong></div>
+        <p class="small muted">仅用于云端普通日程（定时准点、全天早 8 点），锁屏直接显示精简标题和时间；照护记录与相册不会走这里，本机系统闹钟照常保留。</p>
+        ${state.detail ? `<p class="small">${esc(state.detail)}</p>` : ''}
+        ${last ? `<p class="small muted">通知服务最近接收（北京时间）<br>${esc(last)}</p>` : ''}`;
+      for (const action of state.actions) {
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.textContent = action.label;
+        button.className = 'btn block' + (action.label === '停用提醒' ? ' danger' : '');
+        if (action.checked !== undefined) {
+          button.setAttribute('role', 'switch');
+          button.setAttribute('aria-checked', String(action.checked));
+          button.textContent += action.checked ? ' · 开' : ' · 关';
+        }
+        button.onclick = async () => {
+          if (busy || revision !== current) return;
+          busy = true;
+          card.querySelectorAll('button').forEach(b => { b.disabled = true; });
+          try {
+            const message = await action.run();
+            if (message && revision === current && card.isConnected) toast(message, 5500);
+          } catch (error) {
+            if (revision === current && card.isConnected)
+              toast(error instanceof PushStopError ? error.message : '操作未完成，请核对通知权限和网络后再试', 5500);
+          } finally {
+            busy = false;
+            // 可能已换成新面板。只让当前设备的在场卡片重查，不重绘整页或覆盖草稿。
+            if (getCloudAuth()?.token === auth.token) window.dispatchEvent(new Event('cloud-push-changed'));
+          }
+        };
+        card.appendChild(button);
+      }
+      if (state.until) timer = window.setTimeout(refresh, Math.max(0, state.until - Date.now()));
+    } catch {
+      if (revision === current) card.textContent = '锁屏提醒暂时无法核对，请重新打开';
+    }
+  };
+  window.addEventListener('cloud-push-changed', refresh);
+  window.addEventListener('online', refresh);
+  void refresh();
+  return () => {
+    revision++;
+    clearTimeout(timer);
+    window.removeEventListener('cloud-push-changed', refresh);
+    window.removeEventListener('online', refresh);
+  };
 }
 
 /**
@@ -392,6 +453,7 @@ function renderUnboundSheet() {
  * @param {CloudAgendaAuth} auth
  */
 function renderBoundSheet(auth) {
+  let unmountPush = () => {};
   const clientStatus = getCloudClientStatus();
   const outbox = getCloudOutbox(auth.spaceId).items;
   const cache = getCloudCache(auth.spaceId);
@@ -417,6 +479,7 @@ function renderBoundSheet(auth) {
       </div>
     </section>
 
+    ${canAudit && isAdmin() ? '<section class="card" id="ca-push">锁屏提醒 · 正在核对…</section>' : ''}
     <section class="card" id="ca-outbox-card" style="margin:10px 0">
       <h4 style="margin:0 0 8px">待同步或有冲突的操作（${esc(String(outbox.length))}）</h4>
       <div class="btn-row" style="margin-bottom:8px">
@@ -488,6 +551,7 @@ function renderBoundSheet(auth) {
     s.dataset.kind = 'cloud-agenda';
     panelGeneration++;
     const panel = s.querySelector('#ca-outbox-card');
+    if (s.querySelector('#ca-push')) unmountPush = mountPush(s.querySelector('#ca-push'), auth);
     const isOpen = () => panel.isConnected && s.dataset.kind === 'cloud-agenda' && !s.hidden;
     // confirmSheet() 会复用 #sheet 并在关闭时将 s.hidden 置为 true，不能用 !s.hidden 判断重开资格。
     const canReopen = () => isCloudAgendaEnabled() && !store.loadError && location.hash.includes('settings') && (s.hidden || s.dataset.kind === 'cloud-agenda');
@@ -520,7 +584,16 @@ function renderBoundSheet(auth) {
         if (canReopen()) openCloudAgenda();
         return;
       }
-      clearCloudAuth();
+      try {
+        if (getCloudAuth()?.token !== auth.token) throw Error();
+        await beforeCloudDisconnect(auth);
+        if (getCloudAuth()?.token !== auth.token) throw Error();
+        clearCloudAuth();
+      } catch (error) {
+        toast(error instanceof PushStopError ? error.message : '未断开连接，请核对锁屏提醒状态后重试', 5500);
+        if (canReopen()) openCloudAgenda();
+        return;
+      }
       resetCloudAgendaClientState();
       toast('已断开云端普通日程连接');
       if (canReopen()) openCloudAgenda();
@@ -844,7 +917,7 @@ function renderBoundSheet(auth) {
       });
     }
     if (canAudit) loadAudit();
-  }, () => { panelGeneration++; });
+  }, () => { unmountPush(); panelGeneration++; });
 }
 
 /**

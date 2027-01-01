@@ -93,6 +93,17 @@ async function fixture(t) {
   return { db, env, send, call, consent, bootstrap, join, grant, unexpected };
 }
 
+test('同步只在登记与发送都开启时公布锁屏提醒能力', async t => {
+  const { env, call, bootstrap } = await fixture(t);
+  const { token } = await bootstrap();
+  for (const [on, send, expected] of [[undefined, undefined, false], ['true', 'false', false],
+    ['false', 'true', false], ['true', 'true', true]]) {
+    env.CLOUD_PUSH_ENABLED = on;
+    env.CLOUD_PUSH_SEND = send;
+    assert.deepEqual((await call('sync', token, {})).capabilities, { cloudPush: expected });
+  }
+});
+
 test('C01/C02 A 离线后 Gemini 经 OAuth MCP 写入，B 增量拉取并改期，REST 实时可见', async t => {
   const { call, bootstrap, join, grant, consent, unexpected } = await fixture(t);
   t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-12-30T16:00:00Z') });
