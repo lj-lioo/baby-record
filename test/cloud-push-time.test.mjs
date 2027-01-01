@@ -1,0 +1,305 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { PUSH_RETRY_WINDOW_MS, computeEventPushAt, formatPushMessage } from '../agenda/cloud/push-time.mjs';
+
+test('push-time: 定时 m0 与全天 morning8 按北京时间 UTC+8 精确换算', () => {
+  assert.equal(PUSH_RETRY_WINDOW_MS, 10 * 60 * 1000);
+
+  // 定时 2027-01-15 15:00 北京时间 = 2027-01-15T07:00:00Z
+  assert.equal(
+    computeEventPushAt({
+      date: '2027-01-15',
+      time: '15:00',
+      reminders: [{ id: 'a', kind: 'preset', preset: 'm0' }],
+    }),
+    Date.parse('2027-01-15T07:00:00Z')
+  );
+
+  // 全天 2027-01-15 morning8（北京时间 08:00）= 2027-01-15T00:00:00Z
+  assert.equal(
+    computeEventPushAt({
+      date: '2027-01-15',
+      time: '',
+      reminders: [{ id: 'a', kind: 'preset', preset: 'morning8' }],
+    }),
+    Date.parse('2027-01-15T00:00:00Z')
+  );
+
+  // 跨年与闰日边界
+  // 2026-12-31 23:30 北京时间 = 2026-12-31T15:30:00Z
+  assert.equal(
+    computeEventPushAt({
+      date: '2026-12-31',
+      time: '23:30',
+      reminders: [{ kind: 'preset', preset: 'm0' }],
+    }),
+    Date.parse('2026-12-31T15:30:00Z')
+  );
+  // 2027-01-01 00:30 h1 -> 2026-12-31 23:30 北京时间 = 2026-12-31T15:30:00Z
+  assert.equal(
+    computeEventPushAt({
+      date: '2027-01-01',
+      time: '00:30',
+      reminders: [{ kind: 'preset', preset: 'h1' }],
+    }),
+    Date.parse('2026-12-31T15:30:00Z')
+  );
+  // 2027-01-01 eve20 -> 2026-12-31 20:00 北京时间 = 2026-12-31T12:00:00Z
+  assert.equal(
+    computeEventPushAt({
+      date: '2027-01-01',
+      time: '',
+      reminders: [{ kind: 'preset', preset: 'eve20' }],
+    }),
+    Date.parse('2026-12-31T12:00:00Z')
+  );
+  // 2028-02-29 闰日全天 morning8 = 2028-02-29T00:00:00Z
+  assert.equal(
+    computeEventPushAt({
+      date: '2028-02-29',
+      time: '',
+      reminders: [{ kind: 'preset', preset: 'morning8' }],
+    }),
+    Date.parse('2028-02-29T00:00:00Z')
+  );
+  // 2028-03-01 00:00 d1 -> 2028-02-29 00:00 北京时间 = 2028-02-28T16:00:00Z
+  assert.equal(
+    computeEventPushAt({
+      date: '2028-03-01',
+      time: '00:00',
+      reminders: [{ kind: 'preset', preset: 'd1' }],
+    }),
+    Date.parse('2028-02-28T16:00:00Z')
+  );
+  // 2028-03-01 eve20 -> 2028-02-29 20:00 北京时间 = 2028-02-29T12:00:00Z
+  assert.equal(
+    computeEventPushAt({
+      date: '2028-03-01',
+      time: '',
+      reminders: [{ kind: 'preset', preset: 'eve20' }],
+    }),
+    Date.parse('2028-02-29T12:00:00Z')
+  );
+});
+
+test('push-time: 多项提醒优先 m0 → morning8 → 最早合法一项，不随当前时间滚动', () => {
+  // 定时包含 eve20、morning8、m30、m0 -> 优先 m0
+  assert.equal(
+    computeEventPushAt({
+      date: '2027-01-15',
+      time: '15:00',
+      reminders: [
+        { kind: 'preset', preset: 'eve20' },
+        { kind: 'preset', preset: 'morning8' },
+        { kind: 'preset', preset: 'm30' },
+        { kind: 'preset', preset: 'm0' },
+      ],
+    }),
+    Date.parse('2027-01-15T07:00:00Z')
+  );
+
+  // 定时无 m0，含 morning8 与 h1 -> 优先 morning8
+  assert.equal(
+    computeEventPushAt({
+      date: '2027-01-15',
+      time: '15:00',
+      reminders: [
+        { kind: 'preset', preset: 'h1' },
+        { kind: 'preset', preset: 'morning8' },
+      ],
+    }),
+    Date.parse('2027-01-15T00:00:00Z')
+  );
+
+  // 全天含 eve20 和 morning8 -> 优先 morning8
+  assert.equal(
+    computeEventPushAt({
+      date: '2027-01-15',
+      time: '',
+      reminders: [
+        { kind: 'preset', preset: 'eve20' },
+        { kind: 'preset', preset: 'morning8' },
+      ],
+    }),
+    Date.parse('2027-01-15T00:00:00Z')
+  );
+
+  // 定时无 m0 和 morning8 -> 取最早合法一项（h2 早于 m30）
+  assert.equal(
+    computeEventPushAt({
+      date: '2027-01-15',
+      time: '15:00',
+      reminders: [
+        { kind: 'preset', preset: 'm30' },
+        { kind: 'preset', preset: 'h2' },
+        { kind: 'abs', at: '2027-01-15T14:15' },
+      ],
+    }),
+    Date.parse('2027-01-15T05:00:00Z')
+  );
+
+  // abs 提醒早于 m30 -> 选 abs
+  assert.equal(
+    computeEventPushAt({
+      date: '2027-01-15',
+      time: '15:00',
+      reminders: [
+        { kind: 'preset', preset: 'm30' },
+        { kind: 'abs', at: '2027-01-14T21:00' },
+      ],
+    }),
+    Date.parse('2027-01-14T13:00:00Z')
+  );
+
+  // 过去日期不滚到下一项，仍返回最早/优先项本身
+  assert.equal(
+    computeEventPushAt({
+      date: '2026-01-01',
+      time: '10:00',
+      reminders: [
+        { kind: 'preset', preset: 'm0' },
+        { kind: 'abs', at: '2029-01-01T10:00' },
+      ],
+    }),
+    Date.parse('2026-01-01T02:00:00Z')
+  );
+});
+
+test('push-time: 空列表、非活跃、软删、非法/未知提醒与 remindersJson 边界', () => {
+  assert.equal(computeEventPushAt({ date: '2027-01-15', time: '15:00', reminders: [] }), null);
+  assert.equal(computeEventPushAt({ date: '2027-01-15', time: '15:00', remindersJson: '[]' }), null);
+  assert.equal(computeEventPushAt({ date: '2027-01-15', time: '15:00', remindersJson: '{bad' }), null);
+  assert.equal(
+    computeEventPushAt({ date: '2027-01-15', time: '15:00', remindersJson: '[{"kind":"preset","preset":"m0"}]' }),
+    Date.parse('2027-01-15T07:00:00Z')
+  );
+
+  // 非 active / 软删 / 非 other / 非 Asia/Shanghai
+  const base = { date: '2027-01-15', time: '15:00', reminders: [{ kind: 'preset', preset: 'm0' }] };
+  assert.equal(computeEventPushAt({ ...base, status: 'done' }), null);
+  assert.equal(computeEventPushAt({ ...base, status: 'cancelled' }), null);
+  assert.equal(computeEventPushAt({ ...base, deletedAt: 123 }), null);
+  assert.equal(computeEventPushAt({ ...base, deleted_at: 123 }), null);
+  assert.equal(computeEventPushAt({ ...base, category: 'vaccine' }), null);
+  assert.equal(computeEventPushAt({ ...base, timezone: 'UTC' }), null);
+
+  // 未知 preset、全天配定时 preset、非法 abs/date/time
+  assert.equal(computeEventPushAt({ date: '2027-01-15', time: '15:00', reminders: [{ kind: 'preset', preset: 'nope' }] }), null);
+  assert.equal(computeEventPushAt({ date: '2027-01-15', time: '', reminders: [{ kind: 'preset', preset: 'm0' }] }), null);
+  assert.equal(computeEventPushAt({ date: '2027-01-15', time: '15:00', reminders: [{ kind: 'abs', at: '2027-02-29T10:00' }] }), null);
+  assert.equal(computeEventPushAt({ date: '2027-01-15', time: '15:00', reminders: [{ kind: 'abs', at: '2027-01-15T24:00' }] }), null);
+  assert.equal(computeEventPushAt({ date: '2027-02-29', time: '15:00', reminders: [{ kind: 'preset', preset: 'm0' }] }), null);
+  assert.equal(computeEventPushAt({ date: '2027-01-15', time: '25:00', reminders: [{ kind: 'preset', preset: 'm0' }] }), null);
+
+  // 混合非法与合法项 -> 忽略非法，保留合法
+  assert.equal(
+    computeEventPushAt({
+      date: '2027-01-15',
+      time: '15:00',
+      reminders: [
+        { kind: 'preset', preset: 'unknown' },
+        { kind: 'abs', at: 'invalid' },
+        { kind: 'preset', preset: 'm30' },
+      ],
+    }),
+    Date.parse('2027-01-15T06:30:00Z')
+  );
+});
+
+test('formatPushMessage: 直白醒目标题 + 北京时间，控制字符清洗、截断保护与零敏感泄漏', () => {
+  assert.deepEqual(
+    formatPushMessage({ title: '取快递', date: '2027-01-15', time: '15:00', note: '门卫处密码1234', url: 'https://evil.example' }),
+    { title: '家有朝朝', body: '取快递 · 2027-01-15 15:00' }
+  );
+  assert.deepEqual(
+    formatPushMessage({ title: '交水电费', date: '2027-01-15', time: '' }),
+    { title: '家有朝朝', body: '交水电费 · 2027-01-15 全天' }
+  );
+
+  // 控制字符、尖括号、双向控制符清洗
+  const sanitized = formatPushMessage({
+    title: '买\x00牛奶\n<script>\u202E去超市',
+    date: '2027-01-15',
+    time: '18:00',
+  });
+  assert.equal(sanitized.body, '买牛奶 script去超市 · 2027-01-15 18:00');
+  assert.doesNotMatch(sanitized.body, /[<>\x00-\x1f\u202E]/);
+
+  // 超 60 码点安全截断（含 emoji，不拆分代理对）
+  const longTitle = '📦'.repeat(65);
+  const truncated = formatPushMessage({ title: longTitle, date: '2027-01-15', time: '09:00' });
+  const titlePart = truncated.body.split(' · ')[0];
+  assert.equal(Array.from(titlePart).length, 60);
+
+  // 正常普通日程（含英文 contact 不误命中 ct、斜杠商品名不误命中域名）保持直白醒目
+  assert.deepEqual(
+    formatPushMessage({ title: '整理书架', date: '2027-01-15', time: '15:00' }),
+    { title: '家有朝朝', body: '整理书架 · 2027-01-15 15:00' }
+  );
+  assert.deepEqual(
+    formatPushMessage({ title: '买菜', date: '2027-01-15', time: '' }),
+    { title: '家有朝朝', body: '买菜 · 2027-01-15 全天' }
+  );
+  assert.deepEqual(
+    formatPushMessage({ title: '买苹果/香蕉', date: '2027-01-15', time: '15:00' }),
+    { title: '家有朝朝', body: '买苹果/香蕉 · 2027-01-15 15:00' }
+  );
+  assert.deepEqual(
+    formatPushMessage({ title: '联系contact取件', date: '2027-01-15', time: '15:00' }),
+    { title: '家有朝朝', body: '联系contact取件 · 2027-01-15 15:00' }
+  );
+
+  // URL（含裸域名路径与 mailto）/ 令牌（含 +/ Base64）/ 敏感医疗关键词（含全角与零宽绕过）回退安全文案，定时保留北京时间时刻
+  for (const badTitle of [
+    '宝宝疫苗',
+    '体检安排',
+    '用药提醒',
+    '维生素Ｋ１',
+    '明天抽血',
+    '空腹验血',
+    '测血糖',
+    '去化验\u200b结果',
+    '血常规复诊',
+    '预约B超',
+    '做CT检查',
+    'MRI复查',
+    'MRI scan',
+    'Book MRI',
+    'CT scan',
+    'Ｂｏｏｋ　ＭＲＩ',
+    '取处方单',
+    '打印病历',
+    'https://evil.example/secret',
+    'ｈｔｔｐｓ：／／evil.example',
+    'www.evil.example',
+    'example.org/pickup?code=1234',
+    'ｅｘａｍｐｌｅ．ｏｒｇ／ｐｉｃｋｕｐ',
+    'mailto:parent@example.org',
+    'cdev1_secretToken123456',
+    'c\u200bag1_abcdef123456',
+    'brs1_abcdef123456',
+    'agenda1_abcdef123456',
+    '密钥 abcdefghijklmnopqrstuvwx123456',
+    'key YWIrL2NkLzEyMzQ1Njc4OTAxMjM0NTY3ODk=',
+  ]) {
+    assert.deepEqual(
+      formatPushMessage({ title: badTitle, date: '2027-01-15', time: '09:00', note: '隐私' }),
+      { title: '家有朝朝', body: '北京时间 09:00 日程提醒（点开查看）' },
+      `定时敏感标题应安全回退: ${badTitle}`
+    );
+    assert.deepEqual(
+      formatPushMessage({ title: badTitle, date: '2027-01-15', time: '' }),
+      { title: '家有朝朝', body: '你有一条日程提醒，点开查看' },
+      `全天敏感标题应安全回退: ${badTitle}`
+    );
+  }
+
+  // 非普通/非活跃/软删回退兜底文案，绝不泄漏原字段及时间
+  for (const bad of [
+    { title: '取快递', date: '2027-01-15', time: '09:00', category: 'vaccine' },
+    { title: '取快递', date: '2027-01-15', time: '09:00', status: 'done' },
+    { title: '取快递', date: '2027-01-15', time: '09:00', deletedAt: 100 },
+  ]) {
+    assert.deepEqual(formatPushMessage(bad), { title: '家有朝朝', body: '你有一条日程提醒，点开查看' });
+  }
+});

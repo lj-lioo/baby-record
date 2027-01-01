@@ -15,6 +15,7 @@ import {
   rebaseRemindersOnUpdate,
   validateTitle,
 } from './domain.mjs';
+import { computeEventPushAt } from './push-time.mjs';
 
 /**
  * @typedef {'device' | 'grant'} ActorType
@@ -417,6 +418,15 @@ export async function createEvents(db, input) {
   for (let i = 0; i < dates.length; i++) {
     const eid = eventIds[i];
     const date = dates[i];
+    const pushAt = computeEventPushAt({
+      date,
+      time,
+      reminders,
+      status: 'active',
+      deletedAt: null,
+      category: 'other',
+      timezone: 'Asia/Shanghai',
+    });
     const sourceLabelSql =
       actorType === 'device'
         ? `COALESCE((SELECT label FROM devices WHERE space_id = ? AND device_id = ?), '')`
@@ -432,12 +442,12 @@ export async function createEvents(db, input) {
           `INSERT INTO events (
              space_id, event_id, title, title_norm, date, time, timezone, category, note,
              reminders_json, status, completed_at, source_type, source_id, source_label,
-             revision, created_at, updated_at, updated_by_type, updated_by_id, deleted_at, last_mutation_id
+             revision, created_at, updated_at, updated_by_type, updated_by_id, deleted_at, last_mutation_id, push_at
            )
            SELECT
              ?, ?, ?, ?, ?, ?, 'Asia/Shanghai', 'other', ?,
              ?, 'active', NULL, ?, ?, ${sourceLabelSql},
-             1, ?, ?, ?, ?, NULL, ?
+             1, ?, ?, ?, ?, NULL, ?, ?
            WHERE EXISTS (SELECT 1 FROM spaces WHERE space_id = ? AND status = 'active')
              AND ${authClause}
              AND NOT EXISTS (
@@ -464,6 +474,7 @@ export async function createEvents(db, input) {
           actorType,
           actorId,
           mutId,
+          pushAt,
           spaceId,
           ...authBinds,
           spaceId,
@@ -761,8 +772,11 @@ async function mutateEvent(db, input, payloadHash, change) {
 
   const now = input.now ?? Date.now();
   const permissionColumn = change ? 'can_update' : 'can_delete';
-  let setClause = 'deleted_at = ?';
+  let setClause = 'deleted_at = ?, push_at = NULL';
   let values = [now];
+  /** @type {number | null} */
+  let nextPushAt = null;
+  let deliveryErrorCode = 'event_deleted';
   if (change) {
     const { title, titleNorm, date, time, noteInput, remindersInput, statusInput } = change;
     let nextReminders;
@@ -785,10 +799,20 @@ async function mutateEvent(db, input, payloadHash, change) {
       throw err;
     }
 
-    setClause = 'title = ?, title_norm = ?, date = ?, time = ?, reminders_json = ?';
-    values = [title, titleNorm, date, time, JSON.stringify(nextReminders)];
+    const nextStatus = actorType === 'device' ? (statusInput ?? 'active') : 'active';
+    nextPushAt = computeEventPushAt({
+      date,
+      time,
+      reminders: nextReminders,
+      status: nextStatus,
+      deletedAt: null,
+      category: 'other',
+      timezone: 'Asia/Shanghai',
+    });
+    deliveryErrorCode = nextStatus !== 'active' ? 'event_inactive' : 'event_rescheduled';
+    setClause = 'title = ?, title_norm = ?, date = ?, time = ?, reminders_json = ?, push_at = ?';
+    values = [title, titleNorm, date, time, JSON.stringify(nextReminders), nextPushAt];
     if (actorType === 'device') {
-      const nextStatus = statusInput ?? 'active';
       setClause += ', note = ?, status = ?, completed_at = ?';
       values.push(noteInput ?? String(before.note || ''), nextStatus, nextStatus === 'done' ? now : null);
     }
@@ -882,6 +906,16 @@ async function mutateEvent(db, input, payloadHash, change) {
   }
 
   stmts.push(
+    db
+      .prepare(
+        `UPDATE push_deliveries
+         SET state = 'skipped', error_code = ?, claim_id = NULL, lease_until = NULL, updated_at = ?
+         WHERE space_id = ? AND event_id = ?
+           AND (state = 'pending' OR (state = 'sending' AND dispatch_at IS NULL))
+           AND (? IS NULL OR trigger_at != ?)
+           AND EXISTS (SELECT 1 FROM events WHERE space_id = ? AND event_id = ? AND last_mutation_id = ?)`
+      )
+      .bind(deliveryErrorCode, now, spaceId, eventId, nextPushAt, nextPushAt, spaceId, eventId, mutId),
     db
       .prepare(
         `INSERT INTO changes (space_id, seq, entity_type, entity_id, revision, change_type, created_at)
@@ -1040,7 +1074,7 @@ export async function undoAudit(db, input) {
         db
           .prepare(
             `UPDATE events
-             SET deleted_at = ?, revision = revision + 1, updated_at = ?,
+             SET deleted_at = ?, push_at = NULL, revision = revision + 1, updated_at = ?,
                  updated_by_type = 'device', updated_by_id = ?, last_mutation_id = ?
              WHERE space_id = ? AND event_id = ? AND revision = ? AND deleted_at IS NULL
                AND EXISTS (SELECT 1 FROM spaces WHERE space_id = ? AND status = 'active')
@@ -1049,18 +1083,39 @@ export async function undoAudit(db, input) {
                    AND status = 'active' AND role = 'admin'
                )`
           )
-          .bind(now, now, actorId, mutId, spaceId, eid, Number(afterVersions[eid]), spaceId, spaceId, actorId)
+          .bind(now, now, actorId, mutId, spaceId, eid, Number(afterVersions[eid]), spaceId, spaceId, actorId),
+        db
+          .prepare(
+            `UPDATE push_deliveries
+             SET state = 'skipped', error_code = 'event_deleted', claim_id = NULL,
+                 lease_until = NULL, updated_at = ?
+             WHERE space_id = ? AND event_id = ?
+               AND (state = 'pending' OR (state = 'sending' AND dispatch_at IS NULL))
+               AND EXISTS (SELECT 1 FROM events WHERE space_id = ? AND event_id = ? AND last_mutation_id = ?)`
+          )
+          .bind(now, spaceId, eid, spaceId, eid, mutId)
       );
     }
   } else if (auditRow.action === 'event_update') {
     const eid = targetIds[0];
     if (!before) return fail(409, 'rejected', 'not_undoable', '缺少撤销前快照', { requestId });
+    const restoredStatus = before.status ?? 'active';
+    const restoredPushAt = computeEventPushAt({
+      date: before.date,
+      time: before.time,
+      remindersJson: before.reminders_json ?? '[]',
+      status: restoredStatus,
+      deletedAt: null,
+      category: 'other',
+      timezone: 'Asia/Shanghai',
+    });
+    const undoDeliveryErr = restoredStatus !== 'active' ? 'event_inactive' : 'event_rescheduled';
     stmts.push(
       db
         .prepare(
           `UPDATE events
            SET title = ?, title_norm = ?, date = ?, time = ?, note = ?, reminders_json = ?,
-               status = ?, completed_at = ?, revision = revision + 1, updated_at = ?,
+               status = ?, completed_at = ?, push_at = ?, revision = revision + 1, updated_at = ?,
                updated_by_type = 'device', updated_by_id = ?, last_mutation_id = ?
            WHERE space_id = ? AND event_id = ? AND revision = ? AND deleted_at IS NULL
              AND EXISTS (SELECT 1 FROM spaces WHERE space_id = ? AND status = 'active')
@@ -1076,8 +1131,9 @@ export async function undoAudit(db, input) {
           before.time,
           before.note ?? '',
           before.reminders_json ?? '[]',
-          before.status ?? 'active',
+          restoredStatus,
           before.completed_at ?? null,
+          restoredPushAt,
           now,
           actorId,
           mutId,
@@ -1087,15 +1143,41 @@ export async function undoAudit(db, input) {
           spaceId,
           spaceId,
           actorId
+        ),
+      db
+        .prepare(
+          `UPDATE push_deliveries
+           SET state = 'skipped', error_code = ?, claim_id = NULL,
+               lease_until = NULL, updated_at = ?
+           WHERE space_id = ? AND event_id = ?
+             AND (state = 'pending' OR (state = 'sending' AND dispatch_at IS NULL))
+             AND (? IS NULL OR trigger_at != ?)
+             AND EXISTS (SELECT 1 FROM events WHERE space_id = ? AND event_id = ? AND last_mutation_id = ?)`
         )
+        .bind(undoDeliveryErr, now, spaceId, eid, restoredPushAt, restoredPushAt, spaceId, eid, mutId)
     );
   } else {
     const eid = targetIds[0];
+    const current = await db
+      .prepare('SELECT date, time, reminders_json, status, timezone, category FROM events WHERE space_id = ? AND event_id = ?')
+      .bind(spaceId, eid)
+      .first();
+    const restoredPushAt = current
+      ? computeEventPushAt({
+          date: current.date,
+          time: current.time,
+          remindersJson: current.reminders_json,
+          status: current.status,
+          deletedAt: null,
+          category: current.category,
+          timezone: current.timezone,
+        })
+      : null;
     stmts.push(
       db
         .prepare(
           `UPDATE events
-           SET deleted_at = NULL, revision = revision + 1, updated_at = ?,
+           SET deleted_at = NULL, push_at = ?, revision = revision + 1, updated_at = ?,
                updated_by_type = 'device', updated_by_id = ?, last_mutation_id = ?
            WHERE space_id = ? AND event_id = ? AND revision = ? AND deleted_at IS NOT NULL
              AND EXISTS (SELECT 1 FROM spaces WHERE space_id = ? AND status = 'active')
@@ -1104,7 +1186,7 @@ export async function undoAudit(db, input) {
                  AND status = 'active' AND role = 'admin'
              )`
         )
-        .bind(now, actorId, mutId, spaceId, eid, Number(afterVersions[eid]), spaceId, spaceId, actorId)
+        .bind(restoredPushAt, now, actorId, mutId, spaceId, eid, Number(afterVersions[eid]), spaceId, spaceId, actorId)
     );
   }
 
