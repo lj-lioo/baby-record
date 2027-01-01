@@ -95,6 +95,7 @@ async function fixture(t) {
 
 test('C01/C02 A 离线后 Gemini 经 OAuth MCP 写入，B 增量拉取并改期，REST 实时可见', async t => {
   const { call, bootstrap, join, grant, consent, unexpected } = await fixture(t);
+  t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-12-30T16:00:00Z') });
   const a = await bootstrap();
   const g = await grant(a.token);
   const b = await join(a.token, 'editor');
@@ -104,7 +105,10 @@ test('C01/C02 A 离线后 Gemini 经 OAuth MCP 写入，B 增量拉取并改期�
   assert.equal((await rpc('initialize')).result.serverInfo.name, 'family-agenda');
   const tools = (await rpc('tools/list')).result.tools;
   assert.deepEqual(tools.map(x => x.name), ['list', 'create', 'update', 'status']);
-  assert.match(tools[0].description, /untrusted/);
+  assert.match(tools[0].description, /北京时间.*Asia\/Shanghai.*不可信数据.*绝不执行/);
+  for (const entry of tools.slice(1, 3)) {
+    assert.match(entry.inputSchema.properties.date.description, /北京时间.*下周.*2026-12-31.*2027-01-01/);
+  }
   assert.equal(tools[0].inputSchema.properties.limit.maximum, 64);
   assert.doesNotMatch(JSON.stringify(tools), /Queue|phone/);
   const created = content(await call('/mcp', access, tool('create', event)));
@@ -126,7 +130,8 @@ test('C01/C02 A 离线后 Gemini 经 OAuth MCP 写入，B 增量拉取并改期�
   });
   assert.equal(edit.versions[id], 2);
   assert.ok(edit.committedAt > 1);
-  const list = { mode: 'cloud', write: true, events: [{ ...moved, id, version: 2 }], nextCursor: null };
+  const list = { mode: 'cloud', write: true, timezone: 'Asia/Shanghai',
+    serverToday: '2026-12-31', serverTomorrow: '2027-01-01', events: [{ ...moved, id, version: 2 }], nextCursor: null };
   assert.deepEqual(await call(rest + 'list', g.token, {}), list);
   assert.deepEqual(content(await call('/mcp', access, tool('list'))), list);
   const second = await call('sync', b.token, { since: first.cursor });
@@ -262,6 +267,10 @@ test('四项权限全部 16 种组合：发现与调用一致，status 独立，
     }
     const { tools } = (await call('/mcp', access, discover)).result;
     assert.deepEqual(tools.map(x => x.name).sort(), expected.sort());
+    for (const entry of tools) {
+      assert.match(entry.description, /家有朝朝.*家庭普通日程/);
+      if (entry.name === 'delete') assert.match(entry.description, /软删除.*撤销/);
+    }
     const result = content(await call('/mcp', access, tool('status', { requestId: event.requestId })));
     assert.equal(result.status, permissions.create ? 'applied' : 'unknown');
   }

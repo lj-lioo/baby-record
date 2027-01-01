@@ -22,7 +22,7 @@ import {
   ROLE_RESELECT_HINT, ADMIN_ROLES, ELDER_ROLES, roleCapabilityText, openRolePicker, copyInviteFor,
 } from '../roles.js';
 // 本组 JS 文件的版本（每次发布与 config.js 的 appVersion、sw.js 的 VERSION 一起改）；两者不一致说明 JS 还是旧缓存
-export const APP_BUILD = '1.21.0';
+export const APP_BUILD = '1.22.0';
 
 const HELP_ENTRY = `<button class="card settings-help-entry" type="button" id="openSettingsHelp" aria-haspopup="dialog">
   <span class="settings-help-icon" aria-hidden="true">📖</span>
@@ -82,7 +82,7 @@ function cloudAgendaEntryText() {
   if (b.pending) parts.push(`${b.pending} 待同步`);
   if (b.conflicts) parts.push(`${b.conflicts} 冲突`);
   if (b.failed) parts.push(`${b.failed} 失败`);
-  return `☁️ 云端普通日程（方案 C）${parts.length ? `（${parts.join(' / ')}）` : ''}　›`;
+  return `☁️ 云端普通日程${parts.length ? `（${parts.join(' / ')}）` : ''}　›`;
 }
 
 export function renderSettings(root) {
