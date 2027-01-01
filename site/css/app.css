@@ -172,6 +172,8 @@ a { color: var(--primary-dark); }
 .chip-btn.apple { background: #1F1F24; color: #fff; }
 .chip-btn.done-btn { background: var(--checkup); color: #fff; }
 .ca-grant { padding: 12px 0; border-top: 1px solid var(--line); overflow-wrap: anywhere; }
+#ca-grants-card h5 { border-top: 1px solid var(--line); padding-top: 14px; margin: 12px 0 8px; font-size: 15px; }
+#ca-agent-name::placeholder { color: var(--muted); opacity: 1; }
 .ca-grant b, .ca-permissions { color: var(--ink); font-size: 15px; }
 .ca-grant .btn-row { margin-top: 8px; }
 .ca-grant .chip-btn { background: var(--tile); min-height: 42px; }

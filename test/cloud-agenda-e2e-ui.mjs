@@ -33,7 +33,7 @@ const TOMORROW = '2026-12-31';
 
 const enabledConfigJs = `window.BABY_CONFIG = {
   pushApi: '',
-  appVersion: '1.21.0',
+  appVersion: '1.22.0',
   syncApi: '',
   photoApi: '',
   cloudAgendaEnabled: true,
@@ -116,6 +116,18 @@ async function setupBackend(t) {
   return { db, DB, env, fetchWorker, issueBootstrap, consentOAuth, callMcp, callDeviceApi };
 }
 
+async function checkFamilyPanel(page, roleLabel) {
+  const text = await page.innerText('#sheet');
+  assert.doesNotMatch(text + await page.innerText('#cloudAgendaEntry'), /方案 C|MCP|OAuth|独立服务器数据库|cag1_|admin|editor|viewer/);
+  assert.match(text, /普通日程会以明文保存在云端.*家人和已授权的 AI 按权限查看和管理/);
+  assert.match(text, /医疗、用药、疫苗、体检、喂养、洗澡、K1、AD 等照护记录默认只保存在本机。开启家庭同步后，会先在本机加密再同步/);
+  assert.match(text, /相册原图和视频会以普通文件另存到照片服务，即使没开家庭同步也能上传/);
+  assert.match(text, /照护记录和相册都不会进入云端普通日程/);
+  assert.doesNotMatch(text, /相册[^。\n]*只保存在本机/);
+  if (roleLabel) assert.ok(text.includes(roleLabel));
+  assert.equal(await page.locator('#ca-grants-card').count(), 0);
+}
+
 async function openContext(browser, backend, { role = '爸爸', configJs = enabledConfigJs, initData = {}, routePath = '/#/', isOffline = () => false } = {}) {
   const ctx = await browser.newContext({
     viewport: { width: 390, height: 844 },
@@ -192,6 +204,10 @@ test('黄金闭环（C01 + C02）：手机 A 离线后 AI 直写 -> 手机 B 同
   // 1) 手机 A（Context A）引导绑定管理员 + 签发 Gemini 授权 + 生成手机 B 邀请码
   const phoneA = await openContext(browser, backend, { routePath: '/#/settings' });
   await phoneA.page.click('#cloudAgendaEntry');
+  assert.equal(await phoneA.page.innerText('#appVer'), '宝宝记录 v1.22.0');
+  assert.equal(await phoneA.page.getAttribute('#ca-boot-label', 'placeholder'), '例如：我的手机');
+  assert.equal(await phoneA.page.getAttribute('#ca-join-label', 'placeholder'), '例如：家人的手机');
+  await checkFamilyPanel(phoneA.page);
   await phoneA.page.fill('#ca-boot-code', bootCode);
   await phoneA.page.fill('#ca-space-name', '朝朝E2E空间');
   await phoneA.page.fill('#ca-boot-label', '妈妈手机A');
@@ -256,6 +272,7 @@ test('黄金闭环（C01 + C02）：手机 A 离线后 AI 直写 -> 手机 B 同
   await phoneB.page.fill('#ca-join-label', '爸爸手机B');
   await phoneB.page.click('#ca-join-submit');
   await phoneB.page.waitForSelector('#ca-sync-now');
+  await checkFamilyPanel(phoneB.page, '可编辑');
   await phoneB.page.click('#ca-close');
 
   // 回到首页点击同步按钮并切到 2027年1月
@@ -401,6 +418,11 @@ test('A2 双层只读（viewer 设备 + 服务端 403）与本地只读角色无
   await phoneC.page.goto(BASE + '/#/care');
   await phoneC.page.waitForSelector('.care-plan[data-source="cloud"]');
   assert.equal(await phoneC.page.locator('.care-plan[data-source="cloud"] [data-plan-action]').count(), 0);
+
+  await phoneC.page.goto(BASE + '/#/settings');
+  await phoneC.page.click('#cloudAgendaEntry');
+  await phoneC.page.waitForSelector('#ca-sync-now');
+  await checkFamilyPanel(phoneC.page, '仅查看');
 
   // 页面内直调写 API 被服务端 403 拒绝
   const writeStatus = await phoneC.page.evaluate(async ({ base, token, today }) => {
@@ -669,6 +691,12 @@ test('四项权限独立签发、原地调整、原 OAuth 删除并从日志撤�
   const form = page.locator('#ca-agent-scope');
   const option = (scope, key) => scope.locator(`[data-ca-permission="${key}"]`);
   const posts = () => cloudRequests.filter(r => r.method === 'POST' && r.path.includes('/grants'));
+  assert.deepEqual(await page.locator('#ca-grants-card h5').allTextContents(), ['签发新授权', '已授权智能体']);
+  assert.equal(await page.inputValue('#ca-agent-name'), '');
+  assert.equal(await page.getAttribute('#ca-agent-name', 'placeholder'), '例如：Gemini / GPT / 豆包');
+  await page.click('#ca-grant-btn');
+  await waitToastContains(page, '请填写智能体名称');
+  assert.equal(posts().length, 0);
   await page.fill('#ca-agent-name', '千问');
   await option(form, 'read').uncheck();
   assert.match(await form.innerText(), /未勾选查询时，智能体只能凭已知编号操作/);

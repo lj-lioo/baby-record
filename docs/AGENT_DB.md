@@ -3,7 +3,7 @@
 只记录可安全公开的工程上下文。使用方法：先读「当前状态」「踩坑」，只从日志找与本次修改相关的记录。
 
 ## 当前状态
-- 代码基线：`v1.21.0`。静态 iPhone PWA，默认本机存储，可选 Cloudflare Worker/D1 密文同步。独立云端普通日程入口已开启，绑定后可选存入云端。部署从 `main` 通过 GitHub Actions 发 `site/` 到 GitHub Pages。架构参见 [README](../README.md)，最新代码和部署记录优先。
+- 代码基线：`v1.22.0`（待发布）。静态 iPhone PWA，默认本机存储，可选 Cloudflare Worker/D1 密文同步。独立云端普通日程入口已开启，绑定后可选存入云端。部署从 `main` 通过 GitHub Actions 发 `site/` 到 GitHub Pages。架构参见 [README](../README.md)，最新代码和部署记录优先。
 - 记录以本地自然日归组，不重写旧事件时间；跨午夜睡眠按各日分摊。
 - 今日擦脸是独立的每日四次未定时计数，可撤销；维生素 K1 按日程展示，不是常驻卡。
 - 洗澡到期后保留至勾选，实际勾选日加三天再次出现；不是预排固定日历系列。
@@ -19,7 +19,18 @@
 
 ## 变更日志（新在前）
 ### 2027-01-01 · 相册月初回归（item 29）
+- PR #41 同步 main 的 #42（efc90e98）时仅本日志冲突，保留双方记录，相册测试与 main 一致。合并后相册单测、check:guard 和 diff --check 通过，未改产品或部署，Linux CI 待确认。
 - `test/album-optimized-ui.mjs` 按样本日期判断昨天是否跨月，分月核对拼图、记录数和折叠行为，避免月初多一张历史卡片导致计数错误和选择器歧义；真实 1 月 1 日和模拟 1 月 15 日均通过，未改产品、未部署，全量回归待跑。
+
+### 2027-01-01 · 云端普通日程与授权界面（item 28，v1.22.0，二轮独立只读复核 PASS）
+- 首轮审查发现相册误列为默认仅存本机。核对照片服务配置和上传代码后，`site/js/views/cloud-agenda.js` 分开说明照护记录默认留在本机、家庭同步前加密，以及相册原图和视频即使未开家庭同步也可作为普通文件上传到照片服务。两者均不进入云端普通日程。`test/cloud-agenda-e2e-ui.mjs` 分项检查文案并防止再误报。修后复跑 UI 13/13、API/鉴权/仓储 33/33、guard 和 diff --check 通过，二轮复核无遗留 P0/P1/P2，未部署。
+- `agenda/cloud/agent-api.mjs` 和 `agenda/api.mjs` 用中文说明家庭普通日程、北京时间和跨年换算。仅云端 REST/MCP 的 `list` 追加 `timezone: Asia/Shanghai`、`serverToday`、`serverTomorrow`，按请求取一次北京时间并推算次日。比对基线，除描述外工具名和参数约束一致，未改旧中转行为、OAuth、权限、SQL、冲突和撤销。
+- `site/js/views/cloud-agenda.js`、`site/css/app.css` 分隔新授权与已有授权，名称留空并沿用空提交校验，设备名示例不预设角色。绑定前后均说明普通日程云端明文保存及照护记录、相册不会上传到该空间。核对 `store.js` 本地 JSON 保存和可选家庭加密同步，避免把同步前加密误写成本地存储加密。`site/config.js`、`site/sw.js`、`site/js/views/settings.js` 对齐版本并简化入口。
+- `test/cloud-agenda-api.test.mjs` 在北京午夜固定时钟，保留原响应完整断言并校验 2026-12-31 → 2027-01-01 和中文工具说明。`test/cloud-agenda-e2e-ui.mjs` 核对标题、空名称不发请求、中性占位、成员界面、隐私与设置版本。
+- Windows 合成数据验证：API/鉴权/仓储 33/33，云端 E2E 13/13，guard 通过（73 个脚本、70 个预缓存文件），verify 38/39（失败），defects 无登记用例，diff --check 通过。另以内存方式复用 startup-cache-ui 测试，旧版静态文件从 a743da50 读取，离线启动和升级到 v1.22.0 后缓存清理、单次重载通过。
+- 2027-01-01 `test/album-optimized-ui.mjs:22` 预期 1 个历史月份，昨天和两个月前实际分属两个历史月。单跑及以内存替换恢复 a743da50 前端均复现 2 ≠ 1。相册测试超出本单范围，建议另单固定合成时钟。
+- `agenda/` 只读审计：3 项 high 均属开发链 wrangler 4.177.0 → miniflare 5.20261217.1 → ws 8.23.1（拒绝服务）。生产审计为 0，Worker 入口无此依赖路径，未构建产物。审计建议降至 wrangler 3.107.3，跨主版本有风险。另单跟进兼容的 4.x 引入 ws ≥8.23.4，复核审计和本地模拟。未改依赖或锁文件。
+- 未部署，零 D1 迁移。独立审查及授权后先部署日程 Worker，再合并 PR 由 Pages 发布。未验 Actions、线上 Gemini 会话或真机。
 
 ### 2026-12-31 · 方案 C 智能体分项授权与可撤销删除（item 27，第三轮独立盲审 PASS）
 - **验收与交付**　第三轮独立只读盲审确认前两轮问题全部关闭，无遗留 P0/P1/P2。交付分支 `feat/agent-granular-permissions`，提交前复跑 `npm run test:defects`（90 秒）剩余 0 项。未合并或部署，Linux CI 和线上验证待确认。

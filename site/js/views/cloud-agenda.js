@@ -29,10 +29,16 @@ import { closeSheet, confirmSheet, esc, openSheet, toast } from '../ui.js';
  * @typedef {import('../cloud-agenda-store.js').CloudOutboxItem} CloudOutboxItem
  */
 
+const PRIVACY_NOTICE = `<p class="note small">选择存入云端的普通日程会以<b>明文</b>保存在云端，方便家人和已授权的 AI 按权限查看和管理。<br>
+  医疗、用药、疫苗、体检、喂养、洗澡、K1、AD 等照护记录默认只保存在本机。开启家庭同步后，会先在本机加密再同步。<br>
+  相册原图和视频会以普通文件另存到照片服务，即使没开家庭同步也能上传。<br>
+  <b>照护记录和相册都不会进入云端普通日程。</b><br>
+  云端日程与手机中转各自独立，授权码不能通用。</p>`;
+
 const ROLE_LABELS = {
   admin: '管理员（可读写与管理设备/授权）',
   editor: '可编辑（可读写普通日程）',
-  viewer: '只读（仅可查看）',
+  viewer: '仅查看',
 };
 
 const ACTION_LABELS = {
@@ -201,7 +207,7 @@ function showOneTimeGrantToken(agentName, token, permissions) {
     <h3>☁️ 智能体授权已签发</h3>
     <p class="small"><b>${esc(agentName)}</b>（${permissionText(permissions)}）</p>
     <div class="note small" role="alert">
-      <b>请立即复制并妥善保存！</b>此 <code>cag1_</code> 授权码<b>仅本次显示</b>，关闭本弹窗后服务器和本机都不会再次展示明文。不要发到群聊或写入公开仓库。
+      <b>请立即复制并妥善保存！</b>此授权码<b>仅本次显示</b>，关闭本弹窗后服务器和本机都不会再次展示明文。不要发到群聊或写入公开仓库。
     </div>
     <div class="field" style="margin-top:10px">
       <label for="ca-grant-token-once">一次性明文授权码</label>
@@ -245,7 +251,7 @@ function showOneTimeInviteCode(inviteCode, role, expiresAt) {
   openSheet(`
     <h3>设备邀请码已生成</h3>
     <p class="small">角色：<b>${esc(ROLE_LABELS[role] || role)}</b> · 有效期至 ${esc(fmtTs(expiresAt))}</p>
-    <p class="small muted">此邀请码仅可使用一次，请私下发给另一台家庭设备在「云端普通日程 → 加入已有空间」中填入。</p>
+    <p class="small muted">此邀请码仅可使用一次，请私下发给另一台家庭设备在「云端普通日程 → 加入家庭空间」中填入。</p>
     <div class="field">
       <label for="ca-invite-once">一次性邀请码</label>
       <input id="ca-invite-once" class="input" readonly value="${esc(secret)}" aria-label="设备邀请码">
@@ -280,28 +286,25 @@ function showOneTimeInviteCode(inviteCode, role, expiresAt) {
  */
 function renderUnboundSheet() {
   openSheet(`
-    <h3>☁️ 云端普通日程（方案 C）</h3>
-    <p class="note small">
-      <b>隐私与范围告知</b>：此功能使用<b>独立服务器数据库以明文存储普通日程</b>，不包含医疗、疫苗、体检、喂养、洗澡、K1、AD 或相册。<br>
-      它与旧版「AI 日程管理（手机中转）」完全独立，不共用授权码，也不读写本机家庭加密库。
-    </p>
+    <h3>☁️ 云端普通日程</h3>
+    ${PRIVACY_NOTICE}
     <section class="card" style="margin:10px 0">
-      <h4 style="margin:0 0 8px">方式一：首台管理员引导绑定</h4>
+      <h4 style="margin:0 0 8px">方式一：创建家庭空间（第一台手机）</h4>
       <div class="field"><label for="ca-boot-code">一次性引导码</label>
-        <input id="ca-boot-code" class="input" autocomplete="off" placeholder="输入服务端签发的引导码"></div>
+        <input id="ca-boot-code" class="input" autocomplete="off" placeholder="输入一次性引导码"></div>
       <div class="field"><label for="ca-space-name">家庭云端空间名称</label>
         <input id="ca-space-name" class="input" maxlength="60" placeholder="例如：家有朝朝云端日程"></div>
       <div class="field"><label for="ca-boot-label">本机设备名称</label>
-        <input id="ca-boot-label" class="input" maxlength="60" placeholder="例如：妈妈的 iPhone"></div>
+        <input id="ca-boot-label" class="input" maxlength="60" placeholder="例如：我的手机"></div>
       <button type="button" class="btn block" id="ca-boot-submit">绑定为首台管理员设备</button>
     </section>
     <section class="card" style="margin:10px 0">
-      <h4 style="margin:0 0 8px">方式二：加入已有空间（邀请码）</h4>
+      <h4 style="margin:0 0 8px">方式二：加入家庭空间（邀请码）</h4>
       <div class="field"><label for="ca-join-code">一次性设备邀请码</label>
         <input id="ca-join-code" class="input" autocomplete="off" placeholder="输入管理员生成的邀请码"></div>
       <div class="field"><label for="ca-join-label">本机设备名称</label>
-        <input id="ca-join-label" class="input" maxlength="60" placeholder="例如：爸爸的 iPhone"></div>
-      <button type="button" class="btn secondary block" id="ca-join-submit">加入云端空间</button>
+        <input id="ca-join-label" class="input" maxlength="60" placeholder="例如：家人的手机"></div>
+      <button type="button" class="btn secondary block" id="ca-join-submit">加入家庭空间</button>
     </section>
     <p class="bad small" id="ca-bind-err" role="alert" hidden></p>
     <button type="button" class="btn ghost block" id="ca-close">关闭</button>
@@ -374,7 +377,7 @@ function renderUnboundSheet() {
         });
         resetCloudAgendaClientState();
         await syncCloudAgenda({ force: true }).catch(() => {});
-        toast('已加入云端空间');
+        toast('已加入家庭空间');
         openCloudAgenda();
       } catch {
         showErr('网络请求失败，请稍后重试');
@@ -400,16 +403,14 @@ function renderBoundSheet(auth) {
     .sort((a, b) => a.date.localeCompare(b.date) || (a.time || '').localeCompare(b.time || ''));
 
   openSheet(`
-    <h3>☁️ 云端普通日程（方案 C）</h3>
-    <p class="note small">
-      <b>隐私告知</b>：云端普通日程以<b>明文</b>存储在独立服务器数据库，仅含普通日程（不含医疗、疫苗、体检、喂养、洗澡、K1、AD 或相册）。与旧「AI 日程管理（手机中转）」相互独立。
-    </p>
+    <h3>☁️ 云端普通日程</h3>
+    ${PRIVACY_NOTICE}
     ${clientStatus.authRevoked ? `<div class="note small" role="alert" id="ca-revoked-banner"><b>此设备凭据已被撤销</b>，同步已暂停。请核对或断开本机凭据后重新加入。</div>` : ''}
     <section class="card" style="margin:10px 0">
       <div class="kv"><span>空间编号</span><span>${esc(auth.spaceId)}</span></div>
       <div class="kv"><span>本机设备</span><span>${esc(auth.label || auth.deviceId)}</span></div>
       <div class="kv"><span>云端权限</span><span><b>${esc(ROLE_LABELS[auth.role] || auth.role)}</b></span></div>
-      <div class="kv"><span>同步游标</span><span>#${esc(String(cache.cursor))}</span></div>
+      <div class="kv"><span>同步进度</span><span>#${esc(String(cache.cursor))}</span></div>
       <div class="btn-row" style="margin-top:10px">
         <button type="button" class="btn" id="ca-sync-now">立即同步</button>
         <button type="button" class="btn danger" id="ca-disconnect">断开本机连接</button>
@@ -417,10 +418,10 @@ function renderBoundSheet(auth) {
     </section>
 
     <section class="card" id="ca-outbox-card" style="margin:10px 0">
-      <h4 style="margin:0 0 8px">待同步 / 冲突队列（${esc(String(outbox.length))}）</h4>
+      <h4 style="margin:0 0 8px">待同步或有冲突的操作（${esc(String(outbox.length))}）</h4>
       <div class="btn-row" style="margin-bottom:8px">
-        ${outbox.length && canLocalEdit ? '<button type="button" class="btn secondary" id="ca-outbox-retry">重试队列</button>' : ''}
-        <button type="button" class="btn ghost" id="ca-outbox-refresh">刷新服务端核对</button>
+        ${outbox.length && canLocalEdit ? '<button type="button" class="btn secondary" id="ca-outbox-retry">重新同步</button>' : ''}
+        <button type="button" class="btn ghost" id="ca-outbox-refresh">与云端核对</button>
       </div>
       ${outbox.length ? outbox.map((item) => `
         <div class="kv" style="flex-direction:column;align-items:flex-start;gap:4px;border-top:1px solid var(--line);padding:8px 0" data-ca-outbox="${esc(item.requestId)}">
@@ -436,7 +437,7 @@ function renderBoundSheet(auth) {
             ${canLocalEdit ? `<button type="button" class="chip-btn" data-ca-drop-req="${esc(item.requestId)}">放弃此条</button>` : ''}
           </div>
         </div>
-      `).join('') : '<p class="small muted" style="margin:0">队列为空，所有操作已与云端核对一致。</p>'}
+      `).join('') : '<p class="small muted" style="margin:0">所有操作已与云端核对一致。</p>'}
     </section>
 
     ${canManage ? `
@@ -444,9 +445,9 @@ function renderBoundSheet(auth) {
       <h4 style="margin:0 0 8px">家庭设备管理</h4>
       <div class="row2" style="margin-bottom:8px">
         <select id="ca-invite-role" class="input" aria-label="受邀设备角色">
-          <option value="editor">可编辑（editor）</option>
-          <option value="viewer">只读（viewer）</option>
-          <option value="admin">管理员（admin）</option>
+          <option value="editor">可编辑</option>
+          <option value="viewer">仅查看</option>
+          <option value="admin">管理员</option>
         </select>
         <button type="button" class="btn secondary" id="ca-invite-btn">生成邀请码</button>
       </div>
@@ -454,9 +455,10 @@ function renderBoundSheet(auth) {
     </section>
 
     <section class="card" id="ca-grants-card" style="margin:10px 0">
-      <h4 style="margin:0 0 8px">云端智能体授权（独立于旧中转）</h4>
+      <h4 style="margin:0 0 8px">云端智能体授权</h4>
+      <h5>签发新授权</h5>
       <div class="field"><label for="ca-agent-name">智能体名称</label>
-        <input id="ca-agent-name" class="input" maxlength="60" placeholder="如 Gemini、GPT、豆包、DeepSeek、千问" value="Gemini"></div>
+        <input id="ca-agent-name" class="input" maxlength="60" placeholder="例如：Gemini / GPT / 豆包" autocomplete="off"></div>
       <div id="ca-agent-scope">${permissionFields(DEFAULT_PERMISSIONS)}</div>
       <details style="margin-bottom:10px">
         <summary class="small">勾选额外共享的已有云端日程（可选）</summary>
@@ -467,6 +469,7 @@ function renderBoundSheet(auth) {
         </div>
       </details>
       <button type="button" class="btn block" id="ca-grant-btn" style="margin-bottom:10px">签发智能体授权码（仅显示一次）</button>
+      <h5>已授权智能体</h5>
       <div id="ca-grants-list" class="small muted">加载中…</div>
       <button type="button" class="btn ghost block" id="ca-grants-retry" hidden>重新加载授权列表</button>
     </section>
@@ -501,7 +504,7 @@ function renderBoundSheet(auth) {
         } else if (res.unauthorized) {
           toast('设备凭据已被撤销，同步已暂停', 4000);
         } else if (res.rebuildRequired) {
-          toast('云端游标已过期，需重新核对（待同步队列已保留）', 4500);
+          toast('需重新核对云端日程，待同步的操作已保留', 4500);
         } else {
           toast('同步未完成，请检查网络或队列状态', 3500);
         }
@@ -512,7 +515,7 @@ function renderBoundSheet(auth) {
     };
 
     q('#ca-disconnect').onclick = async () => {
-      const ok = await confirmSheet('断开后本机将移除云端日程凭据（不会删除云端服务器或原家庭加密库中的任何记录）。确定断开吗？', '断开连接', true);
+      const ok = await confirmSheet('断开后这台设备需要重新加入家庭空间。云端和本机的记录都会保留。确定断开吗？', '断开连接', true);
       if (!ok) {
         if (canReopen()) openCloudAgenda();
         return;
@@ -637,7 +640,7 @@ function renderBoundSheet(auth) {
           const active = d.status === 'active';
           const isSelf = d.deviceId === auth.deviceId;
           return `<div class="kv" style="border-top:1px solid var(--line);padding:6px 0;gap:8px" data-ca-device="${esc(d.deviceId)}">
-            <div><b>${esc(d.label)}</b>${isSelf ? '（本机）' : ''}<br><span class="muted">${esc(d.role)} · ${active ? '活跃' : '已撤销'} · ${esc(d.deviceId)}</span></div>
+            <div><b>${esc(d.label)}</b>${isSelf ? '（本机）' : ''}<br><span class="muted">${esc(ROLE_LABELS[d.role] || d.role)} · ${active ? '活跃' : '已撤销'} · ${esc(d.deviceId)}</span></div>
             ${active && !isSelf ? `<button type="button" class="chip-btn" data-ca-revoke-device="${esc(d.deviceId)}">撤销</button>` : ''}
           </div>`;
         }).join('') || '暂无设备';
@@ -754,7 +757,7 @@ function renderBoundSheet(auth) {
         box.querySelectorAll('[data-ca-revoke-grant]').forEach((btn) => {
           btn.addEventListener('click', async () => {
             const grantId = /** @type {HTMLElement} */ (btn).dataset.caRevokeGrant || '';
-            const ok = await confirmSheet('撤销该智能体授权后，旧授权码与 OAuth 访问将立即失效；不会影响其他智能体，已创建的日程会保留。', '撤销授权', true);
+            const ok = await confirmSheet('撤销该智能体授权后，旧授权码和该智能体的连接将立即失效；不会影响其他智能体，已创建的日程会保留。', '撤销授权', true);
             if (!ok) { if (canReopen()) openCloudAgenda(); return; }
             try {
               const r = await requestCloudAgenda(`grants/${encodeURIComponent(grantId)}/revoke`, { method: 'POST', body: {} });
