@@ -3,7 +3,7 @@
 只记录可安全公开的工程上下文。使用方法：先读「当前状态」「踩坑」，只从日志找与本次修改相关的记录。
 
 ## 当前状态
-- 代码基线为 `v1.23.0`（待发布）。静态 iPhone PWA，默认本机存储，可选 Cloudflare Worker/D1 密文同步。独立云端普通日程入口已开启，绑定后可选存入云端。手机锁屏提醒默认关闭。部署从 `main` 通过 GitHub Actions 发 `site/` 到 GitHub Pages。架构参见 [README](../README.md)，最新代码和部署记录优先。
+- 代码基线为 `v1.23.0`。静态 iPhone PWA，默认本机存储，可选 Cloudflare Worker/D1 密文同步。独立云端普通日程入口已开启，绑定后可选存入云端。日程 Worker 已开启锁屏提醒，页面开关待本次合并发布，每台设备须主动开通。部署从 `main` 通过 GitHub Actions 发 `site/` 到 GitHub Pages。架构参见 [README](../README.md)，最新代码和部署记录优先。
 - 记录以本地自然日归组，不重写旧事件时间；跨午夜睡眠按各日分摊。
 - 今日擦脸是独立的每日四次未定时计数，可撤销；维生素 K1 按日程展示，不是常驻卡。
 - 洗澡到期后保留至勾选，实际勾选日加三天再次出现；不是预排固定日历系列。
@@ -18,6 +18,13 @@
 - **已知缺陷**：阶段 0 的 15 项已知缺陷已全部迁入默认 `npm test`（all）的必过安全基线脚本，单独运行 `npm run test:defects` 当前报告 0 项剩余（退出 0）。后续若新增缺陷复现项，按 JSON 给出来源、当前缺陷、安全目标、复现命令和证据；修复后反转断言迁入必过回归并同步维护白名单。
 
 ## 变更日志（新在前）
+### 2027-01-01 · v1.23.0 锁屏提醒生产开关（基于 PR #46）
+- `agenda/wrangler.toml` 开启登记与发送，固定匹配的公开 VAPID 公钥、`vapid-1` 与 `kek-1`，每分钟调度。仅向 Worker 写入三项推送 Secret，保留管理员 Secret，未迁移数据库。上线前只查日程库结构，确认推送两表和 `events.push_at` 已存在。备份复核时发现 Windows 权限枚举缺少 ReadWrite，改为组合 Read、Write 和 Synchronize，确认无继承且仅当前用户获准后才写入。
+- `site/config.js` 打开入口，仍须同步返回能力、用户主动开通及设备确认。保留 1.23.0，Pages 发布时以 site 树哈希更新 SW 缓存。`test/cloud-push-subscriptions.test.mjs` 同步实配断言并检查三项 Secret 不得写入配置，关闭态行为用例保留。
+- Worker 从 `99927ca1` 经保留全部 Secret 的关闭版 `f904f2b6` 部署至 `ad8699a0-9935-4ad8-bdc8-f7a8ae23262e`（100%）。预演、正式部署、绑定、公钥、开关、四项 Secret 名称与 Cron 回查通过。连续两轮无凭据冒烟各 8/8，日程 me 与 push/me 均 401，sync 预检 Pages 204 且精确返回来源、非授权域 403 无允许来源，两项 OAuth 元数据 200，MCP POST 401，旧同步健康检查 200。
+- **紧急关闭（目标 10 秒内发起，传播时间未实测）** 在 `agenda/` 执行 `npx --no-install wrangler rollback f904f2b6-c4e2-46a3-af1c-3dd8b9b0fce8 --config wrangler.toml --yes`，仅适用于本次上线。核实关闭版全量、登记与发送均 false。Cron 独立于版本，调度入口会跳过发送。及时将仓库两开关置 false、改为 `crons = []`、关闭页面入口并同步实配断言，重新部署核实，避免自动构建重新开启。保留密钥与订阅。
+- Windows Node 24 本地通过 `npm run check:guard`、`git diff --check`，推送时间、订阅、调度、发送及日程 API 71/71，推送 UI 13/13（含真实 1.22.0 升级离线重开），旧提醒隔离 5/5，同版本缓存更新 1/1。未跑本地全量 verify。待 PR 的 CI、合并和 Pages 发布后复核页面配置与两台 iPhone 实际投递，未创建生产测试记录。
+
 ### 2027-01-01 · 阶段 4 PR-4（item 35，手机锁屏提醒，默认关闭）
 - **二轮只读复核已通过 P1-1 至 P1-3、P2-1 和 P2-2，补强余下 P2-3，待三轮终审。** `agenda/cloud/push-time.mjs` 和 `site/sw.js` 以 NFKC 规范化并排除 Unicode Cc/Cf，识别不限于网址的 URI 协议。发送端先检查双向控制符，命中则不用原标题，定时仅保留北京时间。SW 收到仍含控制或格式字符、异常协议或令牌的原始载荷，使用固定标题和正文，不保留 tag。识别协议时保留词间空格，避免将英文和时间拼成协议名。普通中文冒号、日期、时间仍按原文显示。未提交、推送、发布或调整线上配置，未做 Apple 真机验收。
 - `test/cloud-push-time.test.mjs` 将原先删除 U+202E 后保留标题的预期改为整条回退，另测普通控制符清洗。`test/cloud-push-ui.mjs` 在真实注册的 Chromium SW 分别验证直接输入及格式化后的锁屏正文，覆盖 sms、geo、facetime、自定义协议、U+061C、分隔令牌和正常标题。两项 P2-3 用例修前均失败，修后 2/2（限 90 秒）。额外在 Node VM 对发送器及 SW 遍历 235 个 Cc/Cf 字符，其中 12 个双向控制符，717 组合成检查通过（限 30 秒）。

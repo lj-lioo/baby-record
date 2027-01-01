@@ -7,7 +7,7 @@ window.BABY_CONFIG = {
   photoApi: 'https://photo.jiayouzhaozhao.cn',
   // 方案 C 独立云端普通日程。绑定设备后可选存入云端，手动新建仍默认保存在本机。
   cloudAgendaEnabled: true,
-  // 须另行获准开启，且日程同步明确返回可用时，才允许本机申请锁屏提醒。
-  cloudPushEnabled: false,
+  // 日程同步确认可用后，由爸妈在各自设备上主动开通锁屏提醒。
+  cloudPushEnabled: true,
   cloudAgendaApi: 'https://agenda.jiayouzhaozhao.cn',
 };
