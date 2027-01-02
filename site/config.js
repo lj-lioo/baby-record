@@ -9,6 +9,6 @@ window.BABY_CONFIG = {
   cloudAgendaEnabled: true,
   // 日程同步确认可用后，由爸妈在各自设备上主动开通锁屏提醒。
   cloudPushEnabled: true,
-  cloudPushSlotsEnabled: false,
+  cloudPushSlotsEnabled: true,
   cloudAgendaApi: 'https://agenda.jiayouzhaozhao.cn',
 };
