@@ -874,3 +874,197 @@ test('新计划仅显式 true 和可写设备，回执跨关停重放，私有�
   assert.deepEqual(sync.changes.at(-1).event.pushPlan, update.pushPlan);
   assert.doesNotMatch(JSON.stringify([created, edited, sync, await call('audit', token)]), /push_used|pushUsed|1234567890123/);
 });
+
+test('A3 设备动作严格授权、幂等、独立不可撤销，逾期原约不变，关写仍可停止', async t => {
+  const { db, env, call, bootstrap, join, grant } = await fixture(t);
+  const now = Date.parse('2027-01-16T15:51:01Z');
+  t.mock.timers.enable({ apis: ['Date'], now });
+  const a = await bootstrap(), b = await join(a.token, 'editor');
+  const viewer = await join(a.token, 'viewer'), ai = await grant(a.token), other = await bootstrap();
+  const [id] = (await call('events', a.token, event)).eventIds;
+  const path = 'events/' + id + '/reminder';
+  const snooze = { requestId: 'snooze_action_01', expectedVersion: 1, action: 'snooze', preset: '10m' };
+  const stop = { action: 'stop', expectedVersion: 2, requestId: 'stop_action_01' };
+  const original = () => db.prepare('SELECT date,time,reminders_json,status,completed_at FROM events').get();
+  const before = original();
+  assert.deepEqual((await call('me', a.token)).capabilities, { pushSlots: false, pushSlotsSend: false, pushClickLookup: false });
+  await call(path, a.token, snooze, 403);
+  Object.assign(env, { CLOUD_PUSH_SLOTS_ENABLED: 'true', CLOUD_PUSH_SLOTS_SEND: 'true', CLOUD_PUSH_SLOTS_SEND_FROM: String(now),
+    CLOUD_PUSH_ENABLED: 'true', CLOUD_PUSH_SEND: 'true' });
+  assert.equal((await call('me', b.token)).capabilities.pushSlotsSend, true);
+  assert.equal((await call('me', viewer.token)).capabilities.pushSlots, false);
+  await call(path, viewer.token, snooze, 403);
+  await call(path, ai.token, snooze, 401);
+  await call(path, other.token, snooze, 404);
+  for (const bad of [{ at: now }, { action: 'delay' }, { preset: '5m' }, { preset: 10 }, { actorId: a.deviceId },
+    { role: 'admin' }, { deviceId: b.deviceId }, { action: 'stop' }, { now }, { slotsEnabled: true }]) {
+    await call(path, a.token, { ...snooze, ...bad }, 400);
+  }
+  db.exec("UPDATE events SET push_used_json='[1234567890123]'");
+  const [applied, replay] = await Promise.all([1, 2].map(() => call(path, b.token, snooze)));
+  assert.deepEqual(replay, applied);
+  assert.equal(applied.snoozeAt, Date.parse('2027-01-16T16:02Z'));
+  assert.equal(applied.versions[id], 2);
+  assert.deepEqual(original(), before);
+  assert.deepEqual(db.prepare('SELECT trigger_at,kind,event_revision FROM event_push_slots').all().map(Object.values),
+    [[applied.snoozeAt, 'snooze', 2]]);
+  t.mock.timers.tick(120000);
+  await call(path, b.token, { ...snooze, preset: '30m' }, 409);
+  await call(path, a.token, snooze, 409);
+  env.CLOUD_PUSH_SLOTS_ENABLED = 'false';
+  assert.deepEqual(await call(path, b.token, snooze), applied);
+  const stopped = await call(path, a.token, stop);
+  assert.equal(stopped.versions[id], 3);
+  assert.deepEqual(original(), before);
+  assert.equal(db.prepare('SELECT 1 FROM event_push_slots').get(), undefined);
+  assert.equal(db.prepare('SELECT push_at FROM events').get().push_at, null);
+  const sync = await call('sync', b.token, {});
+  assert.deepEqual(sync.changes.at(-1).event.pushPlan, { mode: 'stopped' });
+  const audit = await call('audit', a.token);
+  for (const action of ['event_snooze', 'event_stop']) {
+    const entry = audit.items.find(item => item.action === action);
+    assert.equal((await call('audit/' + entry.auditId + '/undo', a.token, {}, 409)).code, 'not_undoable');
+  }
+  assert.doesNotMatch(JSON.stringify([sync, audit, applied, stopped, ...['changes','requests','audit']
+    .map(table => db.prepare('SELECT * FROM ' + table).all())]), /push_used|pushUsed|1234567890123/);
+  await call('devices/' + b.deviceId + '/revoke', a.token, {});
+  await call(path, b.token, snooze, 401);
+});
+
+test('稍后四档、两机撞版、满额保留原槽，完成和取消拒绝稍后', async t => {
+  const { db, env, call, bootstrap, join } = await fixture(t);
+  const now = Date.parse('2027-01-31T16:20:00Z');
+  t.mock.timers.enable({ apis: ['Date'], now });
+  env.CLOUD_PUSH_SLOTS_ENABLED = 'true';
+  const a = await bootstrap(), b = await join(a.token, 'editor');
+  const [id] = (await call('events', a.token, event)).eventIds;
+  const path = 'events/' + id + '/reminder';
+  const body = { action: 'snooze', preset: 'tomorrow8', requestId: 'first_reminder', expectedVersion: 1 };
+  const pair = await Promise.all([a, b].map(d => call(path, d.token, body, [200, 409])));
+  assert.equal(pair.filter(r => r.code === 'version_conflict').length, 1);
+  assert.equal(pair.find(r => r.versions).snoozeAt, Date.parse('2027-02-02T00:00Z'));
+  let version = 2;
+  for (const min of [10, 30, 60]) {
+    const result = await call(path, a.token, { ...body, preset: min + 'm', expectedVersion: version++, requestId: 'delay_test_' + min });
+    assert.equal(result.snoozeAt, now + min * 60000);
+  }
+  const slots = () => db.prepare('SELECT * FROM event_push_slots').all();
+  const saved = slots();
+  assert.equal(saved.length, 1);
+  // 在读取事件后抢走最后一个名额，必须由同一事务的条件更新拦截。
+  const batch = env.AGENDA_DB.batch;
+  env.AGENDA_DB.batch = stmts => {
+    db.exec("UPDATE events SET push_used_json='[1,2,3,4,5,6]'");
+    return batch(stmts);
+  };
+  const full = { ...body, expectedVersion: version, requestId: 'full_reminder' };
+  assert.equal((await call(path, a.token, full, 409)).code, 'event_reminder_limit');
+  env.AGENDA_DB.batch = batch;
+  assert.deepEqual(slots(), saved);
+  db.exec("UPDATE events SET push_used_json='[1,2,3,4,5," + Date.parse('2027-02-02T00:00Z') + "]'");
+  await call(path, a.token, full);
+  for (const status of ['done', 'cancelled']) {
+    const [target] = (await call('events', a.token, { ...event, requestId: 'create_' + status, title: status })).eventIds;
+    await call('events/' + target + '/update', a.token, { ...event, expectedVersion: 1, status, title: status, requestId: 'change_' + status });
+    assert.equal((await call('events/' + target + '/reminder', a.token,
+      { ...body, expectedVersion: 2, requestId: 'delay_' + status }, 409)).code, 'event_not_active');
+  }
+});
+
+for (const presets of [['m0', 'h1', 'd1'], ['m0', 'h1', 'd1', 'h2']]) {
+  test('首轮盲审 旧单次稍后后关写改期仍只投一轮 ' + presets.join('+'), async t => {
+    const { db, env, call, bootstrap } = await fixture(t);
+    t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2027-01-10T04:00Z') });
+    const { token } = await bootstrap();
+    const reminders = presets.map(preset => ({ kind: 'preset', preset }));
+    const [id] = (await call('events', token, { ...event, reminders })).eventIds;
+    const path = 'events/' + id;
+    const slots = () => db.prepare('SELECT trigger_at FROM event_push_slots ORDER BY trigger_at').all().map(r => r.trigger_at);
+    env.CLOUD_PUSH_SLOTS_ENABLED = 'true';
+    const snooze = { action: 'snooze', preset: '10m', expectedVersion: 1, requestId: 'legacy_snooze' };
+    const ack = await call(path + '/reminder', token, snooze);
+    assert.deepEqual(slots(), [ack.snoozeAt]);
+    env.CLOUD_PUSH_SLOTS_ENABLED = 'false';
+    const move = { ...event, date: '2027-01-16', expectedVersion: 2, requestId: 'legacy_move' };
+    await call(path + '/update', token, move);
+    assert.deepEqual(slots(), [Date.parse('2027-01-16T07:00Z')]);
+    assert.equal(db.prepare('SELECT push_at FROM events').get().push_at, null);
+    assert.deepEqual(JSON.parse(db.prepare('SELECT reminders_json FROM events').get().reminders_json), reminders);
+    const audit = db.prepare('SELECT audit_id FROM audit WHERE request_id=?').get(move.requestId);
+    await call('audit/' + audit.audit_id + '/undo', token, {});
+    assert.deepEqual(slots(), [ack.snoozeAt]);
+    env.CLOUD_PUSH_SLOTS_ENABLED = 'true';
+    await call(path + '/reminder', token, { ...snooze, expectedVersion: 4, requestId: 'repeat_snooze' });
+    await call(path + '/update', token, { ...move, expectedVersion: 5, requestId: 'move_again' });
+    await call(path + '/update', token, { ...move, expectedVersion: 6, date: '2027-01-17', requestId: 'move_third' });
+    assert.deepEqual(slots(), [Date.parse('2027-01-17T07:00Z')]);
+    await call(path + '/update', token, { ...move, expectedVersion: 7, requestId: 'opt_in_slots',
+      reminders: reminders.slice(0, 3), pushPlan: { mode: 'slots', follow: 'none' } });
+    assert.equal(slots().length, 3);
+  });
+}
+
+test('首轮盲审 关写不转换旧单次，仍可停止已有计划及核验历史回执', async t => {
+  const { db, env, call, bootstrap } = await fixture(t);
+  const { token } = await bootstrap();
+  const [id] = (await call('events', token, event)).eventIds;
+  const path = 'events/' + id + '/reminder';
+  const body = { action: 'stop', expectedVersion: 1, requestId: 'legacy_stop' };
+  const snapshot = () => db.prepare('SELECT push_at,push_plan_json,revision FROM events').get();
+  const before = snapshot();
+  assert.equal((await call(path, token, body, 403)).code, 'push_plan_disabled');
+  assert.deepEqual(snapshot(), before);
+  env.CLOUD_PUSH_SLOTS_ENABLED = 'true';
+  const receipt = await call(path, token, body);
+  env.CLOUD_PUSH_SLOTS_ENABLED = 'false';
+  assert.deepEqual(await call(path, token, body), receipt);
+  await call(path, token, { ...body, requestId: 'stop_existing', expectedVersion: 2 });
+});
+
+test('首轮盲审 旧多选撤销首次转换后再稍后、改期也不扩发', async t => {
+  const { db, env, call, bootstrap } = await fixture(t);
+  t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2027-01-10T04:00Z') });
+  const { token } = await bootstrap();
+  const reminders = ['h1', 'h2', 'd1'].map(preset => ({ kind: 'preset', preset }));
+  const [id] = (await call('events', token, { ...event, reminders })).eventIds;
+  const path = 'events/' + id;
+  env.CLOUD_PUSH_SLOTS_ENABLED = 'true';
+  await call(path + '/update', token, { ...event, requestId: 'convert_first', expectedVersion: 1,
+    pushPlan: { mode: 'slots', follow: 'none' } });
+  const audit = db.prepare("SELECT audit_id FROM audit WHERE request_id='convert_first'").get();
+  await call('audit/' + audit.audit_id + '/undo', token, {});
+  await call(path + '/reminder', token, { action: 'snooze', preset: '10m', expectedVersion: 3, requestId: 'after_undo' });
+  await call(path + '/update', token, { ...event, date: '2027-01-16', expectedVersion: 4, requestId: 'move_after_undo' });
+  assert.deepEqual(db.prepare('SELECT trigger_at FROM event_push_slots').all().map(r => r.trigger_at),
+    [Date.parse('2027-01-15T07:00Z')]);
+});
+
+for (const preset of ['m0', 'morning8']) {
+  test('二轮盲审 等价撤销后稍后、关写改期只保留旧单次，显式重设可多级 ' + preset, async t => {
+    const { db, env, call, bootstrap } = await fixture(t);
+    t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2027-01-10T04:00Z') });
+    const { token } = await bootstrap();
+    const reminders = [{ kind: 'preset', preset }];
+    const multi = ['m0', 'h1', 'd1'].map(preset => ({ kind: 'preset', preset }));
+    const [id] = (await call('events', token, { ...event, reminders })).eventIds;
+    const path = 'events/' + id;
+    const slots = () => db.prepare('SELECT trigger_at FROM event_push_slots ORDER BY trigger_at').all().map(r => r.trigger_at);
+    const pushPlan = { mode: 'slots', follow: 'none' };
+    env.CLOUD_PUSH_SLOTS_ENABLED = 'true';
+    await call(path + '/update', token, { ...event, expectedVersion: 1, requestId: 'convert_single', pushPlan });
+    const audit = db.prepare("SELECT audit_id FROM audit WHERE request_id='convert_single'").get();
+    await call('audit/' + audit.audit_id + '/undo', token, {});
+    assert.deepEqual((await call('sync', token, {})).changes.at(-1).event.pushPlan, pushPlan);
+    await call(path + '/reminder', token, { action: 'snooze', preset: '10m', expectedVersion: 3, requestId: 'single_snooze' });
+    env.CLOUD_PUSH_SLOTS_ENABLED = 'false';
+    const move = { ...event, date: '2027-01-16', expectedVersion: 4, requestId: 'single_move',
+      ...(preset === 'm0' ? { reminders: multi } : { time: '07:00' }) };
+    await call(path + '/update', token, move);
+    assert.deepEqual(slots(), [Date.parse(preset === 'm0' ? '2027-01-16T07:00Z' : '2027-01-16T00:00Z')]);
+    assert.equal(db.prepare('SELECT push_at FROM events').get().push_at, null);
+    env.CLOUD_PUSH_SLOTS_ENABLED = 'true';
+    await call(path + '/update', token, { ...move, requestId: 'multi_opt_in', expectedVersion: 5, reminders: multi, pushPlan });
+    assert.equal(slots().length, 3);
+    assert.deepEqual(JSON.parse(db.prepare('SELECT push_plan_json FROM events').get().push_plan_json), pushPlan);
+  });
+}

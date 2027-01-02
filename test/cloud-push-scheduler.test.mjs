@@ -20,7 +20,8 @@ import {
   unsubscribeDevicePush,
   updateDevicePushSettings,
 } from '../agenda/cloud/push-subscriptions.mjs';
-import { createEvents, deleteEvent, updateEvent } from '../agenda/cloud/repo.mjs';
+import { routeCloudAgenda } from '../agenda/cloud/router.mjs';
+import { changeReminder, createEvents, deleteEvent, undoAudit, updateEvent } from '../agenda/cloud/repo.mjs';
 import {
   GC_RETENTION_MS,
   MAX_SEND_ATTEMPTS,
@@ -152,6 +153,7 @@ async function createSampleEvent(DB, actor, overrides = {}) {
     time: overrides.time ?? '15:00',
     note: overrides.note ?? '不能出现在推送里',
     reminders: overrides.reminders ?? [{ kind: 'preset', preset: 'm0' }],
+    slotsEnabled: true, pushPlan: overrides.pushPlan,
     now: overrides.now ?? T_BASE - 3600_000,
   });
   assert.equal(res.ok, true);
@@ -407,14 +409,16 @@ test('出网标记提交后才失租或只剩不足一秒，慢调用绝不发�
         clock: () => now,
         fetchImpl: async () => { calls++; return new Response(null, { status: 201 }); },
       };
-      interceptRun(DB, async (sql, result) => {
-        if (sql.includes('SET dispatch_at = ?')) {
-          assert.equal(result.meta.changes, 1);
+      const batch = DB.batch;
+      DB.batch = async statements => {
+        const result = batch(statements);
+        if (statements.length === 2 && db.prepare("SELECT 1 FROM push_deliveries WHERE state='sending' AND dispatch_at IS NOT NULL").get()) {
+          assert.equal(result[0].meta.changes, 1);
           now += mode === 'ttl' ? 1 : 1001;
           if (mode === 'recovered') assert.equal((await runPushScheduler(env, opts)).unknownMarked, 1);
         }
         return result;
-      });
+      };
       const stats = await runPushScheduler(env, {
         ...opts, beforeDispatch: () => { now += mode === 'ttl' ? 1000 : 89_999; },
       });
@@ -693,7 +697,7 @@ test('并发领取单胜 + 纯改标题刷新 revision + D1 BLOB 普通数组兼
     const prepare = adapter.prepare;
     adapter.prepare = (sql) => {
       const statement = prepare(sql);
-      if (!sql.startsWith('SELECT') || !sql.includes('ORDER BY next_at')) return statement;
+      if (!sql.startsWith('SELECT') || !sql.includes('ORDER BY trigger_at, next_at')) return statement;
       return { bind(...args) {
         const bound = statement.bind(...args);
         return { async all() {
@@ -1061,4 +1065,339 @@ test('7 天轻量 GC（LIMIT 20）+ worker.scheduled() 与 sendVerification 端�
   assert.equal(db.prepare('SELECT state FROM push_deliveries WHERE event_id = ?').get(dueEv.eventId).state, 'sent');
   assert.equal(db.prepare('SELECT COUNT(*) AS n FROM push_deliveries WHERE updated_at = ?').get(oldTs).n, 5, '单轮 GC 应最多删 20 条');
   assert.equal(db.prepare('SELECT COUNT(*) AS n FROM push_deliveries WHERE event_id = ?').get(recentEv.eventId).n, 1, '近期终态记录不得被误删');
+});
+
+const slotEnv = {
+  CLOUD_PUSH_SLOTS_SEND: 'true', CLOUD_PUSH_SLOTS_ENABLED: 'true', CLOUD_PUSH_SLOTS_SEND_FROM: String(T_BASE),
+};
+const slotEvent = { pushPlan: { mode: 'slots', follow: 'follow10_30' } };
+const tickAt = (env, now, opts = {}) => runPushScheduler(env, {
+  clock: () => now, randomFn: () => 0, sendPush: async () => ({ kind: 'sent' }), ...opts,
+});
+const mutationFor = (actor, eventId, expectedVersion = 1) => ({
+  spaceId: actor.spaceId, actorType: 'device', actorId: actor.deviceId, eventId, expectedVersion,
+  requestId: crypto.randomUUID(), now: T_BASE,
+});
+
+test('PR-2 同刻改期 15:00 m0 → 15:30 m30，旧 503 回执不得重排，改回也不复活', async t => {
+  const { db, DB, env, adminActor, bindAndConfirm } = await setupEnv(t, slotEnv);
+  await bindAndConfirm(adminActor, T_BASE);
+  const { eventId } = await createSampleEvent(DB, adminActor);
+  const edit = (version, time, preset) => updateEvent(DB, { ...mutationFor(adminActor, eventId, version),
+    title: '取快递', date: '2027-01-15', time, reminders: [{ kind: 'preset', preset }] });
+  let changed;
+  const result = await tickAt(env, T_BASE, { sendPush: undefined, fetchImpl: async () => {
+    changed = await edit(1, '15:30', 'm30');
+    return new Response(null, { status: 503 });
+  } });
+  assert.equal(changed.ok, true);
+  assert.equal(db.prepare('SELECT push_at FROM events').get().push_at, T_BASE);
+  assert.equal(result.aborted, 1);
+  assert.deepEqual(Object.values(db.prepare('SELECT state,claim_id,lease_until,event_revision,error_code FROM push_deliveries').get()),
+    ['skipped', null, null, 1, 'retry_invalidated']);
+  assert.equal((await edit(2, '15:00', 'm0')).ok, true);
+  assert.equal((await tickAt(env, T_BASE + 60000)).dispatched, 0);
+});
+
+test('双机同刻合并、共享第六轮、改期撤销和换代不清零，槽及投递分批 GC 命中索引', async t => {
+  const { db, DB, env, adminActor, editorActor, bindAndConfirm } = await setupEnv(t, slotEnv);
+  const first = await bindAndConfirm(adminActor, T_BASE);
+  await bindAndConfirm(editorActor, T_BASE);
+  const { eventId } = await createSampleEvent(DB, adminActor, { ...slotEvent,
+    reminders: [1, 2].map(() => ({ kind: 'preset', preset: 'm0' })) });
+  db.exec("UPDATE events SET push_used_json='[1,2,3,4,5]'");
+  const plans = [];
+  const prepare = DB.prepare;
+  DB.prepare = sql => {
+    if (/INSERT INTO push_deliveries|SET dispatch_at =|DELETE FROM event_push_slots/.test(sql)) {
+      plans.push(db.prepare('EXPLAIN QUERY PLAN ' + sql).all().map(x => x.detail).join(' '));
+    }
+    return prepare(sql);
+  };
+  const stats = await tickAt(env, T_BASE, { sendPush: undefined,
+    fetchImpl: async () => new Response(null, { status: 201 }) });
+  assert.deepEqual([stats.enqueued, stats.sent], [2, 2]);
+  assert.match(plans[0], /SEARCH .*ix_slot_due/);
+  assert.match(plans[0], /SEARCH .*ix_event_due/);
+  assert.match(plans[1], /SEARCH .*ix_delivery_budget/);
+  assert.match(plans.at(-1), /SEARCH .*ix_slot_due/);
+  const used = () => JSON.parse(db.prepare('SELECT push_used_json FROM events').get().push_used_json);
+  const slots = () => db.prepare('SELECT trigger_at FROM event_push_slots ORDER BY trigger_at').all().map(x => x.trigger_at);
+  assert.deepEqual(used(), [1, 2, 3, 4, 5, T_BASE]);
+  assert.equal(db.prepare('SELECT revision FROM events').get().revision, 1);
+  await tickAt(env, T_BASE + 599999);
+  assert.equal(slots().length, 3);
+  assert.equal((await tickAt(env, T_BASE + 600000)).dispatched, 0);
+  assert.equal(slots().length, 2);
+  assert.equal(db.prepare("SELECT COUNT(*) n FROM push_deliveries WHERE state='skipped'").get().n, 2);
+  const move = { ...mutationFor(adminActor, eventId), title: '取快递', date: '2027-01-16', time: '15:00' };
+  assert.equal((await updateEvent(DB, move)).ok, true);
+  const audit = db.prepare('SELECT audit_id FROM audit WHERE request_id=?').get(move.requestId);
+  assert.equal((await undoAudit(DB, { ...mutationFor(adminActor, eventId), auditId: audit.audit_id })).ok, true);
+  await unsubscribeDevicePush(DB, adminActor, { generation: first.generation }, { clock: () => T_BASE });
+  await bindAndConfirm(adminActor, T_BASE + 610000);
+  const future = T_BASE + GC_RETENTION_MS + 3600000;
+  await tickAt(env, future, { gcLimit: 1 });
+  assert.equal(slots().length, 1);
+  await tickAt(env, future);
+  assert.equal(slots().length, 0);
+  assert.equal(db.prepare('SELECT COUNT(*) n FROM push_deliveries').get().n, 0);
+  assert.deepEqual(used(), [1, 2, 3, 4, 5, T_BASE]);
+});
+
+test('双路径互斥，关闭发送跳过排队槽及新槽，保留旧单次和退订', async t => {
+  const { db, DB, env, adminActor, bindAndConfirm } = await setupEnv(t, slotEnv);
+  const { generation } = await bindAndConfirm(adminActor, T_BASE);
+  for (let i = 0; i < 4; i++) await createSampleEvent(DB, adminActor, { ...slotEvent, title: '槽' + i });
+  assert.equal((await tickAt(env, T_BASE)).sent, 2);
+  env.CLOUD_PUSH_SLOTS_SEND = 'false';
+  const { eventId } = await createSampleEvent(DB, adminActor, { title: '旧单次' });
+  await createSampleEvent(DB, adminActor, { ...slotEvent, title: '新增槽' });
+  const empty = await createSampleEvent(DB, adminActor, { ...slotEvent, title: '无槽' });
+  db.prepare('DELETE FROM event_push_slots WHERE event_id=?').run(empty.eventId);
+  assert.equal((await tickAt(env, T_BASE)).sent, 1);
+  assert.equal(db.prepare("SELECT COUNT(*) n FROM push_deliveries WHERE state='skipped'").get().n, 2);
+  assert.equal(db.prepare('SELECT state FROM push_deliveries WHERE event_id=?').get(eventId).state, 'sent');
+  assert.equal(db.prepare('SELECT COUNT(*) n FROM push_deliveries').get().n, 5);
+  assert.equal((await unsubscribeDevicePush(DB, adminActor, { generation }, { clock: () => T_BASE })).enabled, false);
+});
+
+for (const kind of ['stop', 'switch', 'lostSlot', 'lateStop', 'lateSwitch']) {
+  test('槽出网前复查及已标记旧回执隔离 ' + kind, async t => {
+    const { db, DB, env, adminActor, bindAndConfirm } = await setupEnv(t, slotEnv);
+    await bindAndConfirm(adminActor, T_BASE);
+    const { eventId } = await createSampleEvent(DB, adminActor, slotEvent);
+    const late = kind.startsWith('late');
+    let stopped;
+    async function invalidate() {
+      if (/switch/i.test(kind)) env.CLOUD_PUSH_SLOTS_SEND = 'false';
+      else if (kind === 'lostSlot') db.exec('DELETE FROM event_push_slots');
+      else stopped = await changeReminder(DB, { ...mutationFor(adminActor, eventId), action: 'stop' });
+    }
+    const stats = await tickAt(env, T_BASE, { beforeDispatch: late ? undefined : invalidate,
+      sendPush: async () => { await invalidate(); return { kind: 'retry', status: 429 }; } });
+    if (/stop/i.test(kind)) {
+      assert.equal(stopped.ok, true);
+      assert.equal(db.prepare('SELECT 1 FROM event_push_slots').get(), undefined);
+    }
+    assert.equal(stats.dispatched, Number(late));
+    assert.deepEqual(Object.values(db.prepare('SELECT state,claim_id,lease_until,budget_at FROM push_deliveries').get()),
+      ['skipped', null, null, late ? T_BASE : null]);
+  });
+}
+
+test('legacy 设备日预算最后一轮并发单胜，未知保守占额，清理积压不挡另一台', async t => {
+  const { db, DB, env, adminActor, editorActor, bindAndConfirm } = await setupEnv(t, slotEnv);
+  await bindAndConfirm(adminActor, T_BASE);
+  for (let i = 0; i < 11; i++) await createSampleEvent(DB, adminActor, { title: '占额' + i });
+  for (let i = 0; i < 6; i++) await tickAt(env, T_BASE + i * 60000);
+  for (let i = 0; i < 5; i++) await createSampleEvent(DB, adminActor, { title: '争抢' + i, time: '15:06' });
+  const stats = await tickAt(env, T_BASE + 360000, { sendPush: async () => ({ kind: 'unknown' }) });
+  assert.equal(stats.claimed, 2);
+  assert.equal(stats.dispatched, 1);
+  assert.equal(db.prepare('SELECT COUNT(budget_at) n FROM push_deliveries').get().n, 12);
+  await bindAndConfirm(editorActor, T_BASE + 420000);
+  const { eventId } = await createSampleEvent(DB, adminActor, { ...slotEvent, title: '另一台', time: '15:07' });
+  assert.equal((await tickAt(env, T_BASE + 420000, { recoverLimit: 1 })).sent, 1);
+  assert.equal(db.prepare("SELECT device_id FROM push_deliveries WHERE event_id=? AND state='sent'").get(eventId).device_id,
+    editorActor.deviceId);
+  assert.equal((await changeReminder(DB, { ...mutationFor(adminActor, eventId), action: 'snooze', preset: '10m',
+    slotsEnabled: true, now: T_BASE + 420000 })).warning, 'device_daily_limit');
+});
+
+test('同事项冷却含 legacy，429 重试复用 budget_at，跨北京时间午夜不重排', async t => {
+  const { db, DB, env, adminActor, bindAndConfirm } = await setupEnv(t, slotEnv);
+  await bindAndConfirm(adminActor, T_BASE);
+  const { eventId } = await createSampleEvent(DB, adminActor);
+  const retry = { sendPush: async () => ({ kind: 'retry', status: 429 }) };
+  assert.equal((await tickAt(env, T_BASE, retry)).retried, 1);
+  assert.equal((await tickAt(env, T_BASE + 60000)).sent, 1);
+  assert.deepEqual(Object.values(db.prepare('SELECT budget_at,attempts FROM push_deliveries').get()), [T_BASE, 2]);
+  const edit = (time, version) => updateEvent(DB, { ...mutationFor(adminActor, eventId, version),
+    date: '2027-01-15', time, title: '取快递' });
+  assert.equal((await edit('15:04', 1)).ok, true);
+  assert.equal((await tickAt(env, T_BASE + 240000)).sent, 0);
+  assert.equal((await edit('15:05', 2)).ok, true);
+  assert.equal((await tickAt(env, T_BASE + 300000)).sent, 1);
+  assert.equal((await edit('23:59', 3)).ok, true);
+  const last = Date.parse('2027-01-15T15:59Z');
+  assert.equal((await tickAt(env, last, retry)).retried, 0);
+  assert.equal((await tickAt(env, last + 60000)).dispatched, 0);
+  assert.deepEqual(JSON.parse(db.prepare('SELECT push_used_json FROM events').get().push_used_json),
+    [T_BASE, T_BASE + 300000, last]);
+});
+
+test('偏斜队列优先最老一条并留一位给另一台', async t => {
+  const { db, DB, env, adminActor, editorActor, bindAndConfirm } = await setupEnv(t, slotEnv);
+  await bindAndConfirm(adminActor, T_BASE);
+  await bindAndConfirm(editorActor, T_BASE + 60000);
+  for (let i = 0; i < 8; i++) await createSampleEvent(DB, adminActor, { title: '积压' + i });
+  await createSampleEvent(DB, adminActor, { ...slotEvent, title: '新到', time: '15:01' });
+  assert.equal((await tickAt(env, T_BASE + 60000)).sent, 2);
+  assert.deepEqual(db.prepare("SELECT trigger_at,device_id FROM push_deliveries WHERE state='sent' ORDER BY trigger_at")
+    .all().map(Object.values), [[T_BASE, adminActor.deviceId], [T_BASE + 60000, editorActor.deviceId]]);
+});
+
+test('点击只允许七天内本机本代活跃版本，跨空间、过期、变版和撤权安全失败', async t => {
+  const { db, DB, env, admin, adminActor, editor, editorActor, bindAndConfirm } = await setupEnv(t, slotEnv);
+  await bindAndConfirm(editorActor, T_BASE);
+  const { eventId } = await createSampleEvent(DB, adminActor, slotEvent);
+  let tag;
+  await tickAt(env, T_BASE, { sendPush: async input => { tag = input.payload.tag; return { kind: 'sent' }; } });
+  assert.match(tag, /^ca-[\w-]{22}$/);
+  const lookup = async (token, value = tag, now = T_BASE, status = 200) => {
+    const response = await routeCloudAgenda(new Request('https://example.test/v1/cloud-agenda/push/click-lookup', {
+      method: 'POST', headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ tag: value }),
+    }), env, { clock: () => now });
+    assert.equal(response.status, status);
+    return response.json();
+  };
+  const missing = { status: 'unavailable' };
+  assert.deepEqual(await lookup(editor.token), { status: 'found', eventId, revision: 1 });
+  assert.deepEqual(await lookup(editor.token, tag + 'x'), missing);
+  assert.deepEqual(await lookup(admin.token), missing);
+  const { code } = await issueBootstrapCode(DB, env, { adminSecret: ADMIN_SECRET });
+  const other = await consumeBootstrapCode(DB, { code, spaceName: '另一家', deviceLabel: '合成' });
+  assert.deepEqual(await lookup(other.token), missing);
+  assert.deepEqual(await lookup(editor.token, tag, T_BASE + GC_RETENTION_MS + 1), missing);
+  for (const sql of ["UPDATE push_subscriptions SET generation='other'", "UPDATE events SET status='done'",
+    'UPDATE events SET revision=2', "UPDATE push_subscriptions SET enabled=0"]) {
+    db.exec('SAVEPOINT simulated; ' + sql);
+    assert.deepEqual(await lookup(editor.token), missing);
+    db.exec('ROLLBACK TO simulated; RELEASE simulated');
+  }
+  await revokeDevice(DB, adminActor, { deviceId: editorActor.deviceId });
+  await lookup(editor.token, tag, T_BASE, 401);
+});
+
+test('稍后替换全部追提醒，两台仅响一次，窗口后无槽不回退', async t => {
+  const { db, DB, env, adminActor, editorActor, bindAndConfirm } = await setupEnv(t, slotEnv);
+  await bindAndConfirm(adminActor, T_BASE);
+  await bindAndConfirm(editorActor, T_BASE);
+  const { eventId } = await createSampleEvent(DB, adminActor, slotEvent);
+  const acted = await changeReminder(DB, { ...mutationFor(editorActor, eventId), slotsEnabled: true,
+    action: 'snooze', preset: '10m', now: T_BASE + 1 });
+  assert.equal(acted.snoozeAt, T_BASE + 660000);
+  assert.equal((await tickAt(env, T_BASE + 600000)).sent, 0);
+  assert.equal((await tickAt(env, acted.snoozeAt)).sent, 2);
+  assert.equal((await tickAt(env, acted.snoozeAt + 60000)).dispatched, 0);
+  assert.equal((await tickAt(env, T_BASE + 1800000)).enqueued, 0);
+  assert.equal(db.prepare('SELECT 1 FROM event_push_slots').get(), undefined);
+  assert.deepEqual(Object.values(db.prepare('SELECT push_at, push_used_json, status FROM events').get()),
+    [null, JSON.stringify([acted.snoozeAt]), 'active']);
+});
+
+test('恢复下界过滤停发期的槽和在退避的旧任务，重新开启不补投', async t => {
+  const { db, DB, env, adminActor, bindAndConfirm } = await setupEnv(t, slotEnv);
+  await bindAndConfirm(adminActor, T_BASE);
+  await createSampleEvent(DB, adminActor, slotEvent);
+  assert.equal((await tickAt(env, T_BASE, { sendPush: async () => ({ kind: 'retry' }) })).retried, 1);
+  await createSampleEvent(DB, adminActor, { ...slotEvent, title: '停发期', time: '15:01' });
+  await createSampleEvent(DB, adminActor, { ...slotEvent, title: '重新开启', time: '15:02' });
+  env.CLOUD_PUSH_SLOTS_SEND_FROM = String(T_BASE + 120000);
+  const stats = await tickAt(env, T_BASE + 120000);
+  assert.deepEqual([stats.enqueued, stats.sent], [1, 1]);
+  assert.deepEqual(db.prepare('SELECT state,trigger_at FROM push_deliveries ORDER BY trigger_at').all().map(Object.values),
+    [['skipped', T_BASE], ['sent', T_BASE + 120000]]);
+});
+
+test('标记与事项占额同批回滚，失租时已关闭槽发送不得重领', async t => {
+  const { db, DB, env, adminActor, bindAndConfirm } = await setupEnv(t, slotEnv);
+  await bindAndConfirm(adminActor, T_BASE);
+  await createSampleEvent(DB, adminActor, slotEvent);
+  db.exec(`CREATE TEMP TRIGGER fail_occupy BEFORE UPDATE OF push_used_json ON events
+    BEGIN SELECT RAISE(ABORT,'occupy fault'); END`);
+  let sent = 0;
+  await assert.rejects(tickAt(env, T_BASE, { sendPush: async () => { sent++; return { kind: 'sent' }; } }), /occupy fault/);
+  assert.equal(sent, 0);
+  assert.deepEqual(Object.values(db.prepare('SELECT state,budget_at,dispatch_at,click_tag,attempts FROM push_deliveries').get()),
+    ['sending', null, null, null, 0]);
+  db.exec('DROP TRIGGER fail_occupy');
+  delete env.CLOUD_PUSH_SLOTS_SEND;
+  assert.equal((await tickAt(env, T_BASE + 90000)).recovered, 0);
+  assert.deepEqual(Object.values(db.prepare('SELECT state,claim_id,lease_until FROM push_deliveries').get()),
+    ['skipped', null, null]);
+});
+
+test('出网前两轮争同事项最后一额，另一轮被原子拦截', async t => {
+  const { db, DB, env, adminActor, editorActor, bindAndConfirm } = await setupEnv(t, slotEnv);
+  await bindAndConfirm(adminActor, T_BASE);
+  await bindAndConfirm(editorActor, T_BASE + 60000);
+  const { eventId } = await createSampleEvent(DB, adminActor, slotEvent);
+  db.exec("UPDATE events SET push_used_json='[1,2,3,4,5]'");
+  // 合成两条窗口内的不同轮，分别由不同设备领取，排除设备冷却的影响。
+  db.prepare("INSERT INTO event_push_slots VALUES (?,?,?,1,'base')").run(adminActor.spaceId, eventId, T_BASE + 60000);
+  const stats = await tickAt(env, T_BASE + 60000);
+  assert.deepEqual([stats.claimed, stats.dispatched, stats.aborted], [2, 1, 1]);
+  const used = JSON.parse(db.prepare('SELECT push_used_json FROM events').get().push_used_json);
+  assert.equal(used.length, 6);
+  assert.equal(used[5], db.prepare("SELECT trigger_at FROM push_deliveries WHERE state='sent'").get().trigger_at);
+});
+
+test('重试已在队中，原版失效或跨日积压均不得再领', async t => {
+  const { db, DB, env, adminActor, bindAndConfirm } = await setupEnv(t, slotEnv);
+  const now = Date.parse('2027-01-15T15:57Z');
+  await bindAndConfirm(adminActor, now);
+  const { eventId } = await createSampleEvent(DB, adminActor, { ...slotEvent, time: '23:57' });
+  await createSampleEvent(DB, adminActor, { title: '积压到明天', time: '23:57' });
+  const stats = await tickAt(env, now, { sendPush: async () => ({ kind: 'retry', status: 503 }) });
+  assert.equal(stats.retried, 2);
+  assert.equal((await updateEvent(DB, { ...mutationFor(adminActor, eventId), now, title: '新标题',
+    date: '2027-01-15', time: '23:57' })).ok, true);
+  assert.equal(db.prepare('SELECT state FROM push_deliveries WHERE event_id=?').get(eventId).state, 'skipped');
+  assert.equal((await tickAt(env, now + 180000)).dispatched, 0);
+  assert.equal(db.prepare("SELECT COUNT(*) n FROM push_deliveries WHERE state='skipped' AND attempts=1").get().n, 2);
+});
+
+test('偏斜超过一页，旧单次与新槽共用入队页数和发送上限', async t => {
+  const { db, DB, env, adminActor, editorActor, bindAndConfirm } = await setupEnv(t, slotEnv);
+  await bindAndConfirm(adminActor, T_BASE);
+  await bindAndConfirm(editorActor, T_BASE + 60000);
+  for (let i = 0; i < 105; i++) {
+    await createSampleEvent(DB, adminActor, { ...(i % 2 ? slotEvent : {}), title: '偏斜' + i });
+  }
+  await createSampleEvent(DB, adminActor, { ...slotEvent, title: '另一台', time: '15:01' });
+  const first = await tickAt(env, T_BASE + 60000);
+  assert.deepEqual([first.enqueued, first.sent], [100, 2]);
+  const second = await tickAt(env, T_BASE + 120000);
+  assert.deepEqual([second.enqueued, second.sent], [7, 2]);
+  assert.equal(db.prepare("SELECT state FROM push_deliveries WHERE device_id=?").get(editorActor.deviceId).state, 'sent');
+});
+
+test('首轮盲审 23:59:59.999 重试标记后慢 2ms，跨日不出网且保留首次额度', async t => {
+  const { db, DB, env, adminActor, bindAndConfirm } = await setupEnv(t, slotEnv);
+  const first = Date.parse('2027-01-15T15:57Z');
+  await bindAndConfirm(adminActor, first);
+  await createSampleEvent(DB, adminActor, { ...slotEvent, time: '23:57' });
+  assert.equal((await tickAt(env, first, { sendPush: async () => ({ kind: 'retry', status: 503 }) })).retried, 1);
+  let now = Date.parse('2027-01-15T15:59:59.999Z');
+  const batch = DB.batch;
+  DB.batch = statements => {
+    const result = batch(statements);
+    if (db.prepare("SELECT 1 FROM push_deliveries WHERE state='sending' AND attempts=2").get()) now += 2;
+    return result;
+  };
+  let calls = 0;
+  const stats = await runPushScheduler(env, { clock: () => now,
+    fetchImpl: async () => { calls++; return new Response(null, { status: 201 }); } });
+  assert.equal(now, Date.parse('2027-01-15T16:00:00.001Z'));
+  assert.equal(calls, 0);
+  assert.equal(stats.dispatched, 0);
+  assert.deepEqual(Object.values(db.prepare('SELECT state,error_code,budget_at,claim_id,lease_until FROM push_deliveries').get()),
+    ['failed', 'budget_day_changed', first, null, null]);
+  assert.deepEqual(JSON.parse(db.prepare('SELECT push_used_json FROM events').get().push_used_json), [first]);
+});
+
+test('首轮盲审 未设恢复下界不补投停发期槽，保留 legacy', async t => {
+  const { db, DB, env, adminActor, bindAndConfirm } = await setupEnv(t, slotEnv);
+  await bindAndConfirm(adminActor, T_BASE);
+  const old = await createSampleEvent(DB, adminActor, slotEvent);
+  env.CLOUD_PUSH_SLOTS_SEND = 'false';
+  await tickAt(env, T_BASE);
+  await createSampleEvent(DB, adminActor, { title: '旧单次', time: '15:01' });
+  env.CLOUD_PUSH_SLOTS_SEND = 'true';
+  delete env.CLOUD_PUSH_SLOTS_SEND_FROM;
+  assert.equal((await tickAt(env, T_BASE + 60000)).sent, 1);
+  assert.equal(db.prepare('SELECT 1 FROM push_deliveries WHERE event_id=?').get(old.eventId), undefined);
 });

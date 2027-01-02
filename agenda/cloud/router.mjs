@@ -8,16 +8,17 @@ import {
   MAX_SUBSCRIPTION_BYTES,
   confirmDevicePush,
   getDevicePushStatus,
+  lookupPushClick,
   isCloudPushEnabled,
   subscribeDevicePush,
   unsubscribeDevicePush,
   updateDevicePushSettings,
 } from './push-subscriptions.mjs';
-import { createEvents, deleteEvent, listAudit, syncChanges, undoAudit, updateEvent } from './repo.mjs';
-import { isCloudPushSendEnabled } from './web-push.mjs';
+import { changeReminder, createEvents, deleteEvent, listAudit, syncChanges, undoAudit, updateEvent } from './repo.mjs';
+import { isCloudPushSendEnabled, slotSendFrom } from './web-push.mjs';
 
 /**
- * @typedef {import('./push-subscriptions.mjs').PushEnv & {ALLOWED_ORIGINS?: string, CLOUD_PUSH_SLOTS_ENABLED?: string}} Env
+ * @typedef {import('./web-push.mjs').WebPushEnv & {ALLOWED_ORIGINS?: string, CLOUD_PUSH_SLOTS_ENABLED?: string}} Env
  * @typedef {import('./push-subscriptions.mjs').PushDeps} PushDeps
  * @typedef {import('./auth.mjs').Role} Role
  * @typedef {import('./repo.mjs').D1Like} DB
@@ -109,17 +110,17 @@ function routeFor(pathname) {
       return { methods: ['GET', 'POST'], path, roles: ['admin'] };
     case 'push/me':
       return { methods: ['GET'], path, roles: ['admin', 'editor'] };
-    case 'push/subscribe': case 'push/confirm': case 'push/settings': case 'push/unsubscribe':
+    case 'push/click-lookup': case 'push/subscribe': case 'push/confirm': case 'push/settings': case 'push/unsubscribe':
       return { methods: ['POST'], path, roles: ['admin', 'editor'] };
   }
-  const match = /^(devices|grants|events|audit)\/([\w-]+)\/(revoke|update|delete|undo|permissions)$/.exec(path);
+  const match = /^(devices|grants|events|audit)\/([\w-]+)\/(revoke|update|delete|undo|permissions|reminder)$/.exec(path);
   if (match) {
     const [, resource, id, action] = match;
     const key = resource + '/' + action;
     if (['devices/revoke', 'grants/revoke', 'grants/permissions', 'audit/undo'].includes(key)) {
       return { methods: ['POST'], path: key, id, roles: ['admin'] };
     }
-    if (key === 'events/update' || key === 'events/delete') {
+    if (key === 'events/update' || key === 'events/delete' || key === 'events/reminder') {
       return { methods: ['POST'], path: key, id, roles: ['admin', 'editor'] };
     }
   }
@@ -175,7 +176,22 @@ async function dispatch(req, env, db, deps = {}) {
   }
   switch (path) {
     case 'me':
-      return success({ spaceId, deviceId, role, label, serverTime: Date.now() });
+      return success({ spaceId, deviceId, role, label, serverTime: Date.now(), capabilities: {
+        pushSlots: role !== 'viewer' && planConfig.slotsEnabled,
+        pushSlotsSend: role !== 'viewer' && (slotSendFrom(env) ?? Infinity) <= Date.now(),
+        pushClickLookup: role !== 'viewer' && planConfig.slotsEnabled,
+      } });
+    case 'push/click-lookup':
+      if (!planConfig.slotsEnabled) throw error('push_plan_disabled', 403);
+      if (searchParams.size || Object.keys(body).some(key => key !== 'tag')) throw error('invalid_request');
+      return success(await lookupPushClick(db, actor, body.tag, deps.clock?.() ?? Date.now()));
+    case 'events/reminder':
+      if (searchParams.size || Object.keys(body).some(key =>
+        !['action', 'preset', 'expectedVersion', 'requestId'].includes(key))) throw error('invalid_request');
+      return publicResult(await changeReminder(db, {
+        ...mutation, eventId: id, expectedVersion, action: body.action, preset: body.preset,
+        slotsEnabled: planConfig.slotsEnabled, now: deps.clock?.(),
+      }));
     case 'push/me':
       if ([...searchParams.keys()].length > 0) throw error('invalid_request', 400);
       return success(await getDevicePushStatus(db, env, actor));

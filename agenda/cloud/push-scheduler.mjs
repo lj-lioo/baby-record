@@ -1,6 +1,7 @@
 // @ts-check
 // 云端普通日程分钟级 Web Push Cron 调度器（默认严格关闭，双阶段原子领取 + 出网前二次检查 + 宁漏不重）。
 
+import { beijingDayStart, budgetDay, deviceRoom, deviceRoomArgs, hasEventRoom } from './push-budget.mjs';
 import { DEFAULT_VAPID_ID, decryptSubscription } from './push-subscriptions.mjs';
 import { PUSH_RETRY_WINDOW_MS, formatPushMessage } from './push-time.mjs';
 import {
@@ -10,6 +11,7 @@ import {
   hasWebPushSecrets,
   loadVapidConfigFromEnv,
   isCloudPushSendEnabled,
+  slotSendFrom,
   prepareWebPush,
 } from './web-push.mjs';
 
@@ -88,6 +90,33 @@ const eligibleDevice = `EXISTS (
     AND ps.generation = push_deliveries.generation AND ps.vapid_id = ?
 )`;
 
+const slotKind = `CASE WHEN json_valid(e.push_plan_json) THEN
+  (json_extract(e.push_plan_json, '$.mode') = 'slots'
+    AND json_extract(e.push_plan_json, '$.follow') IN ('none','follow10','follow10_30')
+    AND (t.kind IN ('base','onTime') OR
+      (t.kind = 'follow' AND json_extract(e.push_plan_json, '$.follow') <> 'none')))
+  OR (json_extract(e.push_plan_json, '$.mode') = 'snooze' AND t.kind = 'snooze'
+    AND json_extract(e.push_plan_json, '$.at') = t.trigger_at)
+  ELSE 0 END`;
+const validSlot = `((e.push_plan_json IS NULL AND e.push_at IS NOT NULL AND e.push_at = push_deliveries.trigger_at)
+  OR (push_deliveries.trigger_at >= ? AND e.push_plan_json IS NOT NULL AND e.push_at IS NULL AND EXISTS (
+    SELECT 1 FROM event_push_slots t
+    WHERE t.space_id = e.space_id AND t.event_id = e.event_id AND t.event_revision = e.revision
+      AND t.trigger_at = push_deliveries.trigger_at AND ${slotKind}
+  )))`;
+
+// 只有未出网的旧单次允许领取时刷新版本。已出网重试和已领取租约严格锁原版。
+/** @param {boolean} refresh */
+function validEvent(refresh) {
+  const newer = refresh ? `OR (e.push_plan_json IS NULL AND push_deliveries.attempts = 0
+    AND e.revision > push_deliveries.event_revision)` : '';
+  return `EXISTS (SELECT 1 FROM events e
+    WHERE e.space_id = push_deliveries.space_id AND e.event_id = push_deliveries.event_id
+      AND e.status = 'active' AND e.deleted_at IS NULL
+      AND (e.revision = push_deliveries.event_revision ${newer})
+      AND ${validSlot} AND ${hasEventRoom('push_deliveries.trigger_at')})`;
+}
+
 /** @param {SchedulerEnv} env */
 function currentVapidId(env) {
   return env.PUSH_VAPID_ID?.trim() || DEFAULT_VAPID_ID;
@@ -150,7 +179,7 @@ function emptyResult() {
 }
 
 /**
- * ① 入队阶段（命中 ix_event_due）：键集翻页扫描 [now - 10min, now] 窗口内的有效事件。
+ * ① 入队阶段（命中 ix_event_due / ix_slot_due）：键集翻页扫描 [now - 10min, now] 窗口内的有效事件。
  * 每页只为当前 VAPID、至少剩一整秒且尚未入队的投递键分配名额。
  * @param {DB} db
  * @param {number} nowMs
@@ -158,8 +187,9 @@ function emptyResult() {
  * @param {string} vapidId
  * @param {number} scanLimit
  * @param {number} maxScanPages
+ * @param {SchedulerEnv} env
  */
-async function enqueueDueDeliveries(db, nowMs, clock, vapidId, scanLimit, maxScanPages) {
+async function enqueueDueDeliveries(db, nowMs, clock, vapidId, scanLimit, maxScanPages, env) {
   let enqueued = 0;
   let cursor = [nowMs - PUSH_RETRY_WINDOW_MS, '', '', ''];
   const insert = db.prepare(
@@ -167,28 +197,39 @@ async function enqueueDueDeliveries(db, nowMs, clock, vapidId, scanLimit, maxSca
        space_id, event_id, trigger_at, device_id, event_revision, generation,
        state, attempts, next_at, updated_at
      )
-     SELECT e.space_id, e.event_id, e.push_at, ps.device_id, e.revision, ps.generation,
-            'pending', 0, e.push_at, ?
-     FROM events e INDEXED BY ix_event_due
-     JOIN spaces s ON s.space_id = e.space_id AND s.status = 'active'
-     JOIN push_subscriptions ps ON ps.space_id = e.space_id
-     JOIN devices d ON d.space_id = e.space_id AND d.device_id = ps.device_id
-     WHERE e.status = 'active' AND e.deleted_at IS NULL AND e.push_at BETWEEN ? AND ?
-       AND (e.push_at, e.space_id, e.event_id, ps.device_id) > (?, ?, ?, ?)
-       AND ps.state = 'active' AND ps.enabled = 1 AND ps.enabled_at <= e.push_at AND ps.vapid_id = ?
+     SELECT q.space_id, q.event_id, q.trigger_at, ps.device_id, q.revision, ps.generation,
+            'pending', 0, q.trigger_at, ?
+     FROM (
+       SELECT space_id, event_id, push_at AS trigger_at, revision
+       FROM events INDEXED BY ix_event_due
+       WHERE status = 'active' AND deleted_at IS NULL AND push_plan_json IS NULL
+         AND push_at IS NOT NULL AND push_at BETWEEN ? AND ?
+       UNION ALL
+       SELECT t.space_id, t.event_id, t.trigger_at, e.revision
+       FROM event_push_slots t INDEXED BY ix_slot_due CROSS JOIN events e
+       WHERE t.trigger_at >= ? AND t.trigger_at BETWEEN ? AND ?
+         AND e.space_id = t.space_id AND e.event_id = t.event_id AND e.revision = t.event_revision
+         AND e.status = 'active' AND e.deleted_at IS NULL AND e.push_at IS NULL AND e.push_plan_json IS NOT NULL
+         AND ${slotKind}
+     ) q
+     JOIN spaces s ON s.space_id = q.space_id AND s.status = 'active'
+     JOIN push_subscriptions ps ON ps.space_id = q.space_id
+     JOIN devices d ON d.space_id = q.space_id AND d.device_id = ps.device_id
+     WHERE (q.trigger_at, q.space_id, q.event_id, ps.device_id) > (?, ?, ?, ?)
+       AND ps.state = 'active' AND ps.enabled = 1 AND ps.enabled_at <= q.trigger_at AND ps.vapid_id = ?
        AND d.status = 'active' AND d.role IN ('admin','editor')
        AND NOT EXISTS (
-         SELECT 1 FROM push_deliveries p WHERE p.space_id = e.space_id AND p.event_id = e.event_id
-           AND p.trigger_at = e.push_at AND p.device_id = ps.device_id
+         SELECT 1 FROM push_deliveries p WHERE p.space_id = q.space_id AND p.event_id = q.event_id
+           AND p.trigger_at = q.trigger_at AND p.device_id = ps.device_id
        )
-     ORDER BY e.push_at, e.space_id, e.event_id, ps.device_id LIMIT ?
+     ORDER BY q.trigger_at, q.space_id, q.event_id, ps.device_id LIMIT ?
      ON CONFLICT(space_id, event_id, trigger_at, device_id) DO NOTHING
      RETURNING trigger_at, space_id, event_id, device_id`
   );
   for (let page = 0; page < maxScanPages; page++) {
     // 固定本轮上界，每页按实际时钟推进下界。BETWEEN 保留恰好能发 TTL=1 的任务。
     const earliest = clock() - PUSH_RETRY_WINDOW_MS + 1000;
-    const { results } = await insert.bind(nowMs, earliest, nowMs, ...cursor, vapidId, scanLimit).all();
+    const { results } = await insert.bind(nowMs, earliest, nowMs, slotSendFrom(env), earliest, nowMs, ...cursor, vapidId, scanLimit).all();
     enqueued += results.length;
     if (results.length < scanLimit) break;
     // SQLite 不保证 RETURNING 顺序。投递键使用毫秒整数和 ASCII 标识。
@@ -207,11 +248,14 @@ async function enqueueDueDeliveries(db, nowMs, clock, vapidId, scanLimit, maxSca
  * @param {number} windowStart
  * @param {number} nowMs
  * @param {number} recoverLimit
+ * @param {SchedulerEnv} env
  */
-async function recoverExpiredLeases(db, windowStart, nowMs, recoverLimit) {
+async function recoverExpiredLeases(db, windowStart, nowMs, recoverLimit, env) {
   const { results } = await db.prepare(
     `UPDATE push_deliveries
-     SET state = CASE WHEN dispatch_at IS NULL AND trigger_at >= ? THEN 'pending' ELSE 'failed' END,
+     SET state = CASE WHEN dispatch_at IS NOT NULL OR trigger_at < ? THEN 'failed'
+                      WHEN ${validEvent(false)} AND ${eligibleDevice} AND ${deviceRoom}
+                        AND attempts < ${MAX_SEND_ATTEMPTS} THEN 'pending' ELSE 'skipped' END,
          error_code = CASE WHEN dispatch_at IS NOT NULL THEN 'dispatch_unknown'
                            WHEN trigger_at < ? THEN 'window_expired' ELSE NULL END,
          claim_id = NULL, lease_until = NULL, updated_at = ?
@@ -220,7 +264,8 @@ async function recoverExpiredLeases(db, windowStart, nowMs, recoverLimit) {
        ORDER BY lease_until LIMIT ?
      )
      RETURNING state, error_code`
-  ).bind(windowStart, windowStart, nowMs, nowMs, recoverLimit).all();
+  ).bind(windowStart, slotSendFrom(env), currentVapidId(env), ...deviceRoomArgs(nowMs),
+    windowStart, nowMs, nowMs, recoverLimit).all();
   return {
     recovered: results.filter(r => r.state === 'pending').length,
     unknownMarked: results.filter(r => r.error_code === 'dispatch_unknown').length,
@@ -237,6 +282,9 @@ async function recoverExpiredLeases(db, windowStart, nowMs, recoverLimit) {
  */
 async function gcOldDeliveries(db, nowMs, gcLimit) {
   if (gcLimit <= 0) return 0;
+  await db.prepare(`DELETE FROM event_push_slots WHERE rowid IN (
+    SELECT rowid FROM event_push_slots INDEXED BY ix_slot_due WHERE trigger_at <= ?
+    ORDER BY trigger_at LIMIT ?)`).bind(nowMs - PUSH_RETRY_WINDOW_MS, gcLimit).run();
   const cutoff = nowMs - GC_RETENTION_MS;
   const res = await db
     .prepare(
@@ -335,13 +383,13 @@ async function processCandidate(db, env, vapid, candidate, ctx) {
            event_revision = COALESCE((
              SELECT e.revision FROM events e
              WHERE e.space_id = push_deliveries.space_id AND e.event_id = push_deliveries.event_id
-               AND e.push_at = push_deliveries.trigger_at AND e.status = 'active' AND e.deleted_at IS NULL
+               AND e.push_plan_json IS NULL AND e.push_at = push_deliveries.trigger_at AND e.status = 'active' AND e.deleted_at IS NULL
                AND e.revision > push_deliveries.event_revision
            ), event_revision)
        WHERE space_id = ? AND event_id = ? AND trigger_at = ? AND device_id = ?
          AND state = 'pending' AND dispatch_at IS NULL AND attempts = ?
          AND next_at <= ? AND event_revision = ? AND generation = ?
-         AND ${eligibleDevice}`
+         AND ${eligibleDevice} AND ${validEvent(true)} AND ${deviceRoom}`
     )
     .bind(
       claimId,
@@ -355,7 +403,7 @@ async function processCandidate(db, env, vapid, candidate, ctx) {
       nowMs,
       expectedRevision,
       expectedGeneration,
-      currentVapidId(env)
+      currentVapidId(env), slotSendFrom(env), ...deviceRoomArgs(nowMs)
     )
     .run();
   if (changesOf(claimRes) !== 1) {
@@ -367,21 +415,22 @@ async function processCandidate(db, env, vapid, candidate, ctx) {
   const detail = await db
     .prepare(
       `SELECT e.title, e.date, e.time, e.status, e.deleted_at, e.category, e.timezone,
-              e.revision AS event_revision, e.push_at,
+              e.revision AS event_revision, e.push_plan_json,
               ps.sub_box, ps.key_id, ps.generation, ps.state AS sub_state,
               ps.enabled, ps.enabled_at, ps.pref_rev, ps.vapid_id,
-              p.event_revision AS claimed_revision,
+              push_deliveries.event_revision AS claimed_revision, push_deliveries.budget_at,
               s.status AS space_status,
               d.status AS device_status, d.role AS device_role
        FROM events e
        JOIN push_subscriptions ps ON ps.space_id = e.space_id AND ps.device_id = ?
        JOIN spaces s ON s.space_id = e.space_id
        JOIN devices d ON d.space_id = e.space_id AND d.device_id = ps.device_id
-       JOIN push_deliveries p ON p.space_id = e.space_id AND p.event_id = e.event_id
-         AND p.device_id = ps.device_id AND p.trigger_at = ? AND p.claim_id = ?
+       JOIN push_deliveries ON push_deliveries.space_id = e.space_id AND push_deliveries.event_id = e.event_id
+         AND push_deliveries.device_id = ps.device_id AND push_deliveries.trigger_at = ?
+         AND push_deliveries.claim_id = ? AND ${validSlot}
        WHERE e.space_id = ? AND e.event_id = ?`
     )
-    .bind(deviceId, triggerAt, claimId, spaceId, eventId)
+    .bind(deviceId, triggerAt, claimId, slotSendFrom(env), spaceId, eventId)
     .first();
 
   if (
@@ -390,7 +439,6 @@ async function processCandidate(db, env, vapid, candidate, ctx) {
     detail.deleted_at !== null ||
     detail.event_revision !== detail.claimed_revision ||
     detail.vapid_id !== currentVapidId(env) ||
-    Number(detail.push_at) !== triggerAt ||
     detail.space_status !== 'active' ||
     detail.device_status !== 'active' ||
     (detail.device_role !== 'admin' && detail.device_role !== 'editor') ||
@@ -497,10 +545,11 @@ async function processCandidate(db, env, vapid, candidate, ctx) {
   // 扫描窗口含左端点，但剩余不足整秒时不能构造符合窗口限制的正 TTL。
   const deadline = triggerAt + PUSH_RETRY_WINDOW_MS;
   const preSendWindowStart = preSendNow - PUSH_RETRY_WINDOW_MS + 1000;
-  const markRes = await db
+  const mark = db
     .prepare(
       `UPDATE push_deliveries
-       SET dispatch_at = ?, attempts = attempts + 1, updated_at = ?
+       SET dispatch_at = ?, attempts = attempts + 1, updated_at = ?,
+           budget_at = COALESCE(budget_at, ?), click_tag = ?
        WHERE space_id = ? AND event_id = ? AND trigger_at = ? AND device_id = ?
          AND state = 'sending'
          AND claim_id = ?
@@ -508,51 +557,25 @@ async function processCandidate(db, env, vapid, candidate, ctx) {
          AND dispatch_at IS NULL
          AND trigger_at BETWEEN ? AND ?
          AND generation = ? AND event_revision = ? AND attempts = ?
-         AND EXISTS (
-           SELECT 1 FROM events e
-           WHERE e.space_id = push_deliveries.space_id
-             AND e.event_id = push_deliveries.event_id
-             AND e.status = 'active'
-             AND e.deleted_at IS NULL
-             AND e.revision = push_deliveries.event_revision
-             AND e.push_at = push_deliveries.trigger_at
-         )
-         AND EXISTS (
-           SELECT 1 FROM spaces s
-           WHERE s.space_id = push_deliveries.space_id
-             AND s.status = 'active'
-         )
-         AND EXISTS (
-           SELECT 1 FROM devices d
-           WHERE d.space_id = push_deliveries.space_id
-             AND d.device_id = push_deliveries.device_id
-             AND d.status = 'active'
-             AND d.role IN ('admin', 'editor')
-         )
-         AND EXISTS (
-           SELECT 1 FROM push_subscriptions ps
-           WHERE ps.space_id = push_deliveries.space_id
-             AND ps.device_id = push_deliveries.device_id
-             AND ps.state = 'active'
-             AND ps.enabled = 1
-             AND ps.generation = push_deliveries.generation AND ps.pref_rev = ? AND ps.vapid_id = ?
-             AND ps.enabled_at IS NOT NULL
-             AND ps.enabled_at <= push_deliveries.trigger_at
-         )`
-    )
-    .bind(
-      preSendNow,
-      preSendNow,
-      spaceId,
-      eventId,
-      triggerAt,
-      deviceId,
-      claimId,
-      preSendNow,
-      preSendWindowStart, preSendNow, expectedGeneration, detail.claimed_revision,
-      priorAttempts, detail.pref_rev, currentVapidId(env)
-    )
-    .run();
+         AND ? = 1 AND ${validEvent(false)} AND ${deviceRoom}
+         AND ${eligibleDevice}
+         AND EXISTS (SELECT 1 FROM push_subscriptions ps WHERE ps.space_id = push_deliveries.space_id
+           AND ps.device_id = push_deliveries.device_id AND ps.pref_rev = ?)`
+    ).bind(preSendNow, preSendNow, preSendNow, tag, spaceId, eventId, triggerAt, deviceId,
+      claimId, preSendNow, preSendWindowStart, preSendNow, expectedGeneration, detail.claimed_revision,
+      priorAttempts, Number(isCloudPushSendEnabled(env)), slotSendFrom(env), ...deviceRoomArgs(preSendNow),
+      currentVapidId(env), detail.pref_rev);
+  // D1 batch 串行提交，只有刚标记成功的 claim 才能追加一轮，第二台设备复用同刻。
+  const occupy = db.prepare(`UPDATE events
+    SET push_used_json = json_insert(COALESCE(push_used_json, '[]'), '$[#]', CAST(? AS INTEGER))
+    WHERE space_id = ? AND event_id = ? AND revision = ?
+      AND NOT EXISTS (SELECT 1 FROM json_each(push_used_json) WHERE value = ?)
+      AND EXISTS (SELECT 1 FROM push_deliveries
+        WHERE space_id = ? AND event_id = ? AND trigger_at = ? AND device_id = ?
+          AND state = 'sending' AND claim_id = ? AND generation = ? AND dispatch_at = ?)`)
+    .bind(triggerAt, spaceId, eventId, detail.claimed_revision, triggerAt, spaceId, eventId,
+      triggerAt, deviceId, claimId, expectedGeneration, preSendNow);
+  const [markRes] = await db.batch([mark, occupy]);
 
   if (changesOf(markRes) !== 1) {
     await abortBeforeDispatch(
@@ -574,8 +597,13 @@ async function processCandidate(db, env, vapid, candidate, ctx) {
   // 仅收尾本次仍持有的标记，不能覆盖另一轮已经写入的 dispatch_unknown。
   const dispatchNow = clock();
   const ttlSeconds = Math.min(MAX_TTL_SECONDS, Math.floor((deadline - dispatchNow) / 1000));
-  if (dispatchNow >= leaseUntil || ttlSeconds < 1) {
-    const error = dispatchNow >= leaseUntil ? 'lease_expired' : 'window_expired';
+  const disabled = !isCloudPushSendEnabled(env) ||
+    (detail.push_plan_json !== null && triggerAt < (slotSendFrom(env) ?? Infinity));
+  // 首次占额用标记时刻，重试沿用原 budget_at。batch 回执跨北京时间午夜时只收尾，不退额。
+  const dayChanged = beijingDayStart(dispatchNow) !== beijingDayStart(detail.budget_at ?? preSendNow);
+  if (disabled || dayChanged || dispatchNow >= leaseUntil || ttlSeconds < 1) {
+    const error = disabled ? 'send_disabled' : dayChanged ? 'budget_day_changed'
+      : dispatchNow >= leaseUntil ? 'lease_expired' : 'window_expired';
     const stopped = await db.prepare(
       `UPDATE push_deliveries SET state = 'failed', error_code = ?, updated_at = ?,
          claim_id = NULL, lease_until = NULL
@@ -656,14 +684,12 @@ async function processCandidate(db, env, vapid, candidate, ctx) {
       `UPDATE push_deliveries
        SET state = 'pending', next_at = ?, claim_id = NULL, lease_until = NULL,
            dispatch_at = NULL, error_code = ?, updated_at = ?
-       WHERE ${owned} AND EXISTS (
-         SELECT 1 FROM push_subscriptions ps JOIN events e ON e.space_id = ps.space_id
-         WHERE ps.space_id = push_deliveries.space_id AND ps.device_id = push_deliveries.device_id
-           AND ps.generation = push_deliveries.generation AND ps.state = 'active' AND ps.enabled = 1
-           AND ps.pref_rev = ? AND e.event_id = push_deliveries.event_id
-           AND e.status = 'active' AND e.deleted_at IS NULL AND e.push_at = push_deliveries.trigger_at
-       )`
-    ).bind(nextAt, errorCode, endNowMs, ...key, detail.pref_rev));
+       WHERE ${owned} AND event_revision = ? AND ? = 1 AND ${validEvent(false)} AND ${eligibleDevice}
+         AND budget_at BETWEEN ? AND ?
+         AND EXISTS (SELECT 1 FROM push_subscriptions ps WHERE ps.space_id = push_deliveries.space_id
+           AND ps.device_id = push_deliveries.device_id AND ps.pref_rev = ?)`
+    ).bind(nextAt, errorCode, endNowMs, ...key, detail.claimed_revision, Number(isCloudPushSendEnabled(env)), slotSendFrom(env),
+      currentVapidId(env), ...budgetDay(nextAt), detail.pref_rev));
     batch.push(db.prepare(
       `UPDATE push_deliveries SET state = 'skipped', claim_id = NULL, lease_until = NULL,
          error_code = 'retry_invalidated', updated_at = ? WHERE ${owned}`
@@ -724,10 +750,10 @@ export async function runPushScheduler(env, options = {}) {
 
   // ① 入队
   const vapidId = currentVapidId(env);
-  stats.enqueued = await enqueueDueDeliveries(db, nowMs, clock, vapidId, scanLimit, maxScanPages);
+  stats.enqueued = await enqueueDueDeliveries(db, nowMs, clock, vapidId, scanLimit, maxScanPages, env);
 
   // ② 失租恢复
-  const recoverRes = await recoverExpiredLeases(db, windowStart, nowMs, recoverLimit);
+  const recoverRes = await recoverExpiredLeases(db, windowStart + 1000, nowMs, recoverLimit, env);
   stats.recovered = recoverRes.recovered;
   stats.unknownMarked = recoverRes.unknownMarked;
   stats.expired += recoverRes.expired;
@@ -752,20 +778,34 @@ export async function runPushScheduler(env, options = {}) {
   ).bind(cleanupNow, earliest, cleanupNow, earliest, vapidId, recoverLimit).all();
   stats.expired += stale.filter(row => row.error_code === 'window_expired').length;
   stats.failed += stale.length;
-  // 清理可能有积压，必须在 LIMIT 前独立核对剩余整秒和当前签名密钥。
+  // 独立限量终结停用、无额度及冷却中的轮次，包括尚在退避的旧轮。
+  await db.prepare(`UPDATE push_deliveries SET state = 'skipped', error_code = 'ineligible',
+      claim_id = NULL, lease_until = NULL, updated_at = ?
+    WHERE rowid IN (SELECT rowid FROM push_deliveries
+      WHERE state = 'pending' AND trigger_at BETWEEN ? AND ?
+        AND NOT EXISTS (SELECT 1 FROM push_subscriptions ps
+          WHERE ps.space_id = push_deliveries.space_id AND ps.device_id = push_deliveries.device_id
+            AND ps.generation = push_deliveries.generation AND ps.vapid_id <> ?)
+        AND (attempts >= ${MAX_SEND_ATTEMPTS} OR NOT ${validEvent(true)}
+          OR NOT ${eligibleDevice} OR NOT ${deviceRoom})
+      ORDER BY next_at LIMIT ?)`)
+    .bind(cleanupNow, earliest, cleanupNow, vapidId, slotSendFrom(env), vapidId, ...deviceRoomArgs(cleanupNow), recoverLimit).run();
+
+  // 清理有积压时也在 LIMIT 前独立核对资格。先取最老一条，再优先另一台设备。
   const selectNow = clock();
   const selectStart = selectNow - PUSH_RETRY_WINDOW_MS;
-  const { results: candidates = [] } = await db
-    .prepare(
-      `SELECT space_id, event_id, trigger_at, device_id, event_revision, generation, attempts
-       FROM push_deliveries
+  // 每台设备先取一条，余位再按同一顺序补齐。只返回最多两条，避免极端偏斜超过单页。
+  const { results: candidates } = await db.prepare(
+    `SELECT * FROM (
+       SELECT space_id, event_id, trigger_at, device_id, event_revision, generation, attempts, next_at,
+         ROW_NUMBER() OVER (PARTITION BY space_id, device_id ORDER BY trigger_at, next_at, event_id) AS position
+       FROM push_deliveries INDEXED BY ix_retry
        WHERE state = 'pending' AND next_at BETWEEN ? AND ? AND trigger_at BETWEEN ? AND ?
-         AND ${eligibleDevice}
-       ORDER BY next_at
-       LIMIT ?`
-    )
-    .bind(selectStart, selectNow, selectStart + 1000, selectNow, vapidId, maxPerTick)
-    .all();
+         AND attempts < ${MAX_SEND_ATTEMPTS} AND dispatch_at IS NULL
+         AND ${eligibleDevice} AND ${validEvent(true)} AND ${deviceRoom}
+     ) ORDER BY position, trigger_at, next_at, event_id, device_id, space_id LIMIT ?`
+  ).bind(selectStart, selectNow, selectStart + 1000, selectNow, vapidId, slotSendFrom(env),
+    ...deviceRoomArgs(selectNow), maxPerTick).all();
 
   if (candidates.length > 0) {
     let nextIdx = 0;

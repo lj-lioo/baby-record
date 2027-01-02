@@ -8,6 +8,8 @@ import { decodeBase64UrlStrict, validateApplePushEndpoint } from './push-subscri
 /**
  * @typedef {import('./push-subscriptions.mjs').PushEnv & {
  *   CLOUD_PUSH_SEND?: string,
+ *   CLOUD_PUSH_SLOTS_SEND?: string,
+ *   CLOUD_PUSH_SLOTS_SEND_FROM?: string,
  *   PUSH_VAPID_PRIVATE_JWK?: string | JsonWebKey,
  *   PUSH_VAPID_SUBJECT?: string,
  * }} WebPushEnv
@@ -217,6 +219,16 @@ export async function importVapidConfig(config) {
 export function isCloudPushSendEnabled(env) {
   return env?.CLOUD_AGENDA_ENABLED === 'true' &&
     env.CLOUD_PUSH_ENABLED === 'true' && env.CLOUD_PUSH_SEND === 'true';
+}
+
+/**
+ * 首次及每次重开都须显式设置启用时刻。缺失或误填秒级时间时绑定 NULL，只禁发新槽。
+ * @param {WebPushEnv} env
+ */
+export function slotSendFrom(env) {
+  if (!isCloudPushSendEnabled(env) || env.CLOUD_PUSH_SLOTS_SEND !== 'true') return null;
+  const start = env.CLOUD_PUSH_SLOTS_SEND_FROM;
+  return typeof start === 'string' && /^[1-9]\d{12}$/.test(start) ? Number(start) : null;
 }
 
 /**
