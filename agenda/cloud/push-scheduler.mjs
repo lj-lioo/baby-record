@@ -2,13 +2,12 @@
 // 云端普通日程分钟级 Web Push Cron 调度器（默认严格关闭，双阶段原子领取 + 出网前二次检查 + 宁漏不重）。
 
 import { beijingDayStart, budgetDay, deviceRoom, deviceRoomArgs, hasEventRoom } from './push-budget.mjs';
-import { DEFAULT_VAPID_ID, decryptSubscription } from './push-subscriptions.mjs';
+import { DEFAULT_VAPID_ID, createSubscriptionDecryptor } from './push-subscriptions.mjs';
 import { PUSH_RETRY_WINDOW_MS, formatPushMessage } from './push-time.mjs';
 import {
   MAX_TTL_SECONDS,
   computeRetryAtMs,
   encodeBase64Url,
-  hasWebPushSecrets,
   loadVapidConfigFromEnv,
   isCloudPushSendEnabled,
   slotSendFrom,
@@ -50,7 +49,7 @@ import {
  * }} SchedulerOptions
  * @typedef {{
  *   skipped: boolean,
- *   reason?: 'disabled' | 'not_configured',
+ *   reason?: 'disabled' | 'not_configured' | 'kek_unavailable',
  *   enqueued: number,
  *   refreshed: number,
  *   recovered: number,
@@ -79,6 +78,26 @@ export const DEFAULT_RECOVER_LIMIT = 20;
 
 const MAX_PER_TICK_HARD_CAP = 2;
 const textEncoder = new TextEncoder();
+
+/**
+ * 只排除确定无事可做的一拍。pending 包含退避、过期与待失效项，不能只看 next_at。
+ * 槽扫描也覆盖已过清理线的槽，即使发送关闭仍要回收。失租截止与本拍恢复共用 nowMs。
+ * @param {DB} db
+ * @param {number} nowMs
+ */
+async function probeWork(db, nowMs) {
+  return db.prepare(`SELECT
+    EXISTS (SELECT 1 FROM push_deliveries INDEXED BY ix_lease
+            WHERE state = 'sending' AND lease_until <= ?) AS lostLease,
+    EXISTS (SELECT 1 FROM events INDEXED BY ix_event_due
+            WHERE status = 'active' AND deleted_at IS NULL AND push_at IS NOT NULL
+              AND push_at BETWEEN ? AND ?)
+    OR EXISTS (SELECT 1 FROM event_push_slots INDEXED BY ix_slot_due WHERE trigger_at <= ?)
+    OR EXISTS (SELECT 1 FROM push_deliveries INDEXED BY ix_retry WHERE state = 'pending')
+    OR EXISTS (SELECT 1 FROM push_deliveries INDEXED BY ix_gc
+               WHERE state IN ('sent','failed','skipped') AND updated_at < ?) AS otherWork`)
+    .bind(nowMs, nowMs - PUSH_RETRY_WINDOW_MS, nowMs, nowMs, nowMs - GC_RETENTION_MS).first();
+}
 
 // 查询与领取复用设备资格条件。两次 SQL 之间可能发生撤权。
 const eligibleDevice = `EXISTS (
@@ -282,11 +301,11 @@ async function recoverExpiredLeases(db, windowStart, nowMs, recoverLimit, env) {
  */
 async function gcOldDeliveries(db, nowMs, gcLimit) {
   if (gcLimit <= 0) return 0;
-  await db.prepare(`DELETE FROM event_push_slots WHERE rowid IN (
+  const slots = db.prepare(`DELETE FROM event_push_slots WHERE rowid IN (
     SELECT rowid FROM event_push_slots INDEXED BY ix_slot_due WHERE trigger_at <= ?
-    ORDER BY trigger_at LIMIT ?)`).bind(nowMs - PUSH_RETRY_WINDOW_MS, gcLimit).run();
+    ORDER BY trigger_at LIMIT ?)`).bind(nowMs - PUSH_RETRY_WINDOW_MS, gcLimit);
   const cutoff = nowMs - GC_RETENTION_MS;
-  const res = await db
+  const deliveries = db
     .prepare(
       `DELETE FROM push_deliveries
        WHERE rowid IN (
@@ -296,8 +315,8 @@ async function gcOldDeliveries(db, nowMs, gcLimit) {
          LIMIT ?
        )`
     )
-    .bind(cutoff, gcLimit)
-    .run();
+    .bind(cutoff, gcLimit);
+  const [, res] = await db.batch([slots, deliveries]);
   return changesOf(res);
 }
 
@@ -341,6 +360,7 @@ async function abortBeforeDispatch(db, spaceId, eventId, triggerAt, deviceId, cl
  *   sendPush?: (input: import('./web-push.mjs').SendWebPushInput) => Promise<PushSendResult>,
  *   beforeDispatch?: (ctx: DispatchHookContext) => Promise<void> | void,
  *   stats: SchedulerResult,
+ *   decrypt: Awaited<ReturnType<typeof createSubscriptionDecryptor>>,
  * }} ctx
  * @returns {Promise<void>}
  */
@@ -468,8 +488,7 @@ async function processCandidate(db, env, vapid, candidate, ctx) {
   /** @type {import('./web-push.mjs').WebPushSubscription} */
   let subscription;
   try {
-    subscription = await decryptSubscription(
-      /** @type {string} */ (env.PUSH_SUBSCRIPTION_KEK),
+    subscription = await ctx.decrypt(
       {
         spaceId,
         deviceId,
@@ -720,7 +739,7 @@ async function processCandidate(db, env, vapid, candidate, ctx) {
  */
 export async function runPushScheduler(env, options = {}) {
   if (!isCloudPushSendEnabled(env)) return { skipped: true, reason: 'disabled' };
-  if (!env?.AGENDA_DB || !hasWebPushSecrets(env)) {
+  if (!env?.AGENDA_DB) {
     return { skipped: true, reason: 'not_configured' };
   }
 
@@ -747,22 +766,26 @@ export async function runPushScheduler(env, options = {}) {
   const { vapidCache, sendPush } = options;
 
   const stats = emptyResult();
+  const work = await probeWork(db, nowMs);
+  if (!work.lostLease && !work.otherWork) return stats;
 
   // ① 入队
   const vapidId = currentVapidId(env);
   stats.enqueued = await enqueueDueDeliveries(db, nowMs, clock, vapidId, scanLimit, maxScanPages, env);
 
   // ② 失租恢复
-  const recoverRes = await recoverExpiredLeases(db, windowStart + 1000, nowMs, recoverLimit, env);
-  stats.recovered = recoverRes.recovered;
-  stats.unknownMarked = recoverRes.unknownMarked;
-  stats.expired += recoverRes.expired;
+  if (work.lostLease) {
+    const recoverRes = await recoverExpiredLeases(db, windowStart + 1000, nowMs, recoverLimit, env);
+    stats.recovered = recoverRes.recovered;
+    stats.unknownMarked = recoverRes.unknownMarked;
+    stats.expired += recoverRes.expired;
+  }
 
   // ③ 查询可领取队列（命中 ix_retry）
   // 过期和旧 VAPID 任务单独限量收尾，包含尚在退避中的重试。
   const cleanupNow = clock();
   const earliest = cleanupNow - PUSH_RETRY_WINDOW_MS + 1000;
-  const { results: stale } = await db.prepare(
+  const staleStmt = db.prepare(
     `UPDATE push_deliveries SET state = 'failed', updated_at = ?,
        error_code = CASE WHEN trigger_at < ? THEN 'window_expired' ELSE 'vapid_mismatch' END
      WHERE rowid IN (
@@ -775,11 +798,9 @@ export async function runPushScheduler(env, options = {}) {
          ))
        ORDER BY p.next_at LIMIT ?
      ) RETURNING error_code`
-  ).bind(cleanupNow, earliest, cleanupNow, earliest, vapidId, recoverLimit).all();
-  stats.expired += stale.filter(row => row.error_code === 'window_expired').length;
-  stats.failed += stale.length;
+  ).bind(cleanupNow, earliest, cleanupNow, earliest, vapidId, recoverLimit);
   // 独立限量终结停用、无额度及冷却中的轮次，包括尚在退避的旧轮。
-  await db.prepare(`UPDATE push_deliveries SET state = 'skipped', error_code = 'ineligible',
+  const skipStmt = db.prepare(`UPDATE push_deliveries SET state = 'skipped', error_code = 'ineligible',
       claim_id = NULL, lease_until = NULL, updated_at = ?
     WHERE rowid IN (SELECT rowid FROM push_deliveries
       WHERE state = 'pending' AND trigger_at BETWEEN ? AND ?
@@ -789,13 +810,13 @@ export async function runPushScheduler(env, options = {}) {
         AND (attempts >= ${MAX_SEND_ATTEMPTS} OR NOT ${validEvent(true)}
           OR NOT ${eligibleDevice} OR NOT ${deviceRoom})
       ORDER BY next_at LIMIT ?)`)
-    .bind(cleanupNow, earliest, cleanupNow, vapidId, slotSendFrom(env), vapidId, ...deviceRoomArgs(cleanupNow), recoverLimit).run();
+    .bind(cleanupNow, earliest, cleanupNow, vapidId, slotSendFrom(env), vapidId, ...deviceRoomArgs(cleanupNow), recoverLimit);
 
   // 清理有积压时也在 LIMIT 前独立核对资格。先取最老一条，再优先另一台设备。
   const selectNow = clock();
   const selectStart = selectNow - PUSH_RETRY_WINDOW_MS;
   // 每台设备先取一条，余位再按同一顺序补齐。只返回最多两条，避免极端偏斜超过单页。
-  const { results: candidates } = await db.prepare(
+  const selectStmt = db.prepare(
     `SELECT * FROM (
        SELECT space_id, event_id, trigger_at, device_id, event_revision, generation, attempts, next_at,
          ROW_NUMBER() OVER (PARTITION BY space_id, device_id ORDER BY trigger_at, next_at, event_id) AS position
@@ -805,9 +826,24 @@ export async function runPushScheduler(env, options = {}) {
          AND ${eligibleDevice} AND ${validEvent(true)} AND ${deviceRoom}
      ) ORDER BY position, trigger_at, next_at, event_id, device_id, space_id LIMIT ?`
   ).bind(selectStart, selectNow, selectStart + 1000, selectNow, vapidId, slotSendFrom(env),
-    ...deviceRoomArgs(selectNow), maxPerTick).all();
+    ...deviceRoomArgs(selectNow), maxPerTick);
+  // D1 按顺序执行，候选看到两次清理的结果。领取与出网仍分别按实时钟重新核验。
+  const [{ results: stale }, , { results: candidates }] = await db.batch([staleStmt, skipStmt, selectStmt]);
+  stats.expired += stale.filter(row => row.error_code === 'window_expired').length;
+  stats.failed += stale.length;
 
   if (candidates.length > 0) {
+    // 先于领取重试一次，避免瞬态导入失败耗尽最后一拍。仍失败则保留原队列、租约与额度。
+    const kek = env.PUSH_SUBSCRIPTION_KEK;
+    const decrypt = await createSubscriptionDecryptor(kek)
+      .catch(() => createSubscriptionDecryptor(kek))
+      .catch(() => null);
+    if (!decrypt) {
+      stats.skipped = true;
+      stats.reason = 'kek_unavailable';
+      stats.gcDeleted = await gcOldDeliveries(db, clock(), gcLimit);
+      return stats;
+    }
     let nextIdx = 0;
     const workerCount = Math.min(concurrency, candidates.length);
     const workerLoop = async () => {
@@ -815,6 +851,7 @@ export async function runPushScheduler(env, options = {}) {
         const idx = nextIdx++;
         if (idx >= candidates.length) return;
         await processCandidate(db, env, vapid, candidates[idx], {
+          decrypt,
           clock,
           randomFn,
           leaseMs,

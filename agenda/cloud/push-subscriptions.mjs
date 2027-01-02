@@ -198,7 +198,25 @@ export function toUint8Array(value) {
  * @returns {Promise<PushSubscriptionPayload>}
  */
 export async function decryptSubscription(rawKek, aadParts, subBox) {
+  return decryptWithKey(await importKek(rawKek), aadParts, subBox);
+}
+
+/**
+ * 领取前完成本拍 KEK 导入，仅共享成功导入的键。导入异常不进入单条密文的失败处理。
+ * @param {string | undefined} rawKek
+ */
+export async function createSubscriptionDecryptor(rawKek) {
   const key = await importKek(rawKek);
+  /** @param {SubBoxAad} aadParts @param {Uint8Array | ArrayBuffer | ArrayBufferView | number[]} subBox */
+  return (aadParts, subBox) => decryptWithKey(key, aadParts, subBox);
+}
+
+/**
+ * @param {CryptoKey} key
+ * @param {SubBoxAad} aadParts
+ * @param {Uint8Array | ArrayBuffer | ArrayBufferView | number[]} subBox
+ */
+async function decryptWithKey(key, aadParts, subBox) {
   const additionalData = buildAad(aadParts);
   const bytes = toUint8Array(subBox);
   if (!bytes || bytes.byteLength < 28) {
@@ -255,22 +273,33 @@ export function validateApplePushEndpoint(raw) {
   return url.origin + url.pathname + url.search;
 }
 
+// 仅保存已通过 WebCrypto 点校验的接收端公钥。以完整未压缩公钥编码为键，不按设备或代次复用。
+/** @type {Map<string, CryptoKey>} */
+const receiverKeys = new Map();
+const MAX_RECEIVER_KEYS = 8;
+
 /**
- * 使用 WebCrypto 做真实 P-256 椭圆曲线点校验，拒绝全零或非曲线点。
+ * 校验与加密共用导入结果，拒绝全零或非曲线点。
  * @param {Uint8Array | null} p256dhBytes
  */
-async function assertValidP256PublicKey(p256dhBytes) {
+export async function importReceiverKey(p256dhBytes) {
   if (!p256dhBytes || p256dhBytes.byteLength !== 65 || p256dhBytes[0] !== 0x04) {
     throw new DomainError('invalid_subscription', '订阅公钥无效', 400);
   }
+  const encoded = encodeBase64Url(p256dhBytes);
+  const hit = receiverKeys.get(encoded);
+  if (hit) return hit;
   try {
-    await crypto.subtle.importKey(
+    const key = await crypto.subtle.importKey(
       'raw',
-      p256dhBytes,
+      p256dhBytes.slice(),
       { name: 'ECDH', namedCurve: 'P-256' },
       false,
       []
     );
+    if (receiverKeys.size >= MAX_RECEIVER_KEYS) receiverKeys.delete(receiverKeys.keys().next().value);
+    receiverKeys.set(encoded, key);
+    return key;
   } catch {
     throw new DomainError('invalid_subscription', '订阅公钥无效', 400);
   }
@@ -315,7 +344,7 @@ export async function validateSubscriptionInput(raw) {
   assertAllowedKeys(keys, SUBSCRIPTION_KEYS_ALLOWED, 'invalid_subscription');
   const endpoint = validateApplePushEndpoint(obj.endpoint);
   const p256dhBytes = decodeBase64UrlStrict(keys.p256dh);
-  await assertValidP256PublicKey(p256dhBytes);
+  await importReceiverKey(p256dhBytes);
   const authBytes = decodeBase64UrlStrict(keys.auth);
   if (!authBytes || authBytes.byteLength !== 16) {
     throw new DomainError('invalid_subscription', '订阅认证密钥无效', 400);

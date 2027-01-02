@@ -2,8 +2,8 @@
 // 纯 WebCrypto Web Push 发送器（RFC 8291 aes128gcm / RFC 8292 VAPID ES256 / RFC 8030 HTTP POST）。
 // 使用 Workers 与 Node 24 共有的 Web API。
 
-import { DomainError } from './domain.mjs';
-import { decodeBase64UrlStrict, validateApplePushEndpoint } from './push-subscriptions.mjs';
+import { DomainError, sha256Hex } from './domain.mjs';
+import { decodeBase64UrlStrict, importReceiverKey, validateApplePushEndpoint } from './push-subscriptions.mjs';
 
 /**
  * @typedef {import('./push-subscriptions.mjs').PushEnv & {
@@ -83,6 +83,10 @@ const UNSAFE_SUBJECT_RE = /[\x00-\x20\x7f]/;
 
 /** @type {Map<string, VapidCacheEntry>} */
 const defaultVapidCache = new Map();
+
+// 仅留最近一次成功导入的不可导出签名键和完整 JWK 材料摘要，不保留私钥原文或异步任务。
+/** @type {{ fingerprint: string, signingKey: CryptoKey } | undefined} */
+let lastVapidKey;
 
 /**
  * 将 Uint8Array 编码为无填充 base64url 字符串。
@@ -201,13 +205,19 @@ export async function importVapidConfig(config) {
   /** @type {CryptoKey} */
   let signingKey;
   try {
+    const material = { kty: 'EC', crv: 'P-256', x: obj.x, y: obj.y, d: obj.d, key_ops: ['sign'], ext: false };
+    const fingerprint = await sha256Hex(JSON.stringify(material));
+    if (lastVapidKey?.fingerprint === fingerprint) {
+      return { signingKey: lastVapidKey.signingKey, publicKey, subject };
+    }
     signingKey = await crypto.subtle.importKey(
       'jwk',
-      { kty: 'EC', crv: 'P-256', x: obj.x, y: obj.y, d: obj.d, key_ops: ['sign'], ext: false },
+      material,
       { name: 'ECDSA', namedCurve: 'P-256' },
       false,
       ['sign']
     );
+    lastVapidKey = { fingerprint, signingKey };
   } catch {
     throw new DomainError('vapid_invalid_key', 'VAPID 私钥导入失败', 503);
   }
@@ -304,19 +314,7 @@ export async function encryptWebPushPayload(plaintext, subscriptionKeys, options
     throw new DomainError('invalid_subscription', '订阅认证密钥无效', 400);
   }
 
-  /** @type {CryptoKey} */
-  let uaPublicKey;
-  try {
-    uaPublicKey = await crypto.subtle.importKey(
-      'raw',
-      toArrayBuffer(uaPublicBytes),
-      { name: 'ECDH', namedCurve: 'P-256' },
-      false,
-      []
-    );
-  } catch {
-    throw new DomainError('invalid_subscription', '订阅公钥不是有效的 P-256 点', 400);
-  }
+  const uaPublicKey = await importReceiverKey(uaPublicBytes);
 
   const asKeyPair =
     options.asKeyPair ??
@@ -442,8 +440,10 @@ export async function createVapidAuthorization(endpoint, vapid, options = {}) {
     throw new DomainError('vapid_invalid_ttl', 'VAPID JWT 有效期必须在 1 到 86400 秒之间', 400);
   }
 
-  const cache = options.cache === undefined ? defaultVapidCache : options.cache;
-  const cacheKey = JSON.stringify([aud, vapid.subject, vapid.publicKey, ttlSeconds]);
+  // JWT 缓存只带摘要，不让外部传入的 Map 持有签名能力。轮换中的旧调用仍可签名，但不再写缓存。
+  const fingerprint = lastVapidKey?.signingKey === vapid.signingKey ? lastVapidKey.fingerprint : null;
+  const cache = fingerprint && (options.cache === undefined ? defaultVapidCache : options.cache);
+  const cacheKey = JSON.stringify([aud, vapid.subject, vapid.publicKey, ttlSeconds, fingerprint]);
   if (cache) {
     const hit = cache.get(cacheKey);
     if (

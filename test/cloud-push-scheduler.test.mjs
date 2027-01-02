@@ -438,7 +438,7 @@ test('仅有顶层 changes 的适配器可领取、标记出网并完成回写',
   const { db, DB, env, adminActor, bindAndConfirm } = await setupEnv(t);
   await bindAndConfirm(adminActor, T_BASE);
   await createSampleEvent(DB, adminActor);
-  interceptRun(DB, (_sql, result) => ({ changes: result.meta.changes }));
+  interceptRun(DB, (_sql, result) => ({ results: result.results, changes: result.meta.changes }));
   const stats = await runPushScheduler(env, {
     clock: () => T_BASE, sendPush: async () => ({ kind: 'sent' }),
   });
@@ -694,19 +694,14 @@ test('并发领取单胜 + 纯改标题刷新 revision + D1 BLOB 普通数组兼
     const conn = new DatabaseSync(path);
     connections.push(conn);
     const adapter = asCloudAgendaD1(conn);
-    const prepare = adapter.prepare;
-    adapter.prepare = (sql) => {
-      const statement = prepare(sql);
-      if (!sql.startsWith('SELECT') || !sql.includes('ORDER BY trigger_at, next_at')) return statement;
-      return { bind(...args) {
-        const bound = statement.bind(...args);
-        return { async all() {
-          const snapshot = bound.all();
-          if (++readers === 2) ready.resolve();
-          await ready.promise;
-          return snapshot;
-        } };
-      } };
+    const batch = adapter.batch;
+    adapter.batch = async statements => {
+      const snapshot = batch(statements);
+      if (statements.length === 3 && snapshot[2].results?.length) {
+        if (++readers === 2) ready.resolve();
+        await ready.promise;
+      }
+      return snapshot;
     };
     return runPushScheduler({ ...env, AGENDA_DB: adapter }, {
       clock: () => T_BASE,
@@ -1400,4 +1395,170 @@ test('首轮盲审 未设恢复下界不补投停发期槽，保留 legacy', asy
   delete env.CLOUD_PUSH_SLOTS_SEND_FROM;
   assert.equal((await tickAt(env, T_BASE + 60000)).sent, 1);
   assert.equal(db.prepare('SELECT 1 FROM push_deliveries WHERE event_id=?').get(old.eventId), undefined);
+});
+
+for (const concurrency of [1, 2]) {
+  test(`Free KEK：首次异步导入拒绝不连坐双机，并发 ${concurrency}`, async t => {
+    const { db, DB, env, adminActor, editorActor, bindAndConfirm } = await setupEnv(t, slotEnv);
+    await bindAndConfirm(adminActor, T_BASE);
+    await bindAndConfirm(editorActor, T_BASE);
+    await createSampleEvent(DB, adminActor, slotEvent);
+    const imports = rejectKekImports(t, 1);
+    const first = await tickAt(env, T_BASE, { concurrency });
+    const next = await tickAt(env, T_BASE + 60_000, { concurrency });
+    const permanent = db.prepare("SELECT COUNT(*) n FROM push_deliveries WHERE error_code='decrypt_failed'").get().n;
+    assert.deepEqual([first.sent, next.sent, permanent], [2, 0, 0]);
+    assert.equal(imports(), 2, '导入仅重试一次，两台共用成功的键');
+    assert.equal(db.prepare('SELECT COUNT(*) n FROM push_deliveries WHERE attempts=1 AND budget_at IS NOT NULL').get().n, 2);
+  });
+}
+
+function rejectKekImports(t, count) {
+  const original = crypto.subtle.importKey.bind(crypto.subtle);
+  let imports = 0;
+  t.mock.method(crypto.subtle, 'importKey', async (...args) => {
+    if (args[2]?.name === 'AES-GCM' && args[4].includes('decrypt') && ++imports <= count) {
+      await Promise.resolve();
+      throw new Error('synthetic KEK import failure');
+    }
+    return original(...args);
+  });
+  return () => imports;
+}
+
+test('Free KEK：持续导入失败不领取、不占额，下拍重新导入并恢复双机', async t => {
+  const { db, DB, env, adminActor, editorActor, bindAndConfirm } = await setupEnv(t);
+  await bindAndConfirm(adminActor, T_BASE);
+  await bindAndConfirm(editorActor, T_BASE);
+  await createSampleEvent(DB, adminActor);
+  const imports = rejectKekImports(t, 2);
+  const first = await tickAt(env, T_BASE);
+  assert.deepEqual([first.reason, first.claimed, first.failed, first.sent], ['kek_unavailable', 0, 0, 0]);
+  assert.equal(imports(), 2);
+  assert.equal(db.prepare(`SELECT COUNT(*) n FROM push_deliveries WHERE state='pending'
+    AND claim_id IS NULL AND lease_until IS NULL AND dispatch_at IS NULL AND budget_at IS NULL
+    AND attempts=0 AND error_code IS NULL`).get().n, 2);
+  assert.equal(db.prepare('SELECT push_used_json FROM events').get().push_used_json, null);
+  assert.equal((await tickAt(env, T_BASE + 60_000)).sent, 2);
+  assert.equal(imports(), 3);
+});
+
+test('Free KEK：真实密文损坏只终结损坏设备，不影响另一台且不重发', async t => {
+  const { db, DB, env, adminActor, editorActor, bindAndConfirm } = await setupEnv(t);
+  await bindAndConfirm(adminActor, T_BASE);
+  await bindAndConfirm(editorActor, T_BASE);
+  await createSampleEvent(DB, adminActor);
+  db.prepare('UPDATE push_subscriptions SET sub_box=zeroblob(length(sub_box)) WHERE device_id=?')
+    .run(adminActor.deviceId);
+  const first = await tickAt(env, T_BASE);
+  assert.deepEqual([first.sent, first.failed], [1, 1]);
+  assert.equal((await tickAt(env, T_BASE + 60_000)).sent, 0);
+  const row = db.prepare('SELECT state,error_code,attempts,budget_at FROM push_deliveries WHERE device_id=?');
+  assert.deepEqual(Object.values(row.get(adminActor.deviceId)), ['failed', 'decrypt_failed', 0, null]);
+  assert.equal(row.get(editorActor.deviceId).state, 'sent');
+});
+
+test('Free 探针：无待办只查一次，命中五个索引；双机忙拍共 12 次 D1 调用', async t => {
+  const { db, DB, env, adminActor, editorActor, bindAndConfirm } = await setupEnv(t, slotEnv);
+  await bindAndConfirm(adminActor, T_BASE);
+  await bindAndConfirm(editorActor, T_BASE);
+  await createSampleEvent(DB, adminActor, { time: '15:01', title: '未来槽', ...slotEvent });
+  await createSampleEvent(DB, adminActor, { time: '15:01' });
+  const sql = [], batches = [];
+  const counted = {
+    prepare(text) { sql.push(text); return DB.prepare(text); },
+    batch(stmts) { batches.push(stmts.length); return DB.batch(stmts); },
+  };
+  const local = { ...env, AGENDA_DB: counted };
+  assert.equal((await tickAt(local, T_BASE)).sent, 0);
+  assert.deepEqual([sql.length, batches.length], [1, 0]);
+  const plan = db.prepare('EXPLAIN QUERY PLAN ' + sql[0]).all().map(r => r.detail).join(' ');
+  for (const index of ['ix_event_due', 'ix_slot_due', 'ix_retry', 'ix_lease', 'ix_gc']) {
+    assert.ok(plan.includes(index), plan);
+  }
+  sql.length = 0;
+  await createSampleEvent(DB, adminActor, slotEvent);
+  const stats = await tickAt(local, T_BASE);
+  assert.deepEqual([stats.enqueued, stats.sent], [2, 2]);
+  assert.deepEqual(batches, [3, 2, 2, 2, 2, 2]);
+  assert.equal(sql.length - batches.reduce((sum, n) => sum + n - 1, 0), 12);
+});
+
+async function isolatedWork(t) {
+  const state = await setupEnv(t);
+  const { db, DB, adminActor: actor, bindAndConfirm } = state;
+  const { generation } = await bindAndConfirm(actor, T_BASE - 600_000);
+  const { eventId } = await createSampleEvent(DB, actor, { reminders: [] });
+  assert.equal(db.prepare('SELECT push_at FROM events').get().push_at, null);
+  const addSlot = at => db.prepare("INSERT INTO event_push_slots VALUES (?,?,?,1,'base')")
+    .run(actor.spaceId, eventId, at);
+  const addDelivery = (status, at, updated = T_BASE) => db.prepare(
+    `INSERT INTO push_deliveries
+       (space_id,event_id,trigger_at,device_id,event_revision,generation,state,next_at,updated_at,
+        lease_until,claim_id,dispatch_at) VALUES (?,?,?,?,1,?,?,?,?,?,?,?)`
+  ).run(actor.spaceId, eventId, at, actor.deviceId, generation, status, T_BASE + 60_000, updated,
+    status === 'sending' ? T_BASE : null, status === 'sending' ? 'claim' : null,
+    status === 'sending' ? T_BASE - 1 : null);
+  return { ...state, addSlot, addDelivery };
+}
+
+test('Free 探针：旧单次、槽、退避中待清理、失租和两种 GC 各自独立唤醒', async t => {
+  for (const kind of ['legacy', 'slot']) await t.test(kind, async st => {
+    const { DB, env, adminActor, bindAndConfirm } = await setupEnv(st, kind === 'slot' ? slotEnv : {});
+    await bindAndConfirm(adminActor, T_BASE);
+    await createSampleEvent(DB, adminActor, kind === 'slot' ? slotEvent : {});
+    assert.equal((await tickAt(env, T_BASE + 599_000)).sent, 1);
+  });
+  await t.test('只有处于退避的失效任务', async st => {
+    const { db, env, addDelivery } = await isolatedWork(st);
+    addDelivery('pending', T_BASE);
+    await tickAt(env, T_BASE);
+    assert.equal(db.prepare('SELECT state FROM push_deliveries').get().state, 'skipped');
+  });
+  await t.test('只有已标记的失租投递', async st => {
+    const { env, addDelivery } = await isolatedWork(st);
+    addDelivery('sending', T_BASE);
+    assert.equal((await tickAt(env, T_BASE - 1)).unknownMarked, 0);
+    assert.equal((await tickAt(env, T_BASE)).unknownMarked, 1);
+  });
+  await t.test('只有过期槽，槽发送关闭也清理', async st => {
+    const { db, env, addSlot } = await isolatedWork(st);
+    addSlot(T_BASE - 600_000);
+    await tickAt(env, T_BASE, { gcLimit: 0 });
+    assert.ok(db.prepare('SELECT 1 FROM event_push_slots').get());
+    await tickAt(env, T_BASE);
+    assert.equal(db.prepare('SELECT 1 FROM event_push_slots').get(), undefined);
+  });
+  await t.test('只有七天前终态，严格早于界限才清理', async st => {
+    const { env, addDelivery } = await isolatedWork(st);
+    addDelivery('sent', T_BASE - GC_RETENTION_MS, T_BASE - GC_RETENTION_MS);
+    assert.equal((await tickAt(env, T_BASE)).gcDeleted, 0);
+    assert.equal((await tickAt(env, T_BASE + 1)).gcDeleted, 1);
+  });
+});
+
+test('Free 合批：第二条清理异常回滚第一条，异常透传且不领取', async t => {
+  const { db, env, addDelivery } = await isolatedWork(t);
+  addDelivery('pending', T_BASE - 600_000);
+  addDelivery('pending', T_BASE);
+  db.exec(`CREATE TEMP TRIGGER fail_skip BEFORE UPDATE ON push_deliveries
+    WHEN NEW.state='skipped' BEGIN SELECT RAISE(ABORT,'skip fault'); END`);
+  await assert.rejects(tickAt(env, T_BASE), /skip fault/);
+  assert.equal(db.prepare("SELECT COUNT(*) n FROM push_deliveries WHERE state='pending'").get().n, 2);
+  db.exec('DROP TRIGGER fail_skip');
+  const stats = await tickAt(env, T_BASE);
+  assert.deepEqual([stats.failed, stats.expired, stats.claimed], [1, 1, 0]);
+});
+
+test('Free 合批：投递 GC 故障不留下半批槽删除，下拍可恢复', async t => {
+  const { db, env, addSlot, addDelivery } = await isolatedWork(t);
+  addSlot(T_BASE - 600_000);
+  addDelivery('failed', T_BASE - GC_RETENTION_MS - 1, T_BASE - GC_RETENTION_MS - 1);
+  db.exec("CREATE TEMP TRIGGER fail_gc BEFORE DELETE ON push_deliveries BEGIN SELECT RAISE(ABORT,'gc fault'); END");
+  await assert.rejects(tickAt(env, T_BASE), /gc fault/);
+  assert.ok(db.prepare('SELECT 1 FROM event_push_slots').get());
+  assert.ok(db.prepare('SELECT 1 FROM push_deliveries').get());
+  db.exec('DROP TRIGGER fail_gc');
+  assert.equal((await tickAt(env, T_BASE)).gcDeleted, 1);
+  assert.equal(db.prepare('SELECT 1 FROM event_push_slots').get(), undefined);
 });
