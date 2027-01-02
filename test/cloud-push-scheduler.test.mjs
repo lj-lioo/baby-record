@@ -162,7 +162,7 @@ async function createSampleEvent(DB, actor, overrides = {}) {
 
 test('阶段 5 仅显式开启醒目标题，普通提醒字段和 1 KiB 预算不变', async (t) => {
   const toml = readFileSync(new URL('../agenda/wrangler.toml', import.meta.url), 'utf8');
-  assert.match(toml, /^CLOUD_PUSH_TITLE_HEADLINE = "false"$/m);
+  assert.match(toml, /^CLOUD_PUSH_TITLE_HEADLINE = "true"$/m);
   for (const flag of [undefined, 'false', 'TRUE', 'true']) {
     const { DB, env, adminActor, bindAndConfirm } = await setupEnv(t);
     if (flag !== undefined) env.CLOUD_PUSH_TITLE_HEADLINE = flag;
