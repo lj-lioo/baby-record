@@ -841,3 +841,36 @@ test('C10/C12 开关关闭或缺 D1 全拒，旧队列、REST、OAuth 全程独�
   assert.equal(db.prepare('SELECT count(*) AS n FROM requests').get().n, 0);
   assert.equal(hits, after);
 });
+
+test('新计划仅显式 true 和可写设备，回执跨关停重放，私有消耗不进入同步或审计', async t => {
+  const { db, env, call, bootstrap, join } = await fixture(t);
+  const { token } = await bootstrap();
+  const viewer = await join(token, 'viewer');
+  const pushPlan = { mode: 'slots', follow: 'follow10' };
+  const body = { ...event, date: '2098-01-15', pushPlan, slotsEnabled: true };
+  for (const flag of [undefined, 'false', true, 'TRUE']) {
+    env.CLOUD_PUSH_SLOTS_ENABLED = flag;
+    await call('events', token, body, 403);
+  }
+  env.CLOUD_PUSH_SLOTS_ENABLED = 'true';
+  await call('events', viewer.token, body, 403);
+  for (const plan of [null, { mode: 'stopped' }, { mode: 'snooze', at: 60000 }, { ...pushPlan, extra: 1 }]) {
+    await call('events', token, { ...body, pushPlan: plan }, 400);
+  }
+  const created = await call('events', token, body);
+  const id = created.eventIds[0];
+  assert.equal(db.prepare('SELECT count(*) FROM event_push_slots').get()['count(*)'], 2);
+  db.exec("UPDATE events SET push_used_json='[1234567890123]'");
+  const update = { ...body, requestId: 'edit_plan_01', expectedVersion: 1, pushPlan: { mode: 'slots', follow: 'none' } };
+  const path = 'events/' + id + '/update';
+  const edited = await call(path, token, update);
+  env.CLOUD_PUSH_SLOTS_ENABLED = 'false';
+  assert.deepEqual(await call('events', token, body), created);
+  assert.deepEqual(await call(path, token, update), edited);
+  await call(path, token, { ...update, pushPlan }, 409);
+  await call('events', token, { ...body, pushPlan: undefined }, 409);
+  await call(path, token, { ...update, requestId: 'conflict_edit' }, 409);
+  const sync = await call('sync', viewer.token, {});
+  assert.deepEqual(sync.changes.at(-1).event.pushPlan, update.pushPlan);
+  assert.doesNotMatch(JSON.stringify([created, edited, sync, await call('audit', token)]), /push_used|pushUsed|1234567890123/);
+});

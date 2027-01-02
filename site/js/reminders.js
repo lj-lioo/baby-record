@@ -16,6 +16,9 @@ export const PRESETS = [
 ];
 export const presetByKey = Object.fromEntries(PRESETS.map((p) => [p.key, p]));
 
+// 兼容已同步的云端规则，不向现有编辑器 PRESETS 增加选项。
+presetByKey.m15 = { key: 'm15', label: '提前15分钟', needsTime: true, offsetMin: 15 };
+
 export function defaultReminders(hasTime) {
   // v1.12.8：默认只提醒一次「前一天 20:00」（hasTime 保留参数兼容旧调用）
   return [{ id: uid(), kind: 'preset', preset: 'eve20' }];

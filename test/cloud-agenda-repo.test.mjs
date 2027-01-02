@@ -930,3 +930,355 @@ test('权限边界、撤销审计 undoAudit、增量同步 syncChanges 与 curso
   assert.equal(valid.cursorExpired, false);
   assert.deepEqual(valid.changes.map((c) => c.seq), [10, 11]);
 });
+
+test('0003 → 0004 仅增量，无回填，按时间和事件复合主键查槽', async t => {
+  const migrations = [];
+  const { db } = await cloudAgendaD1({ afterMigration(db, file) {
+    migrations.push(file.slice(0, 4));
+    if (!file.startsWith('0003')) return;
+    db.exec(`
+      INSERT INTO spaces(space_id,name,created_at,updated_at) VALUES ('s','测试',1,1);
+      INSERT INTO events(space_id,event_id,title,title_norm,date,source_type,source_id,created_at,updated_at,
+        updated_by_type,updated_by_id,last_mutation_id,push_at)
+      VALUES ('s','e','测试','测试','2027-01-01','device','d',1,1,'device','d','seed',123)`);
+  } });
+  t.after(() => db.close());
+  assert.deepEqual(migrations.slice(0, 4), ['0001', '0002', '0003', '0004']);
+  assert.deepEqual(Object.values(db.prepare('SELECT push_at,push_plan_json,push_used_json FROM events').get()), [123, null, null]);
+  assert.equal(countOf(db, 'event_push_slots'), 0);
+  assert.throws(() => db.exec("UPDATE events SET push_plan_json='{}'"), /CHECK/);
+  assert.throws(() => db.exec("UPDATE events SET push_used_json='[1,2,3,4,5,6,7]'"), /CHECK/);
+  const plan = sql => db.prepare('EXPLAIN QUERY PLAN ' + sql).all().map(r => r.detail).join(' ');
+  const due = plan(`SELECT e.revision FROM event_push_slots s JOIN events e
+    ON e.space_id=s.space_id AND e.event_id=s.event_id AND s.event_revision=e.revision
+    WHERE s.trigger_at BETWEEN 100 AND 200 ORDER BY s.trigger_at,s.space_id,s.event_id`);
+  assert.match(due, /ix_slot_due/);
+  assert.match(due, /sqlite_autoindex_events_1/);
+  assert.match(plan("SELECT event_id FROM push_deliveries WHERE click_tag='t'"), /ix_delivery_click/);
+  assert.match(plan("SELECT event_id FROM push_deliveries WHERE space_id='s' AND device_id='d' AND budget_at>0"), /ix_delivery_budget/);
+  assert.throws(() => db.exec("INSERT INTO event_push_slots VALUES ('other','e',123,1,'base')"), /FOREIGN KEY/);
+  db.exec("INSERT INTO event_push_slots VALUES ('s','e',123,1,'base'); DELETE FROM events");
+  assert.equal(countOf(db, 'event_push_slots'), 0);
+  assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(), []);
+});
+
+const admin = { spaceId: 'sp_1', actorType: 'device', actorId: 'dev_admin', now: NOW };
+const scheduled = { title: '取包裹', date: '2027-01-02', time: '15:00' };
+const anchor = Date.parse('2027-01-02T07:00:00Z');
+const multi = {
+  slotsEnabled: true, pushPlan: { mode: 'slots', follow: 'follow10_30' },
+  reminders: ['d1', 'm15', 'm0'].map(preset => ({ kind: 'preset', preset })),
+};
+
+async function slotFixture(t) {
+  const { db, DB } = await cloudAgendaD1();
+  t.after(() => db.close());
+  await seedSpace(db);
+  const create = async (extra = {}) => {
+    const r = await createEvents(DB, { ...admin, ...scheduled, ...multi, requestId: 'create_slots', ...extra });
+    assert.equal(r.ok, true, JSON.stringify(r));
+    return r.eventIds[0];
+  };
+  const row = () => db.prepare('SELECT * FROM events').get();
+  const slots = () => db.prepare('SELECT trigger_at,event_revision,kind FROM event_push_slots ORDER BY trigger_at').all();
+  const undo = (requestId, now = NOW) => undoAudit(DB, {
+    ...admin, now, auditId: db.prepare('SELECT audit_id FROM audit WHERE request_id=?').get(requestId).audit_id,
+  });
+  function deliveries() {
+    db.exec(`INSERT OR IGNORE INTO push_subscriptions(space_id, device_id, generation, state, updated_at)
+      VALUES ('sp_1','dev_admin','g','disabled',1)`);
+    for (const [offset, state, dispatch] of [[0, 'pending', null], [10, 'sending', null], [30, 'sending', 1]]) {
+      db.prepare(`INSERT INTO push_deliveries(space_id,event_id,trigger_at,device_id,event_revision,generation,
+        state,next_at,claim_id,lease_until,dispatch_at,updated_at)
+        VALUES ('sp_1',?,?,'dev_admin',?,'g',?,1,'claim',123,?,1)`)
+        .run(row().event_id, anchor + offset * 60000, row().revision, state, dispatch);
+    }
+  }
+  return { db, DB, create, row, slots, undo, deliveries };
+}
+
+test('52 项各五槽，单句 ≤100 参数，整批撤销与第 k 项失败回滚', async t => {
+  const { db, DB, create, slots, undo, deliveries } = await slotFixture(t);
+  const prepare = DB.prepare;
+  DB.prepare = sql => ({ bind(...args) {
+    assert.ok(args.length <= 100);
+    return prepare(sql).bind(...args);
+  } });
+  await create({ repeat: 'daily', count: 52 });
+  assert.equal(slots().length, 260);
+  deliveries();
+  assert.equal((await undo('create_slots')).ok, true);
+  assert.equal(slots().length, 0);
+  assert.equal(countOf(db, 'events', 'deleted_at IS NOT NULL'), 52);
+  assert.equal(countOf(db, 'push_deliveries', "state='skipped'"), 2);
+  await create({ date: '2027-01-03', requestId: 'conflict_seed' });
+  const conflict = await createEvents(DB, { ...admin, ...scheduled, ...multi, requestId: 'series_again', repeat: 'daily', count: 52 });
+  assert.equal(conflict.httpStatus, 409);
+  assert.equal(slots().length, 5);
+  assert.equal(countOf(db, 'events'), 53);
+});
+
+test('标题和备注仅刷新存量槽，未出网领取失效，显式清空不降级，旧载荷哈希不变', async t => {
+  const { db, DB, create, slots, row, undo, deliveries } = await slotFixture(t);
+  const eventId = await create();
+  deliveries();
+  db.exec("DELETE FROM event_push_slots WHERE kind='base'");
+  const edit = { ...admin, ...scheduled, eventId, expectedVersion: 1, title: '取衣服', note: '门口', requestId: 'title_edit' };
+  assert.equal((await updateEvent(DB, edit)).ok, true);
+  assert.deepEqual(slots().map(s => s.event_revision), [2, 2, 2]);
+  assert.deepEqual(db.prepare('SELECT state,event_revision,claim_id,lease_until FROM push_deliveries ORDER BY trigger_at').all().map(Object.values),
+    [['pending', 2, 'claim', 123], ['skipped', 1, null, null], ['sending', 1, 'claim', 123]]);
+  assert.equal(db.prepare("SELECT payload_hash FROM requests WHERE request_id='title_edit'").get().payload_hash,
+    await canonicalPayloadHash({ action: 'update', ...scheduled, title: edit.title, note: edit.note, eventId,
+      expectedVersion: 1, reminders: null, status: null }));
+  assert.equal((await undo('title_edit')).ok, true);
+  assert.equal(slots().length, 3);
+  assert.equal((await updateEvent(DB, { ...edit, expectedVersion: 3, requestId: 'clear_slots', reminders: [] })).ok, true);
+  assert.equal(slots().length, 0);
+  assert.equal(row().push_at, null);
+  assert.deepEqual(JSON.parse(row().push_plan_json), { mode: 'slots', follow: 'none' });
+  assert.equal(countOf(db, 'push_deliveries', "state='skipped'"), 2);
+});
+
+for (const action of ['done', 'cancelled', 'delete', 'move', 'grant']) {
+  test('关闭新写入后仍失效及撤销，只恢复未来槽并保留用量：' + action, async t => {
+    const { db, DB, create, row, slots, undo, deliveries } = await slotFixture(t);
+    const eventId = await create();
+    deliveries();
+    db.exec("UPDATE events SET push_used_json='[1234567890123]'");
+    db.prepare("INSERT INTO grant_events VALUES ('sp_1','gr_gemini',?,1,'device','dev_admin')").run(eventId);
+    const change = { ...admin, ...scheduled, eventId, expectedVersion: 1, requestId: 'change_slots' };
+    if (action === 'grant') Object.assign(change, { actorType: 'grant', actorId: 'gr_gemini' });
+    const move = ['move', 'grant'].includes(action);
+    const result = action === 'delete' ? await deleteEvent(DB, change) :
+      await updateEvent(DB, { ...change, ...(move ? { date: '2027-01-03' } : { status: action }) });
+    assert.equal(result.ok, true);
+    assert.equal(row().push_at, null);
+    assert.equal(slots().length, move ? 3 : 0);
+    assert.ok(slots().every(s => s.kind !== 'follow' && s.event_revision === 2));
+    assert.equal(countOf(db, 'push_deliveries', "state='skipped' AND claim_id IS NULL AND lease_until IS NULL"), 2);
+    assert.equal((await undo('change_slots', anchor)).ok, true);
+    assert.deepEqual(slots().map(Object.values), [[anchor + 600000, 3, 'follow'], [anchor + 1800000, 3, 'follow']]);
+    assert.equal(row().push_used_json, '[1234567890123]');
+    assert.equal(countOf(db, 'push_deliveries', "state='skipped'"), 2);
+    assert.doesNotMatch(JSON.stringify(await listGrantEvents(DB, { spaceId: 'sp_1', grantId: 'gr_gemini' })), /push_used|pushUsed|1234567890123/);
+  });
+}
+
+test('停止跨 AI 改期、撤销、删除保持，稍后只恢复单一未来替代项', async t => {
+  const { db, DB, create, row, slots, undo } = await slotFixture(t);
+  const eventId = await create();
+  db.prepare("INSERT INTO grant_events VALUES ('sp_1','gr_gemini',?,1,'device','dev_admin')").run(eventId);
+  db.exec(`DELETE FROM event_push_slots; UPDATE events SET push_plan_json='{"mode":"stopped"}', push_used_json='[1,2]'`);
+  const edit = { ...admin, ...scheduled, eventId, expectedVersion: 1, requestId: 'grant_move', date: '2027-01-03' };
+  assert.equal((await updateEvent(DB, { ...edit, actorType: 'grant', actorId: 'gr_gemini' })).ok, true);
+  assert.equal(slots().length, 0);
+  assert.equal((await undo(edit.requestId)).ok, true);
+  assert.equal((await deleteEvent(DB, { ...edit, expectedVersion: 3, requestId: 'delete_stop' })).ok, true);
+  assert.equal((await undo('delete_stop')).ok, true);
+  assert.equal(row().push_at, null);
+  assert.equal(row().push_used_json, '[1,2]');
+  assert.deepEqual(JSON.parse(row().push_plan_json), { mode: 'stopped' });
+  assert.equal(slots().length, 0);
+  const at = anchor + 3600000;
+  db.prepare('UPDATE events SET push_plan_json=?').run(JSON.stringify({ mode: 'snooze', at }));
+  db.prepare("INSERT INTO event_push_slots VALUES ('sp_1',?,?,5,'snooze')").run(eventId, at);
+  assert.equal((await updateEvent(DB, { ...edit, expectedVersion: 5, requestId: 'move_snooze' })).ok, true);
+  assert.equal(slots().length, 3);
+  assert.equal((await undo('move_snooze', anchor)).ok, true);
+  assert.deepEqual(slots().map(Object.values), [[at, 7, 'snooze']]);
+  assert.equal(row().date, scheduled.date);
+  assert.equal(row().time, scheduled.time);
+  assert.equal(row().status, 'active');
+  assert.deepEqual(JSON.parse(row().reminders_json), multi.reminders);
+});
+
+test('CAS 读后撞版：逐句确认守卫零写入，CHECK 回滚，槽插入故障也整批回滚', async t => {
+  const { db, DB, create, row, slots, deliveries } = await slotFixture(t);
+  const eventId = await create();
+  deliveries();
+  const edit = { ...admin, ...scheduled, eventId, expectedVersion: 1, requestId: 'race_move', time: '16:00' };
+  const original = slots();
+  const batch = DB.batch;
+  let checked = 0;
+  DB.batch = stmts => {
+    db.exec("UPDATE events SET revision=2,last_mutation_id='other'");
+    return batch(stmts.map(stmt => ({ run() {
+      const result = stmt.run();
+      assert.equal(result.meta.changes, 0);
+      checked++;
+      return result;
+    } })));
+  };
+  assert.equal((await updateEvent(DB, edit)).httpStatus, 409);
+  assert.equal(checked, 6);
+  DB.batch = stmts => batch(stmts.map((stmt, i) => i !== 2 ? stmt : { run() { throw Error('slot fault'); } }));
+  await assert.rejects(updateEvent(DB, { ...edit, expectedVersion: 2 }), /slot fault/);
+  assert.deepEqual(slots(), original);
+  assert.equal(row().revision, 2);
+  assert.equal(row().time, scheduled.time);
+  assert.equal(countOf(db, 'push_deliveries', "state='skipped'"), 0);
+  for (const table of ['requests', 'changes', 'audit']) assert.equal(countOf(db, table), 1);
+});
+
+test('未传计划保持旧单次与旧哈希，纯改文案不回填，显式转换才建槽并作废旧投递', async t => {
+  const { db, DB, create, row, slots, undo, deliveries } = await slotFixture(t);
+  const eventId = await create({ pushPlan: undefined });
+  assert.equal(row().push_at, anchor);
+  assert.equal(row().push_plan_json, null);
+  assert.equal(slots().length, 0);
+  assert.equal(db.prepare('SELECT payload_hash FROM requests').get().payload_hash, await canonicalPayloadHash({
+    action: 'create', ...scheduled, count: 1, repeat: 'none', note: '', reminders: multi.reminders,
+  }));
+  const edit = { ...admin, ...scheduled, eventId, expectedVersion: 1, requestId: 'old_title', title: '取包裹和信' };
+  db.exec('UPDATE events SET push_at=NULL');
+  assert.equal((await updateEvent(DB, edit)).ok, true);
+  assert.equal(row().push_at, null);
+  assert.equal((await undo(edit.requestId)).ok, true);
+  assert.equal(row().push_at, null);
+  db.prepare('UPDATE events SET push_at=?').run(anchor);
+  deliveries();
+  assert.equal((await updateEvent(DB, { ...edit, ...multi, expectedVersion: 3, requestId: 'convert_plan' })).ok, true);
+  assert.equal(row().push_at, null);
+  assert.equal(slots().length, 5);
+  assert.equal(countOf(db, 'push_deliveries', "state='skipped'"), 2);
+});
+
+test('盲审 P1① 首次转换并清空后撤销，旧准点只还原为未来槽，保留消耗', async t => {
+  const { db, DB, create, row, slots, undo } = await slotFixture(t);
+  const eventId = await create({ pushPlan: undefined, reminders: defaultReminders(scheduled.time) });
+  assert.equal(row().push_at, anchor);
+  db.exec("UPDATE events SET push_used_json='[1234567890123]'");
+  const change = { ...admin, ...scheduled, eventId, expectedVersion: 1, requestId: 'convert_clear',
+    slotsEnabled: true, pushPlan: { mode: 'slots', follow: 'none' }, reminders: [] };
+  assert.equal((await updateEvent(DB, change)).ok, true);
+  assert.equal(slots().length, 0);
+  assert.equal((await undo(change.requestId)).ok, true);
+  assert.equal(row().push_at, null);
+  assert.deepEqual(JSON.parse(row().push_plan_json), change.pushPlan);
+  assert.deepEqual(slots().map(Object.values), [[anchor, 3, 'onTime']]);
+  assert.equal(row().push_used_json, '[1234567890123]');
+});
+
+for (const [scenario, patch] of [
+  ['A 改文案', { title: '取包裹和信', note: '门口' }],
+  ['B 加 h1 保留 m0', { reminders: ['h1', 'm0'].map(preset => ({ kind: 'preset', preset })) }],
+]) {
+  test('盲审 P1② 到期窗口内 legacy 更新及撤销保留同轮 pending：' + scenario, async t => {
+    const { db, DB, create, row, undo, deliveries } = await slotFixture(t);
+    const eventId = await create({ slotsEnabled: false, pushPlan: undefined, reminders: defaultReminders(scheduled.time) });
+    deliveries();
+    const change = { ...admin, ...scheduled, eventId, expectedVersion: 1, requestId: 'edit_old_due', ...patch, now: anchor + 60000 };
+    const check = () => {
+      assert.equal(row().push_plan_json, null);
+      assert.equal(row().push_at, anchor);
+      assert.deepEqual(db.prepare('SELECT state,event_revision FROM push_deliveries ORDER BY trigger_at').all().map(Object.values),
+        [['pending', 1], ['skipped', 1], ['sending', 1]]);
+    };
+    assert.equal((await updateEvent(DB, change)).ok, true);
+    check();
+    assert.equal((await undo(change.requestId, change.now + 1000)).ok, true);
+    check();
+  });
+}
+
+test('盲审 P2① daily 系列按每项日期平移 abs，存储与槽一致，原请求不变', async t => {
+  const { db, create } = await slotFixture(t);
+  const reminders = [{ kind: 'abs', at: '2027-01-01T23:50' }];
+  await create({ repeat: 'daily', count: 3, pushPlan: { mode: 'slots', follow: 'none' }, reminders });
+  const rows = db.prepare(`SELECT date, json_extract(reminders_json,'$[0].at'), trigger_at
+    FROM events JOIN event_push_slots USING(space_id,event_id) ORDER BY date`).all();
+  assert.deepEqual(rows.map(Object.values), [1, 2, 3].map(i =>
+    ['2027-01-0' + (i + 1), '2027-01-0' + i + 'T23:50', Date.UTC(2027, 0, i, 15, 50)]));
+  assert.equal(reminders[0].at, '2027-01-01T23:50');
+});
+
+test('旧审计无 refresh 字段，撤销同一单次仍保留窗口内 pending', async t => {
+  const { db, DB, create, row, undo, deliveries } = await slotFixture(t);
+  const eventId = await create({ pushPlan: undefined, reminders: defaultReminders(scheduled.time) });
+  deliveries();
+  const change = { ...admin, ...scheduled, eventId, expectedVersion: 1, requestId: 'old_snapshot', note: '门口', now: anchor };
+  assert.equal((await updateEvent(DB, change)).ok, true);
+  db.exec(`UPDATE audit SET before_json=json_remove(before_json,'$.refresh','$.pushPlan') WHERE action='event_update'`);
+  assert.equal((await undo(change.requestId, anchor + 60000)).ok, true);
+  assert.equal(row().push_at, anchor);
+  assert.equal(countOf(db, 'push_deliveries', "state='pending'"), 1);
+});
+
+for (const [name, reminders, mode] of [
+  ['多选', multi.reminders, 'stopped'],
+  ['未知规则', [{ kind: 'preset', preset: 'other' }], 'stopped'],
+  ['过点', defaultReminders(scheduled.time), 'slots'],
+]) {
+  test('撤销首次转换不得扩发、补发或退回单次：' + name, async t => {
+    const { DB, create, row, slots, undo } = await slotFixture(t);
+    const eventId = await create({ pushPlan: undefined, reminders });
+    const change = { ...admin, ...scheduled, eventId, expectedVersion: 1, requestId: 'unsafe_conversion',
+      slotsEnabled: true, pushPlan: { mode: 'slots', follow: 'none' }, reminders: [] };
+    assert.equal((await updateEvent(DB, change)).ok, true);
+    assert.equal((await undo(change.requestId, name === '过点' ? anchor : NOW)).ok, true);
+    assert.equal(row().push_at, null);
+    assert.equal(JSON.parse(row().push_plan_json).mode, mode);
+    assert.deepEqual(JSON.parse(row().reminders_json), reminders);
+    assert.equal(slots().length, 0);
+  });
+}
+
+for (const [name, presets, expectedMode] of [
+  ['同分钟不同语义', ['morning8', 'm0'], 'stopped'],
+  ['仅 id 不同的重复准点', ['m0', 'm0'], 'slots'],
+]) {
+  test('二轮 P1 旧规则撤销转换后关开关改期：' + name, async t => {
+    const { DB, create, row, slots, undo } = await slotFixture(t);
+    const reminders = presets.map((preset, i) => ({ id: String(i), kind: 'preset', preset }));
+    const eventId = await create({ time: '08:00', pushPlan: undefined, reminders });
+    const edit = { ...admin, ...scheduled, eventId, time: '08:00', expectedVersion: 1, requestId: 'convert_eight',
+      slotsEnabled: true, pushPlan: { mode: 'slots', follow: 'none' }, reminders: [] };
+    assert.equal((await updateEvent(DB, edit)).ok, true);
+    assert.equal((await undo(edit.requestId)).ok, true);
+    const restored = [JSON.parse(row().push_plan_json)?.mode, row().push_at, slots().length];
+    assert.equal((await updateEvent(DB, { ...admin, ...scheduled, eventId, expectedVersion: 3,
+      requestId: 'move_nine', slotsEnabled: false, time: '09:00' })).ok, true);
+    assert.deepEqual(slots().map(s => s.trigger_at), expectedMode === 'slots' ? [Date.parse('2027-01-02T01:00Z')] : []);
+    assert.deepEqual(restored, [expectedMode, null, Number(expectedMode === 'slots')]);
+    assert.equal(JSON.parse(row().push_plan_json).mode, expectedMode);
+    assert.equal(row().push_at, null);
+    assert.deepEqual(JSON.parse(row().reminders_json), reminders);
+  });
+}
+
+test('二轮 P2a 旧审计纯备注撤销保留从未投影的 NULL', async t => {
+  const { db, DB, create, row, undo, slots } = await slotFixture(t);
+  const eventId = await create({ pushPlan: undefined, reminders: defaultReminders(scheduled.time) });
+  db.exec('UPDATE events SET push_at=NULL');
+  const change = { ...admin, ...scheduled, eventId, expectedVersion: 1, requestId: 'old_silent_note', note: '门口' };
+  assert.equal((await updateEvent(DB, change)).ok, true);
+  db.exec(`UPDATE audit SET before_json=json_remove(before_json,'$.refresh','$.pushPlan','$.legacySilent')
+    WHERE action='event_update'`);
+  assert.equal(row().push_at, null);
+  assert.equal((await undo(change.requestId)).ok, true);
+  assert.equal(row().note, '');
+  assert.equal(row().push_at, null);
+  assert.equal(row().push_plan_json, null);
+  assert.equal(slots().length, 0);
+});
+
+for (const undoOld of [false, true]) {
+  test('二轮 P2b 原约变动但触发同刻，作废旧 pending：' + (undoOld ? '撤销旧改期' : '直接改期'), async t => {
+    const { db, DB, create, row, undo, deliveries } = await slotFixture(t);
+    const eventId = await create({ pushPlan: undefined, reminders: defaultReminders(scheduled.time) });
+    if (!undoOld) deliveries();
+    const change = { ...admin, ...scheduled, eventId, expectedVersion: 1, requestId: 'move_same_trigger',
+      time: '15:30', reminders: [{ kind: 'preset', preset: 'm30' }] };
+    assert.equal((await updateEvent(DB, change)).ok, true);
+    if (undoOld) {
+      db.exec(`UPDATE audit SET before_json=json_remove(before_json,'$.refresh','$.pushPlan') WHERE action='event_update'`);
+      deliveries();
+      assert.equal((await undo(change.requestId)).ok, true);
+    }
+    assert.equal(row().push_at, anchor);
+    assert.deepEqual(Object.values(db.prepare('SELECT state,claim_id,lease_until FROM push_deliveries WHERE trigger_at=?').get(anchor)),
+      ['skipped', null, null]);
+    assert.equal(countOf(db, 'push_deliveries', "state='sending' AND dispatch_at IS NOT NULL"), 1);
+  });
+}

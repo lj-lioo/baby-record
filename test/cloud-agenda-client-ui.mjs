@@ -182,6 +182,10 @@ test('双域隔离、A3 展示窗口、重复提示、只读保护与原家庭�
   const idTomorrow = await createOnServer('req_tomorrow_1', '买水果', TOMORROW, '18:00');
   const idDup = await createOnServer('req_dup_000001', '取干洗衣服', TODAY, '16:00');
 
+  // 模拟服务端稍后状态，核对同步、缓存、合并视图及原约待确认。
+  const snooze = { mode: 'snooze', at: NOW + 600000 };
+  cloud.db.prepare('UPDATE events SET push_at=NULL, push_plan_json=?, push_used_json=? WHERE event_id=?')
+    .run(JSON.stringify(snooze), '[123456789]', idOverdue);
   const syncKey = newSyncKey();
   let syncPostedEvents = 0;
   const { ctx, page, errors } = await openApp(browser, {
@@ -234,6 +238,13 @@ test('双域隔离、A3 展示窗口、重复提示、只读保护与原家庭�
   });
   assert.equal(syncRes.ok, true);
   assert.equal(syncRes.applied, 0);
+
+  const plans = await page.evaluate(async ({ spaceId, id }) => {
+    const cache = (await import('/js/cloud-agenda-store.js')).getCloudCache(spaceId);
+    const merged = (await import('/js/agenda-merged.js')).getMergedEvent(id);
+    return [cache.events[id].pushPlan, merged.pushPlan, JSON.stringify(cache).includes('123456789')];
+  }, { spaceId: cloud.auth.spaceId, id: idOverdue });
+  assert.deepEqual(plans, [snooze, snooze, false]);
 
   // 重新渲染首页并核对近期提醒、A3 逾期原约日、明日预告、重复提示及 PR-17 可写/无旧闹钟
   await page.evaluate(() => window.dispatchEvent(new CustomEvent('rerender')));

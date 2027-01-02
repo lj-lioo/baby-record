@@ -6,6 +6,10 @@ import {
   MAX_GRANT_EVENTS,
   MAX_GRANT_WRITES,
   canonicalPayloadHash,
+  canonicalJson,
+  configuredPushPlan,
+  publicPushPlan,
+  projectPushSlots,
   defaultReminders,
   expandRepeatDates,
   isValidDateStr,
@@ -74,6 +78,8 @@ import { computeEventPushAt } from './push-time.mjs';
  * @property {number} [count]
  * @property {string} [note]
  * @property {import('./domain.mjs').ReminderItem[]} [reminders]
+ * @property {unknown} [pushPlan]
+ * @property {boolean} [slotsEnabled]
  * @property {number} [now]
  */
 
@@ -91,6 +97,8 @@ import { computeEventPushAt } from './push-time.mjs';
  * @property {string} [note]
  * @property {import('./domain.mjs').ReminderItem[]} [reminders]
  * @property {EventStatus} [status]
+ * @property {unknown} [pushPlan]
+ * @property {boolean} [slotsEnabled]
  * @property {number} [now]
  */
 
@@ -180,6 +188,106 @@ function validateReminders(reminders) {
   return reminders;
 }
 
+/** 未知非空计划保守停止，绝不退回旧单次投影。
+ * @param {string|null|undefined} raw @returns {import('./domain.mjs').PushPlan|null} */
+function storedPlan(raw) {
+  if (raw == null) return null;
+  try {
+    const plan = publicPushPlan(JSON.parse(raw));
+    if (plan) return plan;
+  } catch { /* 无效计划不发送 */ }
+  return { mode: 'stopped' };
+}
+
+/** @param {{pushPlan?: unknown, slotsEnabled?:boolean, actorType:ActorType}} input */
+function requestedPlan(input) {
+  if (input.pushPlan === undefined) return null;
+  if (input.actorType !== 'device' || input.slotsEnabled !== true) {
+    throw new DomainError('push_plan_disabled', '未开放提醒计划配置', 403);
+  }
+  return configuredPushPlan(input.pushPlan);
+}
+
+/** @param {{date:string,time:string,reminders:import('./domain.mjs').ReminderItem[],status:string}} event
+ * @param {import('./domain.mjs').PushPlan|null} plan @param {number} now */
+function projection(event, plan, now) {
+  return plan
+    ? { pushAt: null, planJson: JSON.stringify(plan), slots: projectPushSlots(event, plan, now) }
+    : { pushAt: computeEventPushAt(event), planJson: null, slots: [] };
+}
+
+// 撤销首次转换也不能退回旧调度器。只接受与原单次完全等价的计划，
+// 否则保留原规则但停止提醒，避免多选在这次撤销或后续改期时静默扩发。
+/** @param {Parameters<typeof projection>[0]} event @param {number|null} originalAt
+ * @returns {import('./domain.mjs').PushPlan} */
+function convertedSnapshotPlan(event, originalAt) {
+  const plan = /** @type {const} */ ({ mode: 'slots', follow: 'none' });
+  try {
+    // morning8 和 m0 今天可能重合，改期后却会分成两轮。
+    if (new Set(event.reminders.map(ruleIdentity)).size !== 1) return { mode: 'stopped' };
+    const all = projectPushSlots(event, plan, 0);
+    if (all.length === 1 && all[0].triggerAt === originalAt) return plan;
+  } catch (err) {
+    if (!(err instanceof DomainError)) throw err;
+  }
+  return { mode: 'stopped' };
+}
+
+/** @param {import('./domain.mjs').ReminderItem} rule */
+function ruleIdentity(rule) {
+  return canonicalJson([rule?.kind, rule?.preset, rule?.at]);
+}
+
+/** 忽略编辑器临时 id、键序与选择顺序。
+ * @param {any[]} rules */
+function reminderKey(rules) {
+  return canonicalJson(rules.map(ruleIdentity).sort());
+}
+
+/** 一条日程最多五槽，系列也只绑定每项自己的小数组。
+ * @param {D1Like} db @param {D1BoundStatement[]} stmts
+ * @param {string} spaceId @param {string} eventId @param {string} mutId
+ * @param {ReturnType<typeof projection>['slots']} slots */
+function insertSlots(db, stmts, spaceId, eventId, mutId, slots) {
+  if (!slots.length) return;
+  stmts.push(db.prepare(`INSERT INTO event_push_slots (space_id, event_id, trigger_at, event_revision, kind)
+    SELECT e.space_id, e.event_id, json_extract(j.value, '$.triggerAt'), e.revision, json_extract(j.value, '$.kind')
+    FROM events e CROSS JOIN json_each(?) j
+    WHERE e.space_id = ? AND e.event_id = ? AND e.last_mutation_id = ?`)
+    .bind(JSON.stringify(slots), spaceId, eventId, mutId));
+}
+
+/** 已领取后变版一律放弃。仅原地编辑可沿用同槽 pending，已标记出网的请求交原 claim 收尾。
+ * @param {D1Like} db @param {D1BoundStatement[]} stmts
+ * @param {{spaceId:string,eventId:string,mutId:string,now:number,revision:number,error:string,
+ *   refresh?:boolean, slots?:ReturnType<typeof projection>['slots']}} params */
+function replaceSlots(db, stmts, { spaceId, eventId, mutId, now, revision, error, refresh = false, slots = [] }) {
+  const guard = 'EXISTS (SELECT 1 FROM events WHERE space_id = ? AND event_id = ? AND last_mutation_id = ?)';
+  const keys = [spaceId, eventId, spaceId, eventId, mutId];
+  const action = refresh ? 'UPDATE event_push_slots SET event_revision = ?' : 'DELETE FROM event_push_slots';
+  stmts.push(db.prepare(`${action} WHERE space_id = ? AND event_id = ? AND ${guard}`)
+    .bind(...(refresh ? [revision] : []), ...keys));
+  if (!refresh) insertSlots(db, stmts, spaceId, eventId, mutId, slots);
+
+  // 旧单次仍由原调度器在领取时刷新版本；新计划只刷新确实存在的同轮。
+  const sameSlot = `EXISTS (SELECT 1 FROM event_push_slots s
+    WHERE s.space_id = push_deliveries.space_id AND s.event_id = push_deliveries.event_id
+      AND s.trigger_at = push_deliveries.trigger_at)`;
+  if (refresh) {
+    stmts.push(db.prepare(`UPDATE push_deliveries SET event_revision = ?, updated_at = ?
+      WHERE space_id = ? AND event_id = ? AND state = 'pending' AND dispatch_at IS NULL
+        AND ${guard} AND ${sameSlot}`).bind(revision, now, ...keys));
+  }
+  const keepPending = refresh ? `AND NOT (${sameSlot} OR EXISTS (SELECT 1 FROM events e
+    WHERE e.space_id = push_deliveries.space_id AND e.event_id = push_deliveries.event_id
+      AND e.push_at = push_deliveries.trigger_at))` : '';
+  stmts.push(db.prepare(`UPDATE push_deliveries
+    SET state = 'skipped', error_code = ?, claim_id = NULL, lease_until = NULL, updated_at = ?
+    WHERE space_id = ? AND event_id = ? AND dispatch_at IS NULL
+      AND (state = 'sending' OR (state = 'pending' ${keepPending}))
+      AND ${guard}`).bind(error, now, ...keys));
+}
+
 /**
  * @param {string} str
  * @returns {string}
@@ -221,6 +329,7 @@ function formatCloudEvent(row) {
     category: String(row.category || 'other'),
     note: String(row.note || ''),
     reminders: parseReminders(row.reminders_json),
+    pushPlan: storedPlan(row.push_plan_json),
     status: /** @type {EventStatus} */ (row.status),
     completedAt: row.completed_at ?? null,
     sourceType: /** @type {ActorType} */ (row.source_type),
@@ -377,8 +486,30 @@ export async function createEvents(db, input) {
     actorType === 'device'
       ? { action: 'create', title, date: input.date, time, repeat: repeat || 'none', count, note, reminders: input.reminders ?? null }
       : { action: 'create', title, date: input.date, time, repeat: repeat || 'none', count };
-  const payloadHash = await canonicalPayloadHash(payload);
+  const payloadHash = await canonicalPayloadHash({ ...payload, pushPlan: input.pushPlan });
   const now = input.now ?? Date.now();
+  if (input.pushPlan !== undefined) {
+    const auth = await checkActor(db, { spaceId, actorType, actorId, action: 'create', requestId });
+    if (!auth.ok) return auth;
+    const existing = checkExistingRequest(auth.actor, requestId, payloadHash);
+    if (existing) return existing;
+  }
+  let projections;
+  try {
+    const plan = requestedPlan(input);
+    projections = dates.map(date => {
+      const rules = plan && date !== input.date ? rebaseRemindersOnUpdate({
+        beforeDate: input.date, beforeTime: time, beforeReminders: reminders, newDate: date, newTime: time,
+      }) : reminders;
+      return {
+        ...projection({ date, time, reminders: rules, status: 'active' }, plan, now),
+        remindersJson: JSON.stringify(rules),
+      };
+    });
+  } catch (err) {
+    if (err instanceof DomainError) return fail(err.httpStatus, 'rejected', err.code, err.message, { requestId });
+    throw err;
+  }
   const mutId = crypto.randomUUID();
   const expectedCount = dates.length;
   const eventIds = dates.map(() => 'ce_' + crypto.randomUUID());
@@ -394,7 +525,6 @@ export async function createEvents(db, input) {
     committedAt: now,
   };
   const resultJson = JSON.stringify(resultBody);
-  const remindersJson = JSON.stringify(reminders);
   const auditId = 'aud_' + crypto.randomUUID();
 
   /** @type {D1BoundStatement[]} */
@@ -418,15 +548,7 @@ export async function createEvents(db, input) {
   for (let i = 0; i < dates.length; i++) {
     const eid = eventIds[i];
     const date = dates[i];
-    const pushAt = computeEventPushAt({
-      date,
-      time,
-      reminders,
-      status: 'active',
-      deletedAt: null,
-      category: 'other',
-      timezone: 'Asia/Shanghai',
-    });
+    const { pushAt, planJson, slots, remindersJson } = projections[i];
     const sourceLabelSql =
       actorType === 'device'
         ? `COALESCE((SELECT label FROM devices WHERE space_id = ? AND device_id = ?), '')`
@@ -442,12 +564,12 @@ export async function createEvents(db, input) {
           `INSERT INTO events (
              space_id, event_id, title, title_norm, date, time, timezone, category, note,
              reminders_json, status, completed_at, source_type, source_id, source_label,
-             revision, created_at, updated_at, updated_by_type, updated_by_id, deleted_at, last_mutation_id, push_at
+             revision, created_at, updated_at, updated_by_type, updated_by_id, deleted_at, last_mutation_id, push_at, push_plan_json
            )
            SELECT
              ?, ?, ?, ?, ?, ?, 'Asia/Shanghai', 'other', ?,
              ?, 'active', NULL, ?, ?, ${sourceLabelSql},
-             1, ?, ?, ?, ?, NULL, ?, ?
+             1, ?, ?, ?, ?, NULL, ?, ?, ?
            WHERE EXISTS (SELECT 1 FROM spaces WHERE space_id = ? AND status = 'active')
              AND ${authClause}
              AND NOT EXISTS (
@@ -475,6 +597,7 @@ export async function createEvents(db, input) {
           actorId,
           mutId,
           pushAt,
+          planJson,
           spaceId,
           ...authBinds,
           spaceId,
@@ -483,6 +606,7 @@ export async function createEvents(db, input) {
           titleNorm
         )
     );
+    insertSlots(db, stmts, spaceId, eid, mutId, slots);
   }
 
   if (actorType === 'grant') {
@@ -707,7 +831,7 @@ export async function updateEvent(db, input) {
           status: statusInput ?? null,
         }
       : { action: 'update', eventId, expectedVersion, title, date, time };
-  const payloadHash = await canonicalPayloadHash(payload);
+  const payloadHash = await canonicalPayloadHash({ ...payload, pushPlan: input.pushPlan });
 
   return mutateEvent(db, input, payloadHash, { title, titleNorm, date, time, noteInput, remindersInput, statusInput });
 }
@@ -729,7 +853,7 @@ export async function deleteEvent(db, input) {
 }
 
 /** 修改与软删除共用版本锁、授权范围、额度和回执事务。只有设备可删除已完成或已取消的日程。
- * @param {D1Like} db @param {DeleteEventInput} input @param {string} payloadHash
+ * @param {D1Like} db @param {DeleteEventInput & {pushPlan?:unknown,slotsEnabled?:boolean}} input @param {string} payloadHash
  * @param {{title: string, titleNorm: string, date: string, time: string, noteInput?: string,
  *   remindersInput?: import('./domain.mjs').ReminderItem[], statusInput?: EventStatus} | null} change
  * @returns {Promise<RepoWriteResult>}
@@ -773,9 +897,12 @@ async function mutateEvent(db, input, payloadHash, change) {
   const now = input.now ?? Date.now();
   const permissionColumn = change ? 'can_update' : 'can_delete';
   let setClause = 'deleted_at = ?, push_at = NULL';
+  /** @type {any[]} */
   let values = [now];
-  /** @type {number | null} */
-  let nextPushAt = null;
+  const oldPlan = storedPlan(before.push_plan_json);
+  let refresh = false;
+  /** @type {ReturnType<typeof projection>['slots']} */
+  let slots = [];
   let deliveryErrorCode = 'event_deleted';
   if (change) {
     const { title, titleNorm, date, time, noteInput, remindersInput, statusInput } = change;
@@ -800,18 +927,27 @@ async function mutateEvent(db, input, payloadHash, change) {
     }
 
     const nextStatus = actorType === 'device' ? (statusInput ?? 'active') : 'active';
-    nextPushAt = computeEventPushAt({
-      date,
-      time,
-      reminders: nextReminders,
-      status: nextStatus,
-      deletedAt: null,
-      category: 'other',
-      timezone: 'Asia/Shanghai',
-    });
-    deliveryErrorCode = nextStatus !== 'active' ? 'event_inactive' : 'event_rescheduled';
-    setClause = 'title = ?, title_norm = ?, date = ?, time = ?, reminders_json = ?, push_at = ?';
-    values = [title, titleNorm, date, time, JSON.stringify(nextReminders), nextPushAt];
+    try {
+      const explicit = requestedPlan(input);
+      const rescheduled = date !== before.date || time !== before.time;
+      const changed = rescheduled || reminderKey(nextReminders) !== reminderKey(parseReminders(before.reminders_json));
+      // 未明确重设时，改期清除稍后和追提醒，停止则始终保留。
+      const plan = explicit ?? (changed && oldPlan && oldPlan.mode !== 'stopped'
+        ? /** @type {const} */ ({ mode: 'slots', follow: 'none' }) : oldPlan);
+      refresh = nextStatus === 'active' && plan?.mode !== 'stopped' && !changed && canonicalJson(plan) === canonicalJson(oldPlan);
+      const next = projection({ date, time, reminders: nextReminders, status: nextStatus }, plan, now);
+      // 0003 迁移前创建的记录可能从未投影，纯改文案不补投。
+      if (refresh && !plan) next.pushAt = before.push_at;
+      // 只改旧规则且仍是原约同一轮时，才让领取逻辑刷新 pending。
+      if (!plan && !rescheduled && next.pushAt != null && next.pushAt === before.push_at) refresh = true;
+      slots = next.slots;
+      deliveryErrorCode = nextStatus !== 'active' ? 'event_inactive' : 'event_rescheduled';
+      setClause = 'title = ?, title_norm = ?, date = ?, time = ?, reminders_json = ?, push_at = ?, push_plan_json = ?';
+      values = [title, titleNorm, date, time, JSON.stringify(nextReminders), next.pushAt, next.planJson];
+    } catch (err) {
+      if (err instanceof DomainError) return fail(err.httpStatus, 'rejected', err.code, err.message, { requestId });
+      throw err;
+    }
     if (actorType === 'device') {
       setClause += ', note = ?, status = ?, completed_at = ?';
       values.push(noteInput ?? String(before.note || ''), nextStatus, nextStatus === 'done' ? now : null);
@@ -836,6 +972,10 @@ async function mutateEvent(db, input, payloadHash, change) {
     time: before.time,
     note: before.note,
     reminders_json: before.reminders_json,
+    pushPlan: oldPlan,
+    ...(!oldPlan && input.pushPlan !== undefined && { legacyTriggerAt: before.push_at }),
+    ...(!oldPlan && before.push_at == null && { legacySilent: true }),
+    refresh,
     status: before.status,
     completed_at: before.completed_at,
     ...(!change && { deleted_at: before.deleted_at }),
@@ -905,17 +1045,8 @@ async function mutateEvent(db, input, payloadHash, change) {
     );
   }
 
+  replaceSlots(db, stmts, { spaceId, eventId, mutId, now, revision: nextRevision, error: deliveryErrorCode, refresh, slots });
   stmts.push(
-    db
-      .prepare(
-        `UPDATE push_deliveries
-         SET state = 'skipped', error_code = ?, claim_id = NULL, lease_until = NULL, updated_at = ?
-         WHERE space_id = ? AND event_id = ?
-           AND (state = 'pending' OR (state = 'sending' AND dispatch_at IS NULL))
-           AND (? IS NULL OR trigger_at != ?)
-           AND EXISTS (SELECT 1 FROM events WHERE space_id = ? AND event_id = ? AND last_mutation_id = ?)`
-      )
-      .bind(deliveryErrorCode, now, spaceId, eventId, nextPushAt, nextPushAt, spaceId, eventId, mutId),
     db
       .prepare(
         `INSERT INTO changes (space_id, seq, entity_type, entity_id, revision, change_type, created_at)
@@ -1084,110 +1215,58 @@ export async function undoAudit(db, input) {
                )`
           )
           .bind(now, now, actorId, mutId, spaceId, eid, Number(afterVersions[eid]), spaceId, spaceId, actorId),
-        db
-          .prepare(
-            `UPDATE push_deliveries
-             SET state = 'skipped', error_code = 'event_deleted', claim_id = NULL,
-                 lease_until = NULL, updated_at = ?
-             WHERE space_id = ? AND event_id = ?
-               AND (state = 'pending' OR (state = 'sending' AND dispatch_at IS NULL))
-               AND EXISTS (SELECT 1 FROM events WHERE space_id = ? AND event_id = ? AND last_mutation_id = ?)`
-          )
-          .bind(now, spaceId, eid, spaceId, eid, mutId)
       );
+      replaceSlots(db, stmts, { spaceId, eventId: eid, mutId, now, revision: nextVersions[eid], error: 'event_deleted' });
     }
-  } else if (auditRow.action === 'event_update') {
-    const eid = targetIds[0];
-    if (!before) return fail(409, 'rejected', 'not_undoable', '缺少撤销前快照', { requestId });
-    const restoredStatus = before.status ?? 'active';
-    const restoredPushAt = computeEventPushAt({
-      date: before.date,
-      time: before.time,
-      remindersJson: before.reminders_json ?? '[]',
-      status: restoredStatus,
-      deletedAt: null,
-      category: 'other',
-      timezone: 'Asia/Shanghai',
-    });
-    const undoDeliveryErr = restoredStatus !== 'active' ? 'event_inactive' : 'event_rescheduled';
-    stmts.push(
-      db
-        .prepare(
-          `UPDATE events
-           SET title = ?, title_norm = ?, date = ?, time = ?, note = ?, reminders_json = ?,
-               status = ?, completed_at = ?, push_at = ?, revision = revision + 1, updated_at = ?,
-               updated_by_type = 'device', updated_by_id = ?, last_mutation_id = ?
-           WHERE space_id = ? AND event_id = ? AND revision = ? AND deleted_at IS NULL
-             AND EXISTS (SELECT 1 FROM spaces WHERE space_id = ? AND status = 'active')
-             AND EXISTS (
-               SELECT 1 FROM devices WHERE space_id = ? AND device_id = ?
-                 AND status = 'active' AND role = 'admin'
-             )`
-        )
-        .bind(
-          before.title,
-          before.title_norm,
-          before.date,
-          before.time,
-          before.note ?? '',
-          before.reminders_json ?? '[]',
-          restoredStatus,
-          before.completed_at ?? null,
-          restoredPushAt,
-          now,
-          actorId,
-          mutId,
-          spaceId,
-          eid,
-          Number(afterVersions[eid]),
-          spaceId,
-          spaceId,
-          actorId
-        ),
-      db
-        .prepare(
-          `UPDATE push_deliveries
-           SET state = 'skipped', error_code = ?, claim_id = NULL,
-               lease_until = NULL, updated_at = ?
-           WHERE space_id = ? AND event_id = ?
-             AND (state = 'pending' OR (state = 'sending' AND dispatch_at IS NULL))
-             AND (? IS NULL OR trigger_at != ?)
-             AND EXISTS (SELECT 1 FROM events WHERE space_id = ? AND event_id = ? AND last_mutation_id = ?)`
-        )
-        .bind(undoDeliveryErr, now, spaceId, eid, restoredPushAt, restoredPushAt, spaceId, eid, mutId)
-    );
   } else {
     const eid = targetIds[0];
-    const current = await db
-      .prepare('SELECT date, time, reminders_json, status, timezone, category FROM events WHERE space_id = ? AND event_id = ?')
-      .bind(spaceId, eid)
-      .first();
-    const restoredPushAt = current
-      ? computeEventPushAt({
-          date: current.date,
-          time: current.time,
-          remindersJson: current.reminders_json,
-          status: current.status,
-          deletedAt: null,
-          category: current.category,
-          timezone: current.timezone,
-        })
-      : null;
-    stmts.push(
-      db
-        .prepare(
-          `UPDATE events
-           SET deleted_at = NULL, push_at = ?, revision = revision + 1, updated_at = ?,
-               updated_by_type = 'device', updated_by_id = ?, last_mutation_id = ?
-           WHERE space_id = ? AND event_id = ? AND revision = ? AND deleted_at IS NOT NULL
-             AND EXISTS (SELECT 1 FROM spaces WHERE space_id = ? AND status = 'active')
-             AND EXISTS (
-               SELECT 1 FROM devices WHERE space_id = ? AND device_id = ?
-                 AND status = 'active' AND role = 'admin'
-             )`
-        )
-        .bind(restoredPushAt, now, actorId, mutId, spaceId, eid, Number(afterVersions[eid]), spaceId, spaceId, actorId)
-    );
+    if (!before) return fail(409, 'rejected', 'not_undoable', '缺少撤销前快照', { requestId });
+    const current = await db.prepare(`SELECT date, time, status, reminders_json, push_plan_json, push_at
+      FROM events WHERE space_id = ? AND event_id = ?`)
+      .bind(spaceId, eid).first();
+    const currentPlan = storedPlan(current?.push_plan_json);
+    const restoredStatus = before.status ?? 'active';
+    const restoringDelete = auditRow.action === 'event_delete';
+    const snapshot = {
+      date: before.date, time: before.time, reminders: parseReminders(before.reminders_json), status: restoredStatus,
+    };
+    let plan = before.pushPlan ?? null;
+    if (currentPlan?.mode === 'stopped') plan = currentPlan;
+    else if (currentPlan && !plan) plan = convertedSnapshotPlan(snapshot, before.legacyTriggerAt);
+    const restored = projection(snapshot, plan, now);
+    // 旧审计缺少 refresh 和 legacySilent。原约及规则未变时保留实际投影，含从未投影的 NULL。
+    // 真正改期即使碰巧同刻也必须失效，不能仅凭旧 refresh 标记或触发时间沿用投递。
+    const sameAppointment = !restoringDelete && current?.date === snapshot.date && current.time === snapshot.time &&
+      current.status === restoredStatus && restoredStatus === 'active';
+    const refresh = sameAppointment && (plan
+      ? before.refresh === true && plan.mode !== 'stopped'
+      : reminderKey(snapshot.reminders) === reminderKey(parseReminders(current.reminders_json)) ||
+        (!before.legacySilent && restored.pushAt != null && restored.pushAt === current.push_at));
+    // 原地修改的撤销保留当前投影，包括窗口内已到期的单次，不重新补投。
+    let pushAt = restored.pushAt;
+    if (!plan && refresh) pushAt = current?.push_at ?? null;
+    else if (before.legacySilent || (pushAt != null && pushAt <= now)) pushAt = null;
+    stmts.push(db.prepare(
+      `UPDATE events
+       SET title = ?, title_norm = ?, date = ?, time = ?, note = ?, reminders_json = ?,
+           status = ?, completed_at = ?, deleted_at = NULL, push_at = ?, push_plan_json = ?,
+           revision = revision + 1, updated_at = ?, updated_by_type = 'device', updated_by_id = ?, last_mutation_id = ?
+       WHERE space_id = ? AND event_id = ? AND revision = ? AND deleted_at IS ${restoringDelete ? 'NOT ' : ''}NULL
+         AND EXISTS (SELECT 1 FROM spaces WHERE space_id = ? AND status = 'active')
+         AND EXISTS (
+           SELECT 1 FROM devices WHERE space_id = ? AND device_id = ?
+             AND status = 'active' AND role = 'admin'
+         )`
+    ).bind(
+      before.title, before.title_norm, before.date, before.time, before.note ?? '', before.reminders_json ?? '[]',
+      restoredStatus, before.completed_at ?? null, pushAt,
+      restored.planJson, now, actorId, mutId, spaceId, eid, Number(afterVersions[eid]), spaceId, spaceId, actorId
+    ));
+    replaceSlots(db, stmts, {
+      spaceId, eventId: eid, mutId, now, revision: nextVersions[eid], slots: restored.slots,
+      refresh,
+      error: restoredStatus !== 'active' ? 'event_inactive' : 'event_rescheduled',
+    });
   }
 
   for (const eid of targetIds) {
@@ -1378,7 +1457,7 @@ export async function syncChanges(db, spaceId, since = 0, limit = 100, now = Dat
   const res = await db
     .prepare(
       `SELECT c.seq, c.entity_type, c.entity_id, c.revision, c.change_type, c.created_at,
-              e.title, e.date, e.time, e.timezone, e.category, e.note, e.reminders_json,
+              e.title, e.date, e.time, e.timezone, e.category, e.note, e.reminders_json, e.push_plan_json,
               e.status, e.completed_at, e.source_type, e.source_id, e.source_label,
               e.revision AS current_revision, e.created_at AS event_created_at,
               e.updated_at AS event_updated_at, e.updated_by_type, e.updated_by_id, e.deleted_at

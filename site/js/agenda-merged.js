@@ -49,6 +49,7 @@ function toDisplayCloudEvent(ev, spaceId) {
     category: 'other',
     note: ev.note || '',
     reminders: Array.isArray(ev.reminders) ? ev.reminders : [],
+    pushPlan: ev.pushPlan ?? null,
     done: ev.status === 'done',
     cancelled: ev.status === 'cancelled',
     ...(ev.completedAt != null ? { completedAt: ev.completedAt } : {}),

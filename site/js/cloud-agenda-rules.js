@@ -294,3 +294,130 @@ export function canonicalJson(value) {
 export async function canonicalPayloadHash(payload) {
   return sha256Hex(canonicalJson(payload));
 }
+
+const MINUTE_MS = 60_000;
+const ABS_TIME_RE = /^(20\d\d-\d\d-\d\d)T([01]\d|2[0-3]):([0-5]\d)$/;
+/** @type {Readonly<Record<string, { needsTime: boolean, offsetMin?: number }>>} */
+const PRESET_RULES = Object.freeze({
+  eve20: { needsTime: false },
+  morning8: { needsTime: false },
+  d1: { needsTime: true, offsetMin: 1440 },
+  h2: { needsTime: true, offsetMin: 120 },
+  h1: { needsTime: true, offsetMin: 60 },
+  m30: { needsTime: true, offsetMin: 30 },
+  m15: { needsTime: true, offsetMin: 15 },
+  m0: { needsTime: true, offsetMin: 0 },
+});
+
+/**
+ * 将北京时间日期与时刻转换为 UTC 毫秒。
+ * 调用前必须已通过 isValidDateStr / isValidTimeStr（且 timeStr 非空）校验。
+ * @param {string} dateStr
+ * @param {string} timeStr
+ * @returns {number}
+ */
+function shanghaiToUtcMs(dateStr, timeStr) {
+  const [y, m, d] = dateStr.split('-').map(Number);
+  const [hh, mm] = timeStr.split(':').map(Number);
+  return Date.UTC(y, m - 1, d, hh, mm) - SHANGHAI_OFFSET_MS;
+}
+
+/**
+ * 解析单条提醒规则在给定北京时间日程下的 UTC 触发毫秒；非法或未知值保守返回 null。
+ * @param {string} dateStr
+ * @param {string} timeStr
+ * @param {unknown} reminder
+ * @returns {{ fireAt: number, preset: string | null } | null}
+ */
+export function resolveReminder(dateStr, timeStr, reminder) {
+  if (!reminder || typeof reminder !== 'object' || Array.isArray(reminder)) return null;
+  const item = /** @type {Record<string, unknown>} */ (reminder);
+  if (item.kind === 'abs') {
+    if (typeof item.at !== 'string') return null;
+    const match = ABS_TIME_RE.exec(item.at);
+    if (!match) return null;
+    const [, absDate, hh, mm] = match;
+    if (!isValidDateStr(absDate)) return null;
+    return { fireAt: shanghaiToUtcMs(absDate, `${hh}:${mm}`), preset: null };
+  }
+  if (item.kind === 'preset') {
+    if (typeof item.preset !== 'string' || !Object.hasOwn(PRESET_RULES, item.preset)) return null;
+    const rule = PRESET_RULES[item.preset];
+    if (item.preset === 'eve20') {
+      const prevDate = addDaysUtc(dateStr, -1);
+      return { fireAt: shanghaiToUtcMs(prevDate, '20:00'), preset: 'eve20' };
+    }
+    if (item.preset === 'morning8') {
+      return { fireAt: shanghaiToUtcMs(dateStr, '08:00'), preset: 'morning8' };
+    }
+    if (rule.needsTime && !timeStr) return null;
+    if (typeof rule.offsetMin !== 'number') return null;
+    return {
+      fireAt: shanghaiToUtcMs(dateStr, timeStr) - rule.offsetMin * MINUTE_MS,
+      preset: item.preset,
+    };
+  }
+  return null;
+}
+
+/** @typedef {{mode:'slots', follow:'none'|'follow10'|'follow10_30'} | {mode:'stopped'} | {mode:'snooze', at:number}} PushPlan */
+
+/** 对同步计划只取已知字段。停止与稍后只允许从服务端读取。
+ * @param {any} plan @returns {PushPlan | null} */
+export function publicPushPlan(plan) {
+  if (plan?.mode === 'stopped') return { mode: 'stopped' };
+  if (plan?.mode === 'snooze' && Number.isSafeInteger(plan.at) && plan.at > 0 && plan.at % MINUTE_MS === 0) {
+    return { mode: 'snooze', at: plan.at };
+  }
+  if (plan?.mode === 'slots' && ['none', 'follow10', 'follow10_30'].includes(plan.follow)) {
+    return { mode: 'slots', follow: plan.follow };
+  }
+  return null;
+}
+
+/** 仅接受设备显式配置基础和追提醒。不能从通用写接口传入任意稍后时间。
+ * @param {any} input @returns {PushPlan} */
+export function configuredPushPlan(input) {
+  const plan = publicPushPlan(input);
+  if (plan?.mode !== 'slots' || Object.keys(input).some(k => !['mode', 'follow'].includes(k))) {
+    throw new DomainError('invalid_push_plan', '提醒计划无效');
+  }
+  return plan;
+}
+
+/** 写入与预览共用。同一时刻只算一轮，先验证整个选择，再截取未来项。
+ * @param {{date:string,time:string,reminders:ReminderItem[],status?:string,deletedAt?:number|null}} event
+ * @param {PushPlan} plan @param {number} now
+ * @returns {{triggerAt:number, kind:string}[]} */
+export function projectPushSlots(event, plan, now) {
+  const { date, time, reminders } = event;
+  if (!Number.isSafeInteger(now) || !isValidDateStr(date) || !isValidTimeStr(time) || !publicPushPlan(plan)) {
+    throw new DomainError('invalid_push_plan', '提醒计划无效');
+  }
+  if ((event.status ?? 'active') !== 'active' || event.deletedAt != null || plan.mode === 'stopped') return [];
+  if (plan.mode === 'snooze') return plan.at > now ? [{ triggerAt: plan.at, kind: 'snooze' }] : [];
+
+  const anchor = shanghaiToUtcMs(date, time || '23:59');
+  const times = new Set();
+  if (!Array.isArray(reminders) || reminders.length > 10) throw new DomainError('invalid_reminders', '提醒列表无效');
+  for (const item of reminders) {
+    const rule = resolveReminder(date, time, item);
+    if (!rule || rule.fireAt > anchor || (item.id !== undefined && typeof item.id !== 'string') ||
+        Object.keys(item).some(k => !['kind', 'id', item.kind === 'abs' ? 'at' : 'preset'].includes(k))) {
+      throw new DomainError('invalid_reminders', '请核对提醒时间');
+    }
+    times.add(rule.fireAt);
+  }
+  const base = [...times].sort((a, b) => a - b);
+  if (base.length > 3 || base.some((at, i) => i > 0 && at - base[i - 1] < 10 * MINUTE_MS)) {
+    throw new DomainError('invalid_reminders', '最多三个提醒时间，间隔至少十分钟');
+  }
+  const slots = base.map(triggerAt => ({ triggerAt, kind: time && triggerAt === anchor ? 'onTime' : 'base' }));
+  if (plan.follow !== 'none') {
+    if (!time || !times.has(anchor)) throw new DomainError('invalid_push_plan', '追提醒需要定时且含准点提醒');
+    for (const offset of plan.follow === 'follow10' ? [10] : [10, 30]) {
+      slots.push({ triggerAt: anchor + offset * MINUTE_MS, kind: 'follow' });
+    }
+  }
+  return slots.filter(slot => slot.triggerAt > now);
+}
