@@ -17,7 +17,9 @@ import {
   sendWebPush,
   validateVapidSubject,
 } from '../agenda/cloud/web-push.mjs';
-import { decodeBase64UrlStrict } from '../agenda/cloud/push-subscriptions.mjs';
+import {
+  createSubscriptionDecryptor, decodeBase64UrlStrict, encryptSubscription, importReceiverKey,
+} from '../agenda/cloud/push-subscriptions.mjs';
 
 const textEncoder = new TextEncoder();
 const textDecoder = new TextDecoder();
@@ -564,3 +566,76 @@ async function checkVerification(options) {
     generation: 'gen_1',
   });
 }
+
+test('Free 缓存：VAPID 同材料命中，换键、换联系地址与公钥不符不串用', async () => {
+  const a = await makeVapidJwkPair(), b = await makeVapidJwkPair();
+  const config = { subject: 'mailto:push@example.com', privateJwk: a.privateJwkJson };
+  const first = await importVapidConfig(config);
+  const hit = await importVapidConfig({ ...config, privateJwk: a.privateJwk, subject: 'mailto:new@example.com' });
+  assert.equal(hit.signingKey, first.signingKey);
+  assert.equal(hit.subject, 'mailto:new@example.com');
+  assert.equal(hit.signingKey.extractable, false);
+  await assert.rejects(importVapidConfig({ ...config, expectedPublicKey: b.publicKeyB64u }),
+    { code: 'vapid_key_mismatch' });
+  const endpoint = 'https://web.push.apple.com/v1/test';
+  const cache = new Map();
+  const jwt = await createVapidAuthorization(endpoint, first, { cache });
+  const changed = await createVapidAuthorization(endpoint, hit, { cache });
+  assert.equal(changed.cached, false);
+  assert.notEqual(jwt.jwt, changed.jwt);
+  const rotated = await importVapidConfig({ ...config, privateJwk: b.privateJwkJson });
+  assert.notEqual(rotated.signingKey, first.signingKey);
+  const next = await createVapidAuthorization(endpoint, rotated, { cache });
+  assert.equal(next.cached, false);
+  for (const entry of cache.values()) {
+    assert.ok(!Object.values(entry).some(value => value instanceof CryptoKey));
+  }
+  assert.equal((await createVapidAuthorization(endpoint, first, { cache })).cached, false);
+  assert.equal((await createVapidAuthorization(endpoint, rotated, { cache })).cached, true);
+  const [h, p, sig] = next.jwt.split('.');
+  for (const pair of [a, b]) {
+    assert.equal(await crypto.subtle.verify({ name: 'ECDSA', hash: 'SHA-256' }, pair.pair.publicKey,
+      decodeBase64UrlStrict(sig), textEncoder.encode(h + '.' + p)), pair === b);
+  }
+  assert.notEqual((await importVapidConfig(config)).signingKey, first.signingKey, '只保留最近一次导入');
+});
+
+test('Free 缓存：拍内并发共用一次 KEK，轮换隔离；同设备每次发送仍生成新临时公钥和盐', async t => {
+  const key = () => encodeBase64Url(crypto.getRandomValues(new Uint8Array(32)));
+  const kekA = key(), kekB = key();
+  const aad = { spaceId: 's', deviceId: 'd', generation: 'g', keyId: 'same-id' };
+  const a = await makeReceiverSub(), b = await makeReceiverSub();
+  const boxA = await encryptSubscription(kekA, aad, a.subscription);
+  const boxB = await encryptSubscription(kekB, aad, b.subscription);
+  const imports = t.mock.method(crypto.subtle, 'importKey');
+  const decryptA = await createSubscriptionDecryptor(kekA);
+  const [one, two] = await Promise.all([decryptA(aad, boxA), decryptA(aad, boxA)]);
+  const count = algorithm => imports.mock.calls.filter(c => c.arguments[2].name === algorithm).length;
+  assert.equal(count('AES-GCM'), 1, '共用一次解封 KEK');
+  const validated = count('ECDH');
+  assert.ok(validated === 1 || validated === 2, '并发验证可能同时未命中');
+  const bodies = await Promise.all([one, two].map(s => encryptWebPushPayload('ok', s.keys)));
+  assert.equal(count('AES-GCM'), 3, '额外两次分别导入消息密钥');
+  assert.equal(count('ECDH'), validated, '加密命中已验证公钥');
+  assert.notDeepEqual(bodies[0].slice(0, 16), bodies[1].slice(0, 16));
+  assert.notDeepEqual(bodies[0].slice(21, 86), bodies[1].slice(21, 86));
+  const decryptB = await createSubscriptionDecryptor(kekB);
+  await assert.rejects(decryptB(aad, boxA));
+  assert.deepEqual(await decryptB(aad, boxB), b.subscription);
+  await assert.rejects(decryptA(aad, boxB));
+  const bodyB = await encryptWebPushPayload('ok', b.subscription.keys);
+  assert.equal(textDecoder.decode(await decryptAes128Gcm(bodyB, b.uaKeyPair, b.auth)), 'ok');
+  await assert.rejects(decryptAes128Gcm(bodyB, a.uaKeyPair, a.auth));
+});
+
+test('Free 缓存：接收端按完整公钥区分，超出八项淘汰，坏点不复用', async () => {
+  const bytes = async () => decodeBase64UrlStrict((await makeReceiverSub()).subscription.keys.p256dh);
+  const first = await bytes();
+  const key = await importReceiverKey(first);
+  assert.equal(await importReceiverKey(first.slice()), key);
+  const invalid = new Uint8Array(65);
+  invalid[0] = 4;
+  await assert.rejects(importReceiverKey(invalid), { code: 'invalid_subscription' });
+  for (let i = 0; i < 8; i++) assert.notEqual(await importReceiverKey(await bytes()), key);
+  assert.notEqual(await importReceiverKey(first), key);
+});

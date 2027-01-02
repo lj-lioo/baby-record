@@ -10,7 +10,12 @@ export function asCloudAgendaD1(db) {
         bind: (...args) => ({
           first: () => stmt.get(...args) ?? null,
           all: () => ({ results: stmt.all(...args) }),
-          run: () => ({ meta: { changes: Number(stmt.run(...args).changes) } }),
+          run: () => {
+            // D1 batch 也逐条返回 SELECT 与 UPDATE ... RETURNING 的行，且只执行一次。
+            if (!stmt.columns().length) return { meta: { changes: Number(stmt.run(...args).changes) } };
+            const results = stmt.all(...args);
+            return { results, meta: { changes: /^\s*SELECT\b/i.test(sql) ? 0 : results.length } };
+          },
         }),
       };
     },
