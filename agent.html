@@ -1,0 +1,28 @@
+<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="referrer" content="no-referrer"><meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'unsafe-inline'; connect-src https://sync.jiayouzhaozhao.cn; base-uri 'none'; form-action 'none'">
+<title>家有朝朝 · 日程助手</title>
+<style>
+*{box-sizing:border-box}body{background:#f4f6f3;color:#253b35;margin:28px auto;padding:0 18px;max-width:590px;font:16px/1.6 system-ui}
+header,article,.row{display:flex;gap:10px;align-items:center;justify-content:space-between}
+h1{font-size:23px}h2{font-size:18px;margin-top:0}section,form{padding:20px;border-radius:20px;background:white;margin:18px 0}
+input,button,select{font:inherit;color:inherit;border-radius:12px;border:1px solid #d9e3db;padding:10px;background:white;max-width:100%;min-width:0}
+input,select{display:block;width:100%;margin:4px 0 14px}label{flex:1;min-width:0}button{cursor:pointer;flex-shrink:0}
+button.primary{background:#235d50;color:white;width:100%}button:disabled{opacity:.55}small,p{color:#587167}
+article{padding:14px 0;border-top:1px solid #eef2ef;overflow-wrap:anywhere}#status{color:#90520c;font-weight:600}
+</style></head><body>
+<header><h1>家有朝朝 · 日程助手</h1><button id="exit" hidden>断开</button></header>
+<p role="status" id="status"></p>
+<form id="auth"><h2>连接共享日程</h2><p>仅使用「设置 → AI 日程管理」生成的专用授权码。请勿输入家庭同步密钥。</p>
+<button type="button" id="pair">生成配对码</button>
+<p id="code" aria-live="polite"></p><label>或输入日程授权码<input type="password" id="key" autocomplete="off" required></label>
+<button class="primary">连接</button></form>
+<main hidden><section><header><h2>共享日程</h2><button id="refresh">刷新</button></header>
+<small>手机前台同步后更新。只显示授权范围内的普通日程。</small>
+<div id="items"></div></section>
+<form id="edit"><h2 id="heading">添加日程</h2>
+<label>事项<input id="title" maxlength="60" required></label>
+<div class="row"><label>日期<input type="date" id="date" required></label><label>时间（可空）<input type="time" id="time"></label></div>
+<div id="cycle" class="row"><label>重复<select id="repeat"><option value="">不重复</option><option value="daily">每天</option><option value="weekly">每周</option><option value="biweekly">每两周</option><option value="monthly">每月</option></select></label>
+<label>总次数<input type="number" id="count" value="1" min="1" max="52" required></label></div>
+<button class="primary" id="submit">提交请求</button><button type="reset" id="cancel" hidden>取消修改</button>
+</form></main><script type="module" src="js/agent-web.js"></script></body></html>
