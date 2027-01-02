@@ -3,7 +3,7 @@
 只记录可安全公开的工程上下文。使用方法：先读「当前状态」「踩坑」，只从日志找与本次修改相关的记录。
 
 ## 当前状态
-- 代码基线为 `v1.23.0`。静态 iPhone PWA，默认本机存储，可选 Cloudflare Worker/D1 密文同步。独立云端普通日程入口已开启，绑定后可选存入云端。日程 Worker 已开启锁屏提醒，页面开关待本次合并发布，每台设备须主动开通。部署从 `main` 通过 GitHub Actions 发 `site/` 到 GitHub Pages。架构参见 [README](../README.md)，最新代码和部署记录优先。
+- 本分支客户端为 `v1.24.0`，阶段 5 新入口默认关闭，未上线。静态 iPhone PWA，默认本机存储，可选 Cloudflare Worker/D1 密文同步。独立云端普通日程入口已开启，绑定后可选存入云端。原锁屏提醒页面入口已开启，每台设备须主动开通。部署从 `main` 通过 GitHub Actions 发 `site/` 到 GitHub Pages。架构参见 [README](../README.md)，最新代码和部署记录优先。
 - 记录以本地自然日归组，不重写旧事件时间；跨午夜睡眠按各日分摊。
 - 今日擦脸是独立的每日四次未定时计数，可撤销；维生素 K1 按日程展示，不是常驻卡。
 - 洗澡到期后保留至勾选，实际勾选日加三天再次出现；不是预排固定日历系列。
@@ -18,6 +18,20 @@
 - **已知缺陷**：阶段 0 的 15 项已知缺陷已全部迁入默认 `npm test`（all）的必过安全基线脚本，单独运行 `npm run test:defects` 当前报告 0 项剩余（退出 0）。后续若新增缺陷复现项，按 JSON 给出来源、当前缺陷、安全目标、复现命令和证据；修复后反转断言迁入必过回归并同步维护白名单。
 
 ## 变更日志（新在前）
+### 2027-01-01 · 阶段 5 PR-4（手机端提醒与通知回跳，默认关闭）
+- **三轮独立只读终审 PASS。** 前两轮阻断项已修复并补回归。堆叠在 PR #50 与 #49 上，须先获主人授权迁远端 D1 0004，再按 #49 → #50 → 本 PR 顺序合并，最后另行授权开启开关。
+- **二轮独立复审 BLOCK 后修复 P1。** SW 已确认页面收件，首轮保护弹层时直接返回，导致关层后丢失跳转。`site/js/app.js` 仅在本页内存保留最新一次待处理点击，监听弹层和闹钟的隐藏状态，两者均退出后清空等待并恢复。查询途中又开层时，`site/js/cloud-push.js` 在关层后重新核验原设备、原家庭、权限、投递和同步版本。旧请求迟到不覆盖新点击，失效或查询失败回首页提示。未改 SW 消息、验证通知或网址，关闭或重载页面不保留等待。
+- `test/cloud-push-ui.mjs` 覆盖编辑中与一次性授权弹层、叠加闹钟、连续点击只开一次、解绑、换家庭、撤权、改期和已完成。Node 24.24.0 本机合成验证（耗时／上限，秒），修前 8 例均复现（40.40／100），修后含原点击定位 9/9（23.93／100）。`CHECK_OLD_PUSH=1 node --test` 运行 cloud-push、cloud-agenda-e2e、cloud-agenda-client、legacy-push-isolation 四组 UI，55/55（75.33／200），含真实旧树升级与离线重开。逐个 `node --check` 通过（0.45／90），`npm run check:guard` 通过（2.52／90），`npm run test:defects` 剩余 0（0.39／90），`npm run verify` 45/45（214.39／600），`git diff --check` 通过（0.02／30）。本轮保留 1.24.0、72 项预缓存和默认关闭，未改后端，未部署或真机验证。
+- **首轮独立盲审 BLOCK 后修复三项 P1、两项 P2。** `site/js/app.js` 在通知查询返回时检查当前弹层和闹钟。有内容在前台就只提示，查询成功或失败都不关闭编辑器、一次性授权码或改路由。`site/js/views/home.js` 从详情完成时核对打开时的空间与版本并提交该快照，避免按编号重新取值误完成另一台改期后的新约。
+- `site/js/views/editor.js` 在打开云端编辑或勾选存入云端时记住提醒模式，保存前遇能力变化先重绘预览，提示核对，再次保存才提交。无法识别的旧提醒明确标出，原样编辑不改写，勾选重设可清空重选。`site/js/cloud-agenda-client.js`、`site/js/cloud-push.js` 共用有时限的同步等待，已有同步占用时等释放再拉取，不冲刷队列。稍后与停止核对原回执和最新缓存，保留每日上限提示，缓存已变时首页提示刷新并禁用旧选项。
+- Node 24.24.0 合成验证（耗时／上限，秒）。`test/cloud-push-ui.mjs`、`test/cloud-agenda-e2e-ui.mjs` 按“PR4 首轮盲审”筛选，修前 7 例全部复现（4.90／100），修后 7/7（5.78／100）。`CHECK_OLD_PUSH=1 node --test` 运行这两组、cloud-agenda-client 与 legacy-push-isolation UI、API、仓储、调度和时间共八组 168/168（59.34／200），含真实旧树升级与离线重开。逐个 `node --check` 通过（0.45／90），`npm run check:guard` 通过（2.76／90），`npm run test:defects` 剩余 0（0.50／90）。`npm run verify` 45/45（198.05／600），`git diff --check` 通过（0.02／30）。本轮保留 1.24.0、72 项预缓存及默认关闭，未改后端，未部署或真机验证。
+- 基于 PR #50 `bfb154b7`。新增客户端模块与通知点击协议，故 `site/config.js`、`site/js/views/settings.js`、`site/sw.js` 一起升至 1.24.0。SW 预缓存新增 `site/js/cloud-reminder-time.js`，保留 REVISION 空占位。原云端日程和推送开关不变，新增 `cloudPushSlotsEnabled: false`。未修改 agenda/ 或线上配置。
+- `site/js/cloud-agenda-client.js` 在页面开启时按当前设备读取 GET me，设置与稍后要求 pushSlots 和 pushSlotsSend 同时为 true，回跳另查 pushClickLookup。已有非停止计划即使关页面或关写仍能停止。专用在线请求不进增删改队列，按空间、设备、事项、版本和同一选择生成稳定请求号，逐条防双击。仅核实回执和同步结果后报成功。失败、离线或撞版提示仍可能收到，已发出的通知无法撤回。
+- `site/js/views/editor.js` 修复本机前晚与首次填时自动加一小时泄漏，云端新建未手改明确送准点或当天早八，尊重手改与清空。原先改期未接平移结果，现由原快照重算未手改的自定义时间。复用共享投影校验三个基础时刻、至少十分钟间隔、提前十五分钟、准点定时可选追加。旧日程需勾选重设才传新计划。
+- `site/js/views/home.js`、`care-schedule.js`、`cloud-agenda.js`、`help.js`、`site/css/app.css` 增加共享稍后、停止、取消、限额提示及操作日志中文名。原约和逾期待确认保留，另显北京时间。iPhone 点横幅进应用处理。`site/sw.js`、`site/js/cloud-push.js`、`site/js/app.js` 经同源消息传合法不透明标记，最多 20 次、每次等 400 毫秒。只开固定作用域，仅发标记查本机投递，同步不冲刷队列，核对家庭、版本和活跃状态后打开详情，否则回首页。验证通知及双端展示过滤沿用原规则。
+- `test/cloud-agenda-e2e-ui.mjs` 双浏览器与内存 Worker/SQLite 验证默认、显式重设、单次平移、A3 昨日 17:21、丢包重试、关停、撞版、完成取消、6 次与 12 轮上限。`test/cloud-push-ui.mjs` 模拟聚焦和冷开首条消息丢失、失效、断网、撤权与换家庭。Node 24.24.0 本机合成验证（耗时／上限，秒）：修改脚本逐个 `node --check` 通过（0.48／90），`npm run check:guard` 通过（2.66／90，72 项预缓存、静态环 0），`npm run test:defects` 剩余 0（0.46／90）。`CHECK_OLD_PUSH=1` 运行 cloud-push、legacy-push-isolation、cloud-agenda-client 三组 UI，26/26（54.78／180），含真实 v1.22.0 升级离线重开与 v1.23.0 原版 SW 兼容。`node --test` 运行 cloud-agenda-api、cloud-agenda-repo、cloud-push-time、cloud-push-scheduler 和 cloud-agenda-e2e-ui 五组 135/135（29.67／180）。`npm run verify` 45/45（189.82／600），`git diff --check` 通过（0.02／30）。
+- 未合并、迁远端或部署。待 Linux CI、两台 iPhone 锁屏与冷启动实测。Workers Builds 监听 main，启用前核对 PR-3 的发送下界与容量限制。
+
 ### 2027-01-01 · 阶段 5 PR-3（双路径调度、硬上限与设备动作，默认关闭）
 - **三轮独立只读终审 PASS。** 前两轮阻断项均已修复并补回归。堆叠在 PR #49 上，须主人授权先迁远端 D1 0004，再按 #49、PR-3 顺序合并。未合并、未迁远端、未部署。
 - **二轮独立复审 BLOCK 后修复 P1。** `agenda/cloud/repo.mjs` 的 convertedSnapshotPlan 在单一旧规则等价还原时同样写入 legacySingle。先前仅 stopped 分支保留来源，导致撤销转换、稍后再关写改期时，旧 m0 随客户端带来的 m0+h1+d1 扩成三槽，旧 morning8 原约从 15:00 改到 07:00 则被严格规则拒绝。现分别只投准点、早八点。`test/cloud-agenda-repo.test.mjs` 核对内部标记，`test/cloud-agenda-api.test.mjs` 增加两例，验证公开同步不带标记，重新开写并显式传 pushPlan 后仍可切回三槽。

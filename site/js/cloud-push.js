@@ -1,7 +1,7 @@
 // @ts-check
 // 推送仅管理本机。设备令牌仍只存于原鉴权键，挑战只随通知点击进入内存。
 import { getCloudAuth, CLOUD_KEY_PREFIX } from './cloud-agenda-store.js';
-import { hasPushCapability, requestCloudAgenda, getCloudClientStatus } from './cloud-agenda-client.js';
+import { refreshReminderCapabilities, reminderPageEnabled, syncReminderState, hasPushCapability, requestCloudAgenda, getCloudClientStatus } from './cloud-agenda-client.js';
 import { appBaseUrl, disableLegacySubscription, getSubscription, isIOS, isStandalone, pushSupported } from './push.js';
 import { isAdmin } from './roles.js';
 import { store } from './store.js';
@@ -288,4 +288,47 @@ export async function pushPanel(auth) {
   if (permission !== 'denied')
     actions.push({ label: '开启锁屏提醒', run: () => change(() => subscribe(auth, reg, key)) });
   return { ...panel, status: info.state === 'revoked' ? '已撤销' : info.state === 'expired' ? '需重新开启' : '未开启' };
+}
+
+/** 仅接受当前同源控制器。确认收消息后才查本机投递，不接收网址或事项编号。
+ * @param {(id?:string, revision?:number, spaceId?:string)=>void} show
+ * @param {(resume:()=>void)=>boolean} defer */
+export function listenForReminderClick(show, defer) {
+  let sequence = 0;
+  navigator.serviceWorker.addEventListener('message', e => {
+    if (!e.source || e.source !== navigator.serviceWorker.controller || e.origin !== location.origin ||
+        !['cloud-reminder-click', 'notification-focus'].includes(e.data?.type)) return;
+    e.ports[0]?.postMessage(true);
+    if (!reminderPageEnabled()) return;
+    const n = ++sequence;
+    const tag = e.data.type === 'cloud-reminder-click' ? e.data.tag : null;
+    const auth = getCloudAuth();
+    const current = () => {
+      const now = getCloudAuth();
+      return n === sequence && !store.loadError && isAdmin() && reminderPageEnabled() && !!auth &&
+        auth.role !== 'viewer' && now?.token === auth.token &&
+        now.deviceId === auth.deviceId && now.spaceId === auth.spaceId && now.role !== 'viewer';
+    };
+    async function locate() {
+      if (n !== sequence || defer(locate)) return;
+      try {
+        if (auth && current() && typeof tag === 'string' && /^ca-[\w-]{22}$/.test(tag) &&
+            await refreshReminderCapabilities(auth) && current()) {
+          const { ok, data } = await requestCloudAgenda('push/click-lookup', {
+            token: auth.token, body: { tag }, signal: AbortSignal.timeout(8000),
+          });
+          if (ok && data?.status === 'found' && typeof data.eventId === 'string' && /^[\w-]+$/.test(data.eventId) &&
+              Number.isSafeInteger(data.revision) && data.revision > 0 && current() &&
+              await syncReminderState(auth.token) && current()) {
+            // 等待查询时也可能刚打开表单。关层后从设备鉴权重新开始，不复用旧命中。
+            if (!defer(locate)) show(data.eventId, data.revision, auth.spaceId);
+            return;
+          }
+        }
+      } catch { /* 无法准确定位，一律回首页 */ }
+      const fallback = () => { if (n === sequence) show(); };
+      if (n === sequence && !defer(fallback)) fallback();
+    }
+    void locate();
+  });
 }

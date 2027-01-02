@@ -1,7 +1,7 @@
 // 添加 / 编辑事项面板（含多提醒设置）
 import { store, uid } from '../store.js';
 import { CATEGORIES } from '../categories.js';
-import { PRESETS, fireAtOf, reminderLabel, defaultReminders } from '../reminders.js';
+import { PRESETS, presetByKey, fireAtOf, reminderLabel, defaultReminders } from '../reminders.js';
 import { fmtDateTime, toLocalInput, addDays, cnDate, weekday } from '../dates.js';
 import { esc, openSheet, closeSheet, toast, confirmSheet, trySave } from '../ui.js';
 import { openICS } from '../ics.js';
@@ -12,6 +12,7 @@ import { maybeCascade } from './paidcat.js';
 import { requireEditEvents, requireAlarm } from '../roles.js';
 import { canEditRole } from '../role-policy.js';
 import {
+  reminderPlansEnabled,
   enqueueCloudOp,
   flushCloudOutbox,
   isCloudAgendaEnabled,
@@ -28,8 +29,11 @@ import {
   isValidDateStr,
   isValidTimeStr,
   rebaseRemindersOnUpdate,
+  projectPushSlots,
+  resolveReminder,
   validateTitle,
 } from '../cloud-agenda-rules.js';
+import { beijingTime } from '../cloud-reminder-time.js';
 import { getMergedEvent, isCloudEvent, cloudSyncBadge } from '../agenda-merged.js';
 
 const canWriteCloud = () => {
@@ -58,7 +62,7 @@ function cloudErrMsg(code) {
     not_found: '云端日程不存在或无权访问',
     quota_exceeded: '已达云端额度上限',
   };
-  return map[code] || (code ? `云端操作失败（${code}）` : '云端操作失败，请稍后重试');
+  return map[code] || '云端未保存，请核对提醒时间和权限后再试';
 }
 
 const QUICK = {
@@ -85,6 +89,23 @@ export function openEditor({ id = null, date = null } = {}) {
   };
   let touchedReminders = !!existing;
   let saveToCloud = false;
+  const inCloud = () => cloudExisting || saveToCloud;
+  const originalAbs = new Map(ev.reminders.filter(r => r.kind === 'abs').map(r => [r, { ...r }]));
+  let resetPlan = false;
+  let follow = 'none';
+  // 编辑中后台同步可能改变能力。预览和提交必须使用同一份选择。
+  let plansAvailable = cloudExisting && reminderPlansEnabled();
+  const configurePlan = () => inCloud() && plansAvailable && (!existing || resetPlan);
+  const updateDefaults = () => {
+    if (!inCloud()) {
+      follow = 'none';
+      ev.reminders = ev.reminders.filter(r => r.preset !== 'm15');
+    }
+    if (!touchedReminders) {
+      ev.reminders = inCloud() ? cloudDefaultReminders(ev.time) : defaultReminders(false);
+      if (!inCloud() && ev.time) ev.reminders.push({ id: uid(), kind: 'preset', preset: 'h1' });
+    }
+  };
 
   const win = !cloudExisting && existing ? windowOf(ev, store.state.settings.babyBirthday) : null;
   const syncBadge = cloudExisting ? cloudSyncBadge(existing) : '';
@@ -121,9 +142,12 @@ export function openEditor({ id = null, date = null } = {}) {
     </div>
     <div class="field">
       <div class="flabel">⏰ 提醒时间（可多选）</div>
+      <div id="f-plan"></div>
       <div class="chips" id="f-presets"></div>
       <div id="f-customs"></div>
       <button type="button" class="link-btn" id="f-addcustom"${cloudExisting && !cloudServerActive ? ' hidden' : ''}>＋ 添加自定义提醒时间</button>
+      <div id="f-unknown"></div>
+      <div id="f-follow-wrap"></div>
       <div class="preview" id="f-preview"></div>
     </div>
     ${existing ? `<div class="field"><div class="btn-row">
@@ -183,10 +207,53 @@ export function openEditor({ id = null, date = null } = {}) {
     const renderReminders = () => {
       readForm();
       const hasTime = !!ev.time;
-      q('#f-presets').innerHTML = PRESETS.map((p) => {
+      if (cloudExisting && isValidDateStr(ev.date) && ev.date !== existing.date) {
+        for (const [r, original] of originalAbs) {
+          r.at = rebaseRemindersOnUpdate({
+            beforeDate: existing.date, beforeTime: existing.time, beforeReminders: [original],
+            newDate: ev.date, newTime: ev.time,
+          })[0].at;
+        }
+      } else if (cloudExisting) {
+        for (const [r, original] of originalAbs) r.at = original.at;
+      }
+      const offer = inCloud() && cloudServerActive && plansAvailable;
+      q('#f-plan').innerHTML = offer && existing ? `
+        <label><input type="checkbox" id="f-reset-plan" ${resetPlan ? 'checked' : ''}> 重新设置锁屏提醒</label>
+        <p class="small muted">勾选后按下方时间重新提醒，可能响多次，会替换之前的稍后或停止设置。不勾选时沿用原设置，改期会取消稍后和追加提醒。</p>` : '';
+      if (!offer && resetPlan) {
+        q('#f-plan').innerHTML = '<label><input type="checkbox" id="f-reset-plan" checked> 重新设置暂不可用，取消勾选可恢复原提醒</label>';
+      }
+      if (q('#f-reset-plan')) q('#f-reset-plan').onchange = e => {
+        resetPlan = e.target.checked;
+        follow = 'none';
+        if (!resetPlan) {
+          ev.reminders = JSON.parse(snapshot).reminders;
+          originalAbs.clear();
+          for (const r of ev.reminders) if (r.kind === 'abs') originalAbs.set(r, { ...r });
+        }
+        renderReminders();
+      };
+      const locked = cloudExisting && (offer || existing.pushPlan) && !resetPlan;
+      const unsupported = inCloud() && ev.reminders.some(r =>
+        (r.kind !== 'abs' && (r.kind !== 'preset' || !Object.hasOwn(presetByKey, r.preset))) ||
+        (r.preset === 'm15' && !plansAvailable && (!existing || resetPlan)));
+      q('#f-unknown').innerHTML = unsupported || (configurePlan() && existing) ? `
+        ${unsupported ? '<p class="small">有旧提醒无法识别，保留原设置或清空后重新选择。</p>' : ''}
+        ${locked ? '' : '<button type="button" class="link-btn" id="f-clear-reminders">清空重选</button>'}` : '';
+      if (q('#f-clear-reminders')) q('#f-clear-reminders').onclick = () => {
+        touchedReminders = true;
+        ev.reminders = [];
+        follow = 'none';
+        renderReminders();
+      };
+      q('#f-addcustom').disabled = locked;
+      const presets = [...PRESETS];
+      if (configurePlan()) presets.splice(-1, 0, presetByKey.m15);
+      q('#f-presets').innerHTML = presets.map((p) => {
         const on = ev.reminders.some((r) => r.kind === 'preset' && r.preset === p.key);
-        const dis = p.needsTime && !hasTime;
-        return `<button type="button" data-p="${p.key}" class="${on && !dis ? 'on' : ''}" ${dis ? 'disabled title="需要先填写时间"' : ''}>${p.label}</button>`;
+        const dis = locked || (p.needsTime && !hasTime && (!inCloud() || !on));
+        return `<button type="button" data-p="${p.key}" class="${on && (inCloud() || !dis) ? 'on' : ''}" ${dis ? 'disabled' : ''}>${p.label}</button>`;
       }).join('');
       q('#f-presets').querySelectorAll('button').forEach((b) => {
         b.onclick = () => {
@@ -204,14 +271,40 @@ export function openEditor({ id = null, date = null } = {}) {
           <button type="button" class="x-btn" aria-label="删除">✕</button>
         </div>`).join('');
       q('#f-customs').querySelectorAll('.custom-row').forEach((row, idx) => {
-        const r = ev.reminders.find((x) => x.kind === 'abs' && String(x.id ?? '') === row.dataset.id) || customs[idx];
+        const r = customs[idx];
+        if (locked) row.querySelectorAll('input,button').forEach(el => { el.disabled = true; });
         if (!r) return;
-        row.querySelector('input').onchange = (e) => { r.at = e.target.value; touchedReminders = true; renderPreview(); };
-        row.querySelector('.x-btn').onclick = () => { ev.reminders = ev.reminders.filter((x) => x !== r); renderReminders(); };
+        row.querySelector('input').onchange = (e) => { originalAbs.delete(r); r.at = e.target.value; touchedReminders = true; renderPreview(); };
+        row.querySelector('.x-btn').onclick = () => { touchedReminders = true; ev.reminders = ev.reminders.filter((x) => x !== r); renderReminders(); };
       });
       renderPreview();
     };
     const renderPreview = () => {
+      const wrap = q('#f-follow-wrap');
+      wrap.innerHTML = '';
+      if (inCloud()) {
+        if (!isValidDateStr(ev.date)) { q('#f-preview').textContent = '请选择有效日期'; return; }
+        const timed = ev.time && ev.reminders.some(r => resolveReminder(ev.date, ev.time, r)?.fireAt ===
+          resolveReminder(ev.date, ev.time, { kind: 'preset', preset: 'm0' })?.fireAt);
+        if (!configurePlan() || !timed) follow = 'none';
+        else {
+          wrap.innerHTML = `<label for="f-follow">未处理再提醒</label>
+            <select class="input" id="f-follow"><option value="none">关闭</option>
+            <option value="follow10">10 分钟后再提醒一次</option>
+            <option value="follow10_30">10、30 分钟后各一次</option></select>`;
+          q('#f-follow').value = follow;
+          q('#f-follow').onchange = e => { follow = e.target.value; renderPreview(); };
+        }
+        const preview = q('#f-preview');
+        try {
+          const slots = configurePlan()
+            ? projectPushSlots(ev, { mode: 'slots', follow }, -1)
+            : ev.reminders.map(r => ({ triggerAt: resolveReminder(ev.date, ev.time, r)?.fireAt })).filter(x => x.triggerAt);
+          preview.innerHTML = (configurePlan() ? '北京时间 · 最多 3 个，至少相隔 10 分钟' : (existing ? '原提醒时间（北京时间）' : '北京时间 · 锁屏最多提醒一次')) +
+            (slots.length ? slots.map(({ triggerAt, kind }) => `<div>${beijingTime(triggerAt)}${kind === 'follow' ? ' · 未处理再提醒' : ''}${triggerAt <= Date.now() ? '（已过）' : ''}</div>`).join('') : '<div>未设置提醒</div>');
+        } catch (err) { preview.textContent = err.message; }
+        return;
+      }
       const list = ev.reminders.map((r) => ({ r, at: fireAtOf(ev, r) })).filter((x) => x.at != null).sort((a, b) => a.at - b.at);
       q('#f-preview').innerHTML = list.length
         ? list.map((x) => `<div class="${x.at < Date.now() ? 'past' : ''}">🔔 ${esc(fmtDateTime(x.at))} · ${esc(reminderLabel(x.r))}${x.at < Date.now() ? '（已过）' : ''}</div>`).join('')
@@ -223,23 +316,29 @@ export function openEditor({ id = null, date = null } = {}) {
     const cloudSaveEl = q('#f-cloud-save');
     if (cloudSaveEl) cloudSaveEl.onchange = (e) => {
       saveToCloud = !!e.target.checked;
+      plansAvailable = saveToCloud && reminderPlansEnabled();
+      updateDefaults();
+      renderReminders();
       clearInlineError();
     };
     if (!cloudExisting) {
-      s.querySelectorAll('#f-cat button').forEach((b) => { b.onclick = () => { ev.category = b.dataset.cat; renderCat(); }; });
+      s.querySelectorAll('#f-cat button').forEach((b) => { b.onclick = () => { ev.category = b.dataset.cat; renderCat(); updateDefaults(); renderReminders(); }; });
     }
     q('#f-time').onchange = () => {
       const hadTime = !!ev.time;
       readForm();
       // 新建事项首次填写时间时，自动加上“提前1小时”
-      if (!touchedReminders && !hadTime && ev.time && !ev.reminders.some((r) => r.preset === 'h1')) ev.reminders.push({ id: uid(), kind: 'preset', preset: 'h1' });
+      if (inCloud()) updateDefaults();
+      else if (!touchedReminders && !hadTime && ev.time && !ev.reminders.some((r) => r.preset === 'h1')) ev.reminders.push({ id: uid(), kind: 'preset', preset: 'h1' });
       renderReminders();
     };
     q('#f-date').onchange = renderReminders;
     q('#f-addcustom').onclick = () => {
       readForm();
       const base = new Date(); base.setMinutes(0, 0, 0); base.setHours(base.getHours() + 1);
-      ev.reminders.push({ id: uid(), kind: 'abs', at: toLocalInput(base.getTime()) });
+      const at = inCloud() ? beijingTime(Math.floor(Date.now() / 3600000) * 3600000 + 3600000).replace(' ', 'T')
+        : toLocalInput(base.getTime());
+      ev.reminders.push({ id: uid(), kind: 'abs', at });
       touchedReminders = true;
       renderReminders();
     };
@@ -260,8 +359,26 @@ export function openEditor({ id = null, date = null } = {}) {
       const auth = getCloudAuth();
       if (!auth?.spaceId) { showInlineError('未绑定云端日程设备'); return; }
 
-      let reminders = ev.reminders.filter((r) => fireAtOf(ev, r) != null);
+      const available = reminderPlansEnabled();
+      if (plansAvailable !== available) {
+        plansAvailable = available;
+        const lostFollow = !available && follow !== 'none';
+        renderReminders();
+        showInlineError('锁屏提醒方式刚有变化。' + (lostFollow ? '暂时不能追加提醒。' : '') +
+          '请重新核对提醒时间和次数，再点保存。');
+        return;
+      }
+      const reminders = !existing && !touchedReminders ? cloudDefaultReminders(ev.time) : ev.reminders;
+      const plan = configurePlan() ? { mode: 'slots', follow } : null;
+      if (!plan && (follow !== 'none' || resetPlan || (!existing && reminders.some(r => r.preset === 'm15')))) {
+        showInlineError('提醒设置暂不可用，请联网刷新后重试'); return;
+      }
+      if (plan) {
+        try { projectPushSlots({ ...ev, reminders }, plan, Date.now()); }
+        catch (err) { showInlineError(err.message); return; }
+      }
       if (cloudExisting) {
+        if (existing._spaceId !== auth.spaceId) { showInlineError('家庭已切换，请重新打开日程'); return; }
         const outboxItems = getCloudOutbox(auth.spaceId).items;
         if (outboxItems.some((i) => i.eventId === existing.id && i.status === 'sync_conflict')) {
           showInlineError('该日程存在同步冲突，请先点击「放弃本次修改，刷新核对」或前往云端管理面板处理');
@@ -271,20 +388,9 @@ export function openEditor({ id = null, date = null } = {}) {
           showInlineError('该日程有待同步修改，请先同步完成或在云端管理面板处理后再改');
           return;
         }
-        try {
-          rebaseRemindersOnUpdate({
-            beforeDate: existing.date,
-            beforeTime: existing.time || '',
-            beforeReminders: reminders,
-            newDate: ev.date,
-            newTime: ev.time,
-          });
-        } catch (err) {
-          showInlineError(err.message || '提醒设置与时间不兼容');
-          return;
+        if (existing.time && !ev.time && reminders.some(r => r.kind === 'preset' && !['eve20', 'morning8'].includes(r.preset))) {
+          showInlineError('请保留具体时间，或先取消定时提醒'); return;
         }
-      } else if (!touchedReminders && !reminders.length) {
-        reminders = cloudDefaultReminders(ev.time);
       }
 
       const btn = q('#f-save');
@@ -301,6 +407,7 @@ export function openEditor({ id = null, date = null } = {}) {
             time: ev.time,
             note: ev.note,
             reminders,
+            ...(plan && { pushPlan: plan }),
             status: 'active',
           },
         } : {
@@ -311,6 +418,7 @@ export function openEditor({ id = null, date = null } = {}) {
             time: ev.time,
             note: ev.note,
             reminders,
+            ...(plan && { pushPlan: plan }),
           },
         });
       } catch (err) {

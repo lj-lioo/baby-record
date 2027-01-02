@@ -4,7 +4,7 @@ import { store } from '../store.js';
 import { CATEGORIES } from '../categories.js';
 import { todayStr, toLocalInput, addDays, ymd, parseYmd, cnDate, weekday, countdown, pad } from '../dates.js';
 import { fireAtOf, reminderLabel } from '../reminders.js';
-import { esc, toast, trySave, openSheet, closeSheet, lineIcon } from '../ui.js';
+import { confirmSheet, esc, toast, trySave, openSheet, closeSheet, lineIcon } from '../ui.js';
 import { openEditor } from './editor.js';
 import { canEditEvents, requireEditEvents, requireAlarm } from '../roles.js';
 import { openAlarmSheet, alarmState } from './actions.js';
@@ -20,7 +20,8 @@ import { bindCareVoice } from './care-voice.js';
 import { eventDoseKey } from '../care.js';
 import { ordinarySchedule, inScheduleWindow } from './care-schedule.js';
 import { mergedDisplayEvents, getMergedEvent, isCloudEvent, cloudSyncBadge } from '../agenda-merged.js';
-import { enqueueCloudOp, flushCloudOutbox, isCloudAgendaEnabled, syncCloudAgenda } from '../cloud-agenda-client.js';
+import { beijingTime, reminderNote, snoozeTime } from '../cloud-reminder-time.js';
+import { changeCloudReminder, reminderPlansEnabled, enqueueCloudOp, flushCloudOutbox, isCloudAgendaEnabled, syncCloudAgenda } from '../cloud-agenda-client.js';
 import { getCloudAuth, getCloudCache, getCloudOutbox, removeOutboxItem } from '../cloud-agenda-store.js';
 
 const canWriteCloud = () => {
@@ -33,10 +34,62 @@ const isCloudServerActive = (ev) => {
   const auth = getCloudAuth();
   if (!auth?.spaceId) return false;
   const raw = getCloudCache(auth.spaceId).events[ev.id];
-  return raw ? raw.status === 'active' : !ev.done;
+  return raw?.status === 'active' && raw.revision === ev.revision;
 };
 
-async function markCloudEventDone(event) {
+function writableEvent(e) {
+  return isCloudEvent(e) && canWriteCloud() && !e._preview && !e._syncState && !e.done &&
+    e._spaceId === getCloudAuth()?.spaceId && isCloudServerActive(e);
+}
+
+function reminderButtons(e) {
+  if (!writableEvent(e)) return '';
+  const enabled = reminderPlansEnabled();
+  const stop = e.pushPlan?.mode !== 'stopped' && (enabled || e.pushPlan);
+  return (enabled ? '<button class="mini-btn" data-reminder="snooze">稍后</button>' : '') +
+    (stop ? '<button class="mini-btn" data-reminder="stop">停止本条剩余提醒</button>' : '');
+}
+
+const unconfirmed = '云端尚未确认，仍可能收到提醒';
+function openReminderAction(e, action) {
+  if (!writableEvent(e)) return toast(unconfirmed);
+  const stop = action === 'stop';
+  const choices = [['10m', '10 分钟'], ['30m', '30 分钟'], ['60m', '1 小时'], ['tomorrow8', '明早 8 点']];
+  openSheet(`<h3>${stop ? '停止本条剩余提醒' : '稍后提醒'} · ${esc(e.title)}</h3>
+    <p>${stop ? '爸爸和妈妈都会停止收到这条提醒，待办仍保留。已经发出的提醒可能仍会收到。'
+      : '爸爸和妈妈都会生效，只再响一次，原约时间不变。将替换这条日程剩下的全部提醒。以下是预计的北京时间。'}</p>
+    ${stop ? '<button class="btn danger block" data-choice="">停止本条剩余提醒</button>'
+      : choices.map(([key, label]) => `<button class="btn secondary block" data-choice="${key}">${label} · ${beijingTime(snoozeTime(key))}</button>`).join('')}
+    <p role="alert"></p><button class="btn ghost block" data-close>关闭</button>`, sheet => {
+    sheet.querySelector('[data-close]').onclick = closeSheet;
+    const buttons = sheet.querySelectorAll('[data-choice]');
+    const feedback = sheet.querySelector('[role=alert]');
+    for (const btn of buttons) btn.onclick = async () => {
+      if (btn.disabled) return;
+      if (!canWriteCloud()) { feedback.textContent = unconfirmed; return; }
+      buttons.forEach(b => { b.disabled = true; });
+      feedback.textContent = '正在向云端确认…';
+      const result = await changeCloudReminder(e, action, btn.dataset.choice || undefined);
+      if (!result?.applied) {
+        const reason = result?.code === 'event_reminder_limit' ? '这条日程的 6 次提醒已用完，待办仍保留。'
+          : result?.code === 'event_not_active' ? '日程已完成或取消，不能再提醒。'
+          : result?.stale ? '这条日程刚有更新，请刷新后再核对。'
+          : result?.conflict ? '日程有变化，请刷新后核对。' : '请联网后点原选项重试。';
+        const limit = result?.warning === 'device_daily_limit' ? '这台手机今天已达到 12 轮提醒上限，待办仍保留。' : '';
+        feedback.textContent = limit + reason + unconfirmed;
+        if (!result?.conflict && !result?.stale) btn.disabled = false;
+        if (!feedback.isConnected) toast(feedback.textContent, 5000);
+        return;
+      }
+      if (feedback.isConnected) closeSheet();
+      toast(result.warning === 'device_daily_limit'
+        ? '已设置。这台手机今天已达到 12 轮提醒上限，待办仍保留，另一台仍可能收到。'
+        : stop ? '已停止本条剩余提醒' : beijingTime(result.at) + '（北京时间）再提醒一次', 5000);
+    };
+  });
+}
+
+async function markCloudEventDone(event, status = 'done') {
   const auth = getCloudAuth();
   if (!auth?.spaceId) { toast('未绑定云端日程设备'); return; }
   const outboxItems = getCloudOutbox(auth.spaceId).items;
@@ -60,7 +113,7 @@ async function markCloudEventDone(event) {
         time: event.time || '',
         note: event.note || '',
         reminders: Array.isArray(event.reminders) ? event.reminders : [],
-        status: 'done',
+        status,
       },
     });
   } catch (err) {
@@ -75,7 +128,7 @@ async function markCloudEventDone(event) {
   const afterItem = getCloudOutbox(auth.spaceId).items.find((i) => i.requestId === reqId);
   if (!afterItem) {
     await syncCloudAgenda({ force: true, flush: false }).catch(() => {});
-    toast('已完成云端日程');
+    toast(status === 'done' ? '已完成云端日程' : '已取消云端日程');
     return;
   }
   if (afterItem.status === 'sync_conflict') {
@@ -84,14 +137,14 @@ async function markCloudEventDone(event) {
   }
   if (afterItem.status === 'sync_failed' && afterItem.terminal) {
     try { removeOutboxItem(auth.spaceId, reqId); } catch { /* ignore */ }
-    toast(`操作被拒绝（${afterItem.errorCode || 'error'}）`, 4000);
+    toast('操作未成功，请刷新核对。' + unconfirmed, 4000);
     return;
   }
   if (flushRes.unauthorized) {
     toast('设备凭据已被撤销，同步已暂停', 4000);
     return;
   }
-  toast('当前离线，已完成操作已加入待同步队列（⏳ 待同步）', 3500);
+  toast('当前离线，操作待同步。' + unconfirmed, 4500);
 }
 
 function cloudBadges(e) {
@@ -225,12 +278,14 @@ function renderReminderCard(el) {
       const past = e.date < today;
       const late = past && ordinarySchedule(e);
       const cloud = isCloudEvent(e);
-      const canDone = cloud ? (canWriteCloud() && !e._preview && !e.done && isCloudServerActive(e)) : canEditEvents();
+      const canDone = cloud ? writableEvent(e) : canEditEvents();
       return `<li class="ritem lvl-${cd.level}" data-id="${esc(e.id)}"${cloud ? ' data-source="cloud"' : ''}>
         <div class="ricon" style="background:var(--${e.category}-soft)">${c.icon}</div>
         <div class="rbody"><div class="rtitle">${esc(e.title)}${cloudBadges(e)}</div>
-          <div class="rmeta">${late ? '原约' : ''}${cnDate(e.date, yr(e.date))} ${weekday(e.date)}${e.time ? ' ' + esc(e.time) : ''} · ${c.label}${ui.showAll && !cloud ? nextRemText(e) + (!past ? alarmMini(e) : '') : ''}</div></div>
-        ${canDone && (past || cd.level === 'today') ? `<button class="mini-btn" data-done="${esc(e.id)}">${past ? '已完成?' : '完成'}</button>` : ''}
+          <div class="rmeta">${late ? '原约' : ''}${cnDate(e.date, yr(e.date))} ${weekday(e.date)}${e.time ? ' ' + esc(e.time) : ''} · ${c.label}${ui.showAll && !cloud ? nextRemText(e) + (!past ? alarmMini(e) : '') : ''}</div>
+          <div class="rmeta">${esc(reminderNote(e))}</div>
+          <div class="reminder-actions">${reminderButtons(e)}</div></div>
+        ${canDone && (past || cd.level === 'today' || (cloud && reminderPlansEnabled())) ? `<button class="mini-btn" data-done="${esc(e.id)}">${past ? '已完成?' : '完成'}</button>` : ''}
         <span class="pill lvl-${cd.level}">${late ? '逾期待确认' : cd.text}</span>
       </li>`;
     }).join('')}</ul>` : '<div class="empty">近期暂无提醒</div>'}`;
@@ -252,6 +307,8 @@ function renderReminderCard(el) {
   el.querySelectorAll('.ritem').forEach((li) => {
     li.onclick = (ev) => {
       if (ev.target.closest('[data-done]')) return;
+      const action = ev.target.closest('[data-reminder]');
+      if (action) return openReminderAction(getMergedEvent(li.dataset.id), action.dataset.reminder);
       const e = getMergedEvent(li.dataset.id);
       if (e) openEventDetail(e);
     };
@@ -290,20 +347,37 @@ export function openEventDetail(e) {
     ${cloud && e.done ? `<div class="evd-small">已完成（如需撤回，请管理员在「云端普通日程 → 操作日志」中撤销）。</div>` : ''}
     ${bath && !e.done ? '<div class="evd-small">到期后一直保留，勾选后的第三天再次提醒。</div>' : ''}
     ${latestBath && bath.active ? `<div class="evd-small">下次洗澡 · ${cnDate(bath.active.date)}</div>` : ''}
+    <div class="evd-small">${esc(reminderNote(e))}</div>
+    <div class="reminder-actions">${reminderButtons(e)}
+      ${writableEvent(e) && reminderPlansEnabled() ? '<button class="mini-btn" id="evdCancel">取消日程</button>' : ''}
+    </div>
     <div class="btn-row" style="margin-top:14px">
       ${cloud || e.done || !canEditEvents() ? '' : '<button class="btn secondary" id="evdAlarm">⏰ 设为闹钟提醒</button>'}
       ${cloud ? '<button class="btn secondary" id="evdIcs">📅 苹果日历</button>' : ''}
       ${cloud && canWriteCloud() && !e._preview ? '<button class="btn secondary" id="evdEdit">编辑</button>' : ''}
-      ${(cloud ? (canWriteCloud() && !e._preview && !e.done && isCloudServerActive(e)) : (!e.done && canEditEvents() && (!bath || e.date <= todayStr()))) ? '<button class="btn" id="evdDone">✅ 已完成</button>' : ''}
+      ${(cloud ? writableEvent(e) : (!e.done && canEditEvents() && (!bath || e.date <= todayStr()))) ? '<button class="btn" id="evdDone">✅ 已完成</button>' : ''}
       ${!cloud && latestBath && canEditEvents() ? '<button class="btn secondary" id="evdUndoBath">撤销本次洗澡</button>' : ''}
       <button class="btn ghost" id="evdClose">关闭</button>
     </div></div>`, (sh) => {
     sh.querySelector('#evdClose').onclick = closeSheet;
+    sh.querySelectorAll('[data-reminder]').forEach(b => { b.onclick = () => openReminderAction(e, b.dataset.reminder); });
+    sh.querySelector('#evdCancel')?.addEventListener('click', async () => {
+      if (await confirmSheet('取消这条日程并停止两人的剩余提醒？', '取消日程', true) && writableEvent(e)) {
+        await markCloudEventDone(e, 'cancelled');
+      }
+    });
     const d = sh.querySelector('#evdDone'), a = sh.querySelector('#evdAlarm');
     sh.querySelector('#evdIcs')?.addEventListener('click', () => openICS(e));
     sh.querySelector('#evdEdit')?.addEventListener('click', () => { closeSheet(); openEditor({ id: e.id }); });
     sh.querySelector('#evdUndoBath')?.addEventListener('click', () => { if (!requireEditEvents()) return; closeSheet(); updateBath(e.id, false); });
-    if (d) d.onclick = () => { if (!requireEditEvents()) return; closeSheet(); completeEvent(e.id); };
+    if (d) d.onclick = () => {
+      if (!requireEditEvents()) return;
+      closeSheet();
+      if (!cloud) return completeEvent(e.id);
+      // 详情可能在后台同步前就已打开。只提交用户刚才看到的原约。
+      if (!writableEvent(e)) return toast('这条日程刚有更新，请刷新后再核对', 4000);
+      void markCloudEventDone(e);
+    };
     if (a) a.onclick = () => { if (!requireAlarm()) return; closeSheet(); openAlarmSheet(store.getEvent(e.id)); };
   });
 }
@@ -476,15 +550,15 @@ function itemCard(e, today, bday) {
   return `<div class="item ${c.cls} ${e.done ? 'is-done' : ''} ${overdue ? 'is-overdue' : ''} ${ui.focus === e.id ? 'is-focus' : ''}" data-id="${esc(e.id)}"${cloud ? ' data-source="cloud"' : ''}>
     <div class="irow"><span style="font-size:20px">${c.icon}</span><span class="ititle">${esc(e.title)}</span>${cloudBadges(e)}
       ${e.done ? '<span class="tag done">已完成</span>' : overdue ? '<span class="tag overdue">已过期未完成</span>' : `<span class="tag ${c.cls}">${c.label}</span>`}</div>
-    <div class="iplan">${plan}</div>
+    <div class="iplan">${plan} ${esc(reminderNote(e))}</div>
     ${w ? `<button type="button" class="iwin st-${st.key}" data-act="focus">🪟 ${noun}窗口${w.ref ? '（参考）' : ''}：${esc(winText(w))} · <b>${esc(st.text)}</b></button>` : ''}
     ${e.category === 'paidvax' && priceBriefOfSid(e.scheduleId) ? `<div class="iprice">💰 襄阳参考价 ${esc(priceBriefOfSid(e.scheduleId))}（以当地门诊为准）</div>` : ''}
     ${out === 'early' ? `<div class="iwarn">⚠️ 计划日早于最早${noun}日，请改计划日</div>` : out === 'late' ? `<div class="iwarn">⚠️ 计划日晚于最迟日期（逾期补种）</div>` : ''}
     ${w && ui.focus === e.id && w.note ? `<div class="inote">ℹ️ ${esc(w.note)}</div>` : ''}
     <div class="iactions">
-      ${cloud ? (canWriteCloud() && !e._preview && !e.done && isCloudServerActive(e) ? '<button class="chip-btn done-btn" data-act="done">完成</button>' : '')
+      ${cloud ? (writableEvent(e) ? '<button class="chip-btn done-btn" data-act="done">完成</button>' : '')
         : (canEditEvents() && canToggle ? (e.done ? '<button class="chip-btn" data-act="undone">取消完成</button>' : '<button class="chip-btn done-btn" data-act="done">完成</button>') : '')}
-      ${(cloud ? (canWriteCloud() && !e._preview && !e.done && isCloudServerActive(e)) : (canEditEvents() && !e.done)) ? '<button class="chip-btn" data-act="plan">改期</button>' : ''}
+      ${(cloud ? writableEvent(e) : (canEditEvents() && !e.done)) ? '<button class="chip-btn" data-act="plan">改期</button>' : ''}
       <button type="button" class="chip-btn item-more" data-act="details" aria-label="更多操作" aria-expanded="${dOpen}">···</button>
     </div>
     <div class="idetails" ${dOpen ? '' : 'hidden'}>

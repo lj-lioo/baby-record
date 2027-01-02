@@ -667,3 +667,7 @@ body { font-variant-numeric: tabular-nums; }
 #ca-push p { line-height: 1.55; margin: 8px 0; }
 #ca-push .btn { margin-top: 8px; min-height: 44px; white-space: normal; }
 #ca-push [role=switch][aria-checked=false] { background: var(--line); color: inherit; }
+
+.reminder-actions:not(:empty) { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+.reminder-actions .mini-btn { min-height: 38px; white-space: normal; }
+#sheet [data-choice] { margin-bottom: 8px; }

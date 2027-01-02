@@ -2,7 +2,8 @@ import { initAgents } from './agent-owner.js';
 // 入口：路由、渲染、提醒检查、Service Worker
 import { store } from './store.js';
 import { $$, closeSheet, toast } from './ui.js';
-import { renderHome, selectDate } from './views/home.js';
+import { getMergedEvent, isCloudEvent } from './agenda-merged.js';
+import { renderHome, openEventDetail, selectDate } from './views/home.js';
 import { renderSettings } from './views/settings.js';
 import { openHelpSheet } from './views/help.js';
 import { renderAlbum, updateAlbum } from './views/album.js';
@@ -12,7 +13,7 @@ import { showAlarm, closeAlarm, checkDueAlarms, alarmShowing } from './views/ala
 import { unlockAudio } from './sound.js';
 import { initSync, syncAvailable, takePendingPairKey } from './sync.js';
 import { isCloudAgendaEnabled, syncCloudAgenda } from './cloud-agenda-client.js';
-import { listenForPushConfirmation } from './cloud-push.js';
+import { listenForPushConfirmation, listenForReminderClick } from './cloud-push.js';
 import { openPairSheet } from './views/settings.js';
 import { applyInviteFromParams, hasRole, openRolePicker, roleLabel } from './roles.js';
 
@@ -131,7 +132,33 @@ setInterval(() => { if (new Date().getDate() !== lastDay) { lastDay = new Date()
 
 if ('serviceWorker' in navigator) {
   listenForPushConfirmation(toast);
-  // 通知点击由 SW 负责聚焦，不接受旧版 open-url 或 alarm 指令。
+  // SW 已收到确认。只在本页保留最新一次点击，换弹层或闹钟未退出时继续等。
+  const overlays = [document.getElementById('sheet'), document.getElementById('alarm')];
+  const blocked = () => overlays.some(el => !el.hidden);
+  let pendingClick;
+  const observer = new MutationObserver(() => {
+    if (!pendingClick || blocked()) return;
+    observer.disconnect();
+    const resume = pendingClick;
+    pendingClick = null;
+    resume();
+  });
+  function deferClick(resume) {
+    if (!blocked()) return false;
+    pendingClick = resume;
+    for (const el of overlays) observer.observe(el, { attributeFilter: ['hidden'] });
+    toast('请先处理当前页面，关闭后会继续查看提醒。', 4500);
+    return true;
+  }
+  listenForReminderClick((id, revision, spaceId) => {
+    history.replaceState(null, '', '#/home');
+    render();
+    window.scrollTo(0, 0);
+    const event = id && getMergedEvent(id);
+    if (isCloudEvent(event) && event._spaceId === spaceId && event.revision === revision &&
+        !event.done && !event.cancelled && !event._preview && !event._syncState) openEventDetail(event);
+    else toast('暂时找不到这条提醒，可能已处理，请在首页核对。', 4500);
+  }, deferClick);
   navigator.serviceWorker.register('./sw.js', { updateViaCache: 'none' })
     .catch((e) => console.warn('SW 注册失败', e));
 }

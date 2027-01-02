@@ -20,7 +20,7 @@ const timeout = 45000;
 const start = '开启锁屏提醒';
 
 async function phone(t, { role = 'editor', legacy = false, capability = true, flag = true,
-  permission = 'default', standalone = true, old = false, previousSW = false } = {}) {
+  slots = false, permission = 'default', standalone = true, old = false, previousSW = false } = {}) {
   const requests = [], errors = [], effects = [];
   const state = { pushEnabled: true, state: 'disabled', enabled: false, prefRev: 0, generation: null, vapidPublicKey: key };
   const env = { capability, old, conflict: false, reject: false };
@@ -34,11 +34,17 @@ async function phone(t, { role = 'editor', legacy = false, capability = true, fl
       const body = raw && JSON.parse(raw);
       const reply = (data, status = 200) => res.writeHead(status, { 'Content-Type': 'application/json' }).end(JSON.stringify(data));
       if (req.headers.authorization !== 'Bearer cdev1_synthetic') return reply({}, 401);
-      if (route === 'sync') return reply({ changes: [], cursor: 0, more: false, serverTime: Date.now(),
+      if (route === 'me') return reply({ role, spaceId: 'family', deviceId: 'phone',
+        capabilities: { pushClickLookup: slots && !env.disabled } });
+      if (route === 'sync') return reply({ changes: env.event ? [{ changeType: 'upsert', entityId: env.event.id, event: env.event }] : [], cursor: 0, more: false, serverTime: Date.now(),
         ...(env.capability !== null && { capabilities: { cloudPush: env.capability } }) });
       if (!route.startsWith('push/')) return reply({ audit: [], items: [], devices: [], grants: [] });
       requests.push({ route, body });
       effects.push(route);
+      if (route === 'push/click-lookup') {
+        if (env.pause) await env.pause;
+        return reply(env.lookup || { status: 'unavailable' }, env.lookupStatus || 200);
+      }
       if (route === 'push/subscribe') {
         Object.assign(state, { state: 'verifying', generation, challengeUntil: Date.now() + 60000, prefRev: 1 });
         if (env.failVerification) {
@@ -74,10 +80,10 @@ async function phone(t, { role = 'editor', legacy = false, capability = true, fl
         data = execFileSync('git', ['show', '674cecba03a19c6a4c2391c732af293935cbd156:site/sw.js'], { timeout: 5000 });
       }
       if (file === 'config.js') data = 'window.BABY_CONFIG=' + JSON.stringify({
-        appVersion: env.old ? '1.22.0' : '1.23.0', cloudAgendaEnabled: true, cloudAgendaApi: new URL(base).origin, cloudPushEnabled: flag,
+        appVersion: env.old ? '1.22.0' : '1.24.0', cloudAgendaEnabled: true, cloudAgendaApi: new URL(base).origin, cloudPushEnabled: flag, cloudPushSlotsEnabled: slots,
       });
       if (env.old && !process.env.CHECK_OLD_PUSH && ['sw.js', 'js/views/settings.js'].includes(file))
-        data = data.toString().replaceAll('1.23.0', '1.22.0');
+        data = data.toString().replaceAll('1.24.0', '1.22.0');
       res.writeHead(200, { 'Content-Type': mime[extname(file)] || 'text/plain', 'Cache-Control': 'max-age=0, must-revalidate' }).end(data);
     } catch { res.writeHead(404).end(); }
   });
@@ -147,11 +153,16 @@ async function deliver(sw, payload, click = true, cold = false) {
     if (click) {
       const list = await Clients.prototype.matchAll.call(self.clients, { type: 'window', includeUncontrolled: true });
       const app = list.find(c => c.url.startsWith(self.registration.scope));
-      const client = { url: app.url, focus: async () => { focused++; }, postMessage: (...args) => app.postMessage(...args) };
+      let listening = !cold;
+      const client = { url: app.url, focus: async () => { focused++; }, postMessage: (...args) => {
+        // 冷开时丢掉第一条，模拟入口模块还未挂监听。
+        if (!listening && args[1]?.length) { listening = true; return; }
+        app.postMessage(...args);
+      } };
       self.clients.matchAll = async () => [{ url: 'invalid URL' }, { url: 'https://evil.example/' }, ...(cold ? [] : [client])];
       self.clients.openWindow = async url => { opened.push(url); return client; };
       const ev = new Event('notificationclick');
-      ev.notification = { close() {}, data: { url: 'https://evil.example', ...shown.data } };
+      ev.notification = { close() {}, tag: shown.tag, data: { url: 'https://evil.example', ...shown.data } };
       ev.waitUntil = p => { pending = p; };
       self.dispatchEvent(ev);
       await pending;
@@ -553,7 +564,7 @@ test('阶段 5 新旧载荷兼容，完整历史可复验 v1.23.0 原版 SW', { 
   }
 });
 
-test('v1.22.0 → v1.23.0 更新后离线重启仅用新版缓存', { timeout }, async t => {
+test('v1.22.0 → v1.24.0 更新后离线重启仅用新版缓存', { timeout }, async t => {
   const { env, page, context } = await phone(t, { old: true, flag: false });
   assert.match(await page.innerText('#appVer'), /v1\.22\.0/);
   assert.deepEqual(await page.evaluate(() => caches.keys()), ['baby-record-v1.22.0']);
@@ -565,9 +576,147 @@ test('v1.22.0 → v1.23.0 更新后离线重启仅用新版缓存', { timeout },
     await (await navigator.serviceWorker.getRegistration()).update();
   });
   await page.waitForFunction(() => window.previous !== navigator.serviceWorker.controller && navigator.serviceWorker.controller?.state === 'activated');
-  assert.deepEqual(await page.evaluate(() => caches.keys()), ['baby-record-v1.23.0']);
+  assert.deepEqual(await page.evaluate(() => caches.keys()), ['baby-record-v1.24.0']);
   assert.ok(await page.evaluate(async () => !!await caches.match('./js/cloud-push.js')));
   await context.setOffline(true);
   await page.reload();
-  assert.equal(await page.innerText('#appVer'), '宝宝记录 v1.23.0');
+  assert.equal(await page.innerText('#appVer'), '宝宝记录 v1.24.0');
 });
+
+test('阶段 5 点击仅用本机查询，热聚焦与冷开回详情，失效、断网、撤权与换家庭安全回首页', { timeout }, async t => {
+  const { page, context, sw, env, requests, base } = await phone(t, { slots: true });
+  env.event = { id: 'evt_synthetic', title: '领包裹', date: '2027-01-02', time: '17:21',
+    status: 'active', revision: 2, category: 'other', reminders: [] };
+  env.lookup = { status: 'found', eventId: env.event.id, revision: 2 };
+  await page.click('#ca-close');
+  const clicks = () => requests.filter(r => r.route === 'push/click-lookup');
+  for (const cold of [false, true]) {
+    const result = await deliver(sw, normal, true, cold);
+    assert.equal(result.focused, cold ? 0 : 1);
+    assert.deepEqual(result.opened, cold ? [base] : []);
+    await page.waitForSelector('.ev-detail');
+    assert.match(await page.innerText('.ev-detail'), /领包裹/);
+    assert.equal(page.url(), base + '#/home');
+    assert.deepEqual(clicks().at(-1).body, { tag: normal.tag });
+    await page.click('#evdClose');
+  }
+  async function fallback(payload = normal) {
+    await page.goto(base + '#/settings');
+    await page.evaluate(() => { document.querySelector('#toast').textContent = ''; });
+    await deliver(sw, payload);
+    await page.waitForFunction(() => location.hash === '#/home' && document.querySelector('#toast').textContent.includes('找不到'));
+    assert.equal(await page.locator('.ev-detail').count(), 0);
+  }
+  await fallback({ ...normal, tag: 'evil' });
+  env.disabled = true;
+  await fallback();
+  assert.equal(clicks().length, 2);
+  env.disabled = false;
+  env.lookup.revision = 1;
+  await fallback();
+  env.lookup = { status: 'unavailable' };
+  await fallback();
+  env.lookupStatus = 403;
+  await fallback();
+  env.lookupStatus = 200;
+  await context.setOffline(true);
+  await fallback();
+  await context.setOffline(false);
+  env.lookup = { status: 'found', eventId: env.event.id, revision: 2 };
+  let release;
+  env.pause = new Promise(resolve => { release = resolve; });
+  const count = clicks().length;
+  const pending = fallback();
+  try {
+    await page.waitForRequest(req => req.url().endsWith('/push/click-lookup'));
+    await page.evaluate(async () => (await import('./js/cloud-agenda-store.js')).clearCloudAuth());
+  } finally { release(); }
+  await pending;
+  assert.equal(clicks().length, count + 1);
+});
+
+for (const found of [true, false]) {
+  test('PR4 首轮盲审：通知迟到不覆盖' + (found ? '未保存编辑' : '一次性授权弹窗'), { timeout }, async t => {
+    const { page, sw, env } = await phone(t, { slots: true });
+    await page.click('#ca-close');
+    env.event = { id: 'evt_held', title: '取包裹', date: '2027-01-02', time: '17:21',
+      status: 'active', revision: 1, category: 'other', reminders: [] };
+    if (found) env.lookup = { status: 'found', eventId: env.event.id, revision: 1 };
+    let release;
+    env.pause = new Promise(resolve => { release = resolve; });
+    const requested = page.waitForRequest(req => req.url().endsWith('/push/click-lookup'));
+    try {
+      await deliver(sw, normal);
+      await requested;
+      await page.evaluate(async edit => {
+        if (edit) {
+          (await import('./js/views/editor.js')).openEditor({ date: '2027-01-03' });
+          document.querySelector('#f-title').value = '还没保存';
+        } else {
+          (await import('./js/ui.js')).openSheet('<input id="ca-grant-token-once" value="synthetic" readonly>',
+            s => { s.dataset.kind = 'cloud-agenda-token'; }, undefined, { dismissible: false });
+        }
+      }, found);
+    } finally { release(); }
+    await page.waitForFunction(() => location.hash === '#/home' || document.querySelector('#toast').textContent.includes('当前'));
+    assert.equal(await page.evaluate(() => document.querySelector('#f-title, #ca-grant-token-once')?.value),
+      found ? '还没保存' : 'synthetic');
+    assert.equal(new URL(page.url()).hash, '#/settings');
+    await page.evaluate(async () => (await import('./js/ui.js')).closeSheet());
+    await page.waitForFunction(() => location.hash === '#/home', null, { timeout: 2500 });
+    assert.equal(await page.locator('.ev-detail').count(), found ? 1 : 0);
+    if (!found) assert.match(await page.innerText('#toast'), /找不到/);
+  });
+}
+
+test('PR4 二轮复审：弹层和闹钟均退出后只处理最新一次点击', { timeout }, async t => {
+  const { page, sw, env, requests, base } = await phone(t, { slots: true });
+  env.event = { id: 'evt_last', title: '收快递', date: '2027-01-02', time: '17:21',
+    status: 'active', revision: 2, category: 'other', reminders: [] };
+  env.lookup = { status: 'found', eventId: env.event.id, revision: 2 };
+  const last = { ...normal, tag: 'ca-' + 'B'.repeat(22) };
+  await deliver(sw, normal);
+  await deliver(sw, last);
+  await deliver(sw, last);
+  await page.waitForFunction(() => document.querySelector('#toast').textContent.includes('当前'));
+  await page.evaluate(async () => {
+    const { showAlarm } = await import('./js/views/alarm.js');
+    showAlarm({ rid: 'local', eventId: 'local', ev: { id: 'local', date: '2027-01-02', category: 'other', title: '本机提醒' } });
+    (await import('./js/ui.js')).closeSheet();
+  });
+  assert.equal(page.url(), base + '#/settings');
+  assert.equal(await page.locator('#alarm').isVisible(), true);
+  await page.click('#aOk');
+  await page.waitForSelector('.ev-detail', { timeout: 2500 });
+  assert.match(await page.innerText('.ev-detail'), /收快递/);
+  assert.equal(page.url(), base + '#/home');
+  await page.click('#evdClose');
+  await page.waitForTimeout(200);
+  assert.equal(await page.locator('.ev-detail').count(), 0);
+  assert.deepEqual(requests.filter(r => r.route === 'push/click-lookup').map(r => r.body), [{ tag: last.tag }]);
+});
+
+for (const change of ['解绑', '换家庭', '撤权', '改期', '已完成']) {
+  test('PR4 二轮复审：等关层期间' + change + '，只回首页提示', { timeout }, async t => {
+    const { page, sw, env, requests, base } = await phone(t, { slots: true });
+    env.event = { id: 'evt_same', title: '等关层', date: '2027-01-02', time: '17:21',
+      status: 'active', revision: 1, category: 'other', reminders: [] };
+    env.lookup = { status: 'found', eventId: env.event.id, revision: 1 };
+    await deliver(sw, normal);
+    await page.waitForFunction(() => document.querySelector('#toast').textContent.includes('当前'));
+    if (change === '撤权') env.lookupStatus = 403;
+    if (change === '改期') env.event.revision++;
+    if (change === '已完成') env.event.status = 'done';
+    await page.evaluate(async change => {
+      const { clearCloudAuth, getCloudAuth, setCloudAuth } = await import('./js/cloud-agenda-store.js');
+      if (change === '解绑') clearCloudAuth();
+      if (change === '换家庭') setCloudAuth({ ...getCloudAuth(), spaceId: 'newfamily', deviceId: 'other' });
+      (await import('./js/ui.js')).closeSheet();
+    }, change);
+    await page.waitForFunction(() => location.hash === '#/home', null, { timeout: 2500 });
+    assert.equal(page.url(), base + '#/home');
+    assert.match(await page.innerText('#toast'), /找不到/);
+    assert.equal(await page.locator('.ev-detail').count(), 0);
+    if (change === '解绑' || change === '换家庭') assert.equal(requests.some(r => r.route === 'push/click-lookup'), false);
+  });
+}

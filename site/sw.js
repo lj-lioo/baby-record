@@ -1,14 +1,14 @@
 // Service Worker：离线缓存 + Web Push + 通知点击 + 生成 .ics（真实 URL，text/calendar）
 // 安装时直接从网络取齐同一版本的页面和静态文件，再启用该版本的缓存。
 // 已安装的 App 直接从版本缓存启动，Service Worker 更新独立进行。
-const VERSION = 'v1.23.0';
+const VERSION = 'v1.24.0';
 // 发布时写入 site 目录的 Git 树哈希，确保只改静态资源的发布也能触发更新。
 const REVISION = '';
 const CACHE = 'baby-record-' + VERSION + (REVISION ? '-' + REVISION : '');
 const ASSETS = [
   './index.html', './alarm-callback.html', './manifest.json', './config.js', './css/app.css', './css/vaxplan.css', './css/care.css', './css/appearance.css', './js/theme.js',
   './js/agent-pair.js', './js/agent-owner.js', './js/agent-channel.js', './js/views/agents.js',
-  './js/cloud-agenda-rules.js', './js/cloud-agenda-store.js', './js/cloud-agenda-client.js', './js/cloud-push.js', './js/agenda-merged.js', './js/views/cloud-agenda.js',
+  './js/cloud-reminder-time.js', './js/cloud-agenda-rules.js', './js/cloud-agenda-store.js', './js/cloud-agenda-client.js', './js/cloud-push.js', './js/agenda-merged.js', './js/views/cloud-agenda.js',
   './js/app.js', './js/store.js', './js/bath.js', './js/dates.js', './js/categories.js', './js/reminders.js', './js/ics.js',
   './js/care.js', './js/care-voice.js', './js/views/care.js', './js/views/care-trend.js', './js/views/care-import.js', './js/views/care-voice.js', './js/views/care-listen.js', './js/views/freevax.js',
   './js/views/care-analysis.js', './js/views/care-schedule.js', './js/infant-growth-reference.js',
@@ -156,9 +156,10 @@ function appWindow(client) {
   } catch { return false; }
 }
 
-async function notifyPage(client, data) {
+async function notifyPage(client, data, tag) {
   if (!appWindow(client)) return;
-  if (!isChallenge(data?.confirmToken) || !isGeneration(data?.generation)) {
+  const verification = isChallenge(data?.confirmToken) && isGeneration(data?.generation);
+  if (!verification && !(typeof tag === 'string' && /^ca-[\w-]{22}$/.test(tag) && !data?.confirmToken && !data?.generation)) {
     client.postMessage({ type: 'notification-focus' });
     return;
   }
@@ -169,7 +170,9 @@ async function notifyPage(client, data) {
       const timer = setTimeout(() => resolve(false), 400);
       port1.onmessage = () => { clearTimeout(timer); resolve(true); };
     });
-    client.postMessage({ type: 'cloud-push-confirm', confirmToken: data.confirmToken, generation: data.generation }, [port2]);
+    client.postMessage(verification
+      ? { type: 'cloud-push-confirm', confirmToken: data.confirmToken, generation: data.generation }
+      : { type: 'cloud-reminder-click', tag }, [port2]);
     const received = await ack;
     port1.close();
     if (received) return;
@@ -184,10 +187,10 @@ self.addEventListener('notificationclick', (e) => {
     for (const c of list) {
       if (!appWindow(c)) continue;
       try { await c.focus(); } catch { continue; }
-      await notifyPage(c, data).catch(() => {});
+      await notifyPage(c, data, e.notification.tag).catch(() => {});
       return;
     }
     const opened = await self.clients.openWindow(scope.href);
-    await notifyPage(opened, data).catch(() => {});
+    await notifyPage(opened, data, e.notification.tag).catch(() => {});
   })());
 });
